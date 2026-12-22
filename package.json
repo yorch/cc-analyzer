@@ -27,27 +27,27 @@
     "version-packages": "changeset version && bun install"
   },
   "dependencies": {
-    "@plausible-analytics/tracker": "0.4.6",
+    "@plausible-analytics/tracker": "0.4.7",
     "hono": "4.13.27",
     "ink": "7.1.1",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@changesets/changelog-github": "1.0.0",
-    "@changesets/cli": "3.0.1",
-    "@biomejs/biome": "2.5.9",
-    "@fontsource-variable/fraunces": "5.3.0",
-    "@fontsource/ibm-plex-mono": "5.3.0",
-    "@types/bun": "1.3.14",
-    "@types/react": "19.2.18",
-    "@types/react-dom": "19.2.4",
-    "@vitejs/plugin-react": "6.0.5",
+    "@changesets/cli": "3.2.0",
+    "@biomejs/biome": "2.6.11",
+    "@fontsource-variable/fraunces": "5.3.2",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@types/bun": "1.5.0",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "ink-testing-library": "4.0.0",
     "react-devtools-core": "7.0.1",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vite": "8.4.5",
-    "vite-plugin-singlefile": "2.3.3"
+    "vite-plugin-singlefile": "2.3.4"
   }
 }
