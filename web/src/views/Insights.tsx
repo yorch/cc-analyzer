@@ -21,6 +21,8 @@ import {
   type WhatIfRepricing,
 } from "../api.ts";
 import { DiagnosticList } from "../DiagnosticList.tsx";
+import { EvidenceLinks } from "../EvidenceLinks.tsx";
+import { sectionId, signalHref } from "../evidence-link.ts";
 import { count, plural, shortPath, usd } from "../format.ts";
 import { PathText } from "../PathText.tsx";
 import { findingLabeller, projectMatches, rootLabeller } from "../project-label.ts";
@@ -30,6 +32,7 @@ import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
+import { useSectionFocus } from "../useSectionFocus.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 
 function Verdict({ ratio }: { ratio: number }) {
@@ -49,15 +52,14 @@ const projectAccessors = (label: (row: ProjectCacheRow) => string): Accessors<Pr
 });
 
 export function Insights() {
-  const { data, error, loading, retry } = useAsync(() => api.insights(), [], "insights");
+  const { data, error, loading, retry } = useAsync((signal) => api.insights(signal), []);
   // The whole project list (not the ranked slice) so collisions are judged
   // against every project; undefined while loading.
   const known = useProjects().data;
-  // Cost basis is a preference, not an insight: fetch it from the tiny
-  // `/api/prefs` endpoint rather than pulling the whole portfolio payload in
-  // just to frame the dollar tables below.
-  const costBasis = useAsync(() => api.prefs(), []).data?.costBasis;
-  const framingNote = costBasis ? costFramingNote(costBasis) : undefined;
+  // From the same payload as the findings, so the note and their wording always
+  // describe the same basis.
+  const framingNote = data ? costFramingNote(data.costBasis) : undefined;
+  useSectionFocus();
   const [query, setQuery] = useHashParam<string>("q", "");
   const q = query.toLowerCase();
   const all = data?.projects ?? [];
@@ -80,8 +82,8 @@ export function Insights() {
       <header className="top">
         <h1>Insights</h1>
         <span className="muted">
-          {usd(s.writeCost)} spent writing cache · {usd(s.waste)} of it never paid back by reuse (
-          {wastePct}% of total spend)
+          {usd(s.writeCost)} of cache writes · {usd(s.waste)} of it never read back ({wastePct}% of
+          the total)
         </span>
       </header>
       {framingNote && <p className="muted">{framingNote}</p>}
@@ -95,11 +97,12 @@ export function Insights() {
 
       <h2 className="section-h">Cache efficiency</h2>
       <p className="muted">
-        Projects ranked by cache-write $ that wasn't read back — writes you paid a premium for but
-        didn't reuse. A high read:write ratio means the writes amortized.
+        Projects ranked by cache-write $ that wasn't read back. A cache write is priced above plain
+        input, so it only helps when it is reused. A high read:write ratio means the writes
+        amortized.
       </p>
       <p className="insight-callout">
-        <strong>What to look for:</strong> projects marked “leaky” repeatedly pay to rebuild cache
+        <strong>What to look for:</strong> projects marked “leaky” repeatedly rebuild their cache
         without reading enough of it back.
       </p>
       <p className="muted">
@@ -192,19 +195,22 @@ function PortfolioInsights({
         <p className="muted">
           {hasActivity
             ? `No findings — the portfolio looks healthy by every rule (${PORTFOLIO_DIAGNOSTIC_CODES.length} rules checked).`
-            : "Nothing to judge yet: no indexed session has any API spend."}
+            : "Nothing to judge yet: no indexed session has any API usage."}
         </p>
       ) : (
         <DiagnosticList
           items={diagnostics}
           keyOf={(d) => `${d.code}:${d.projectId ?? ""}`}
-          extra={(d) =>
-            d.projectId && (
-              <p>
-                <a href={link.project(d.projectId)}>{findingLabel(d)}</a>
-              </p>
-            )
-          }
+          extra={(d) => (
+            <>
+              {d.projectId && (
+                <p>
+                  <a href={link.project(d.projectId)}>{findingLabel(d)}</a>
+                </p>
+              )}
+              <EvidenceLinks targets={d.evidenceTargets} />
+            </>
+          )}
         />
       )}
     </section>
@@ -226,13 +232,13 @@ function CostOptimization() {
   );
 }
 
-/** The tokens every session in a project pays for before the user types. */
+/** The tokens every session in a project loads before the user types. */
 function ContextTaxPanel({ tax, known }: { tax: ContextTax; known: IndexedProject[] | null }) {
   if (tax.summary.sessions === 0) return null;
   const projectLabel = rootLabeller(tax.byProject, known);
   return (
     <section>
-      <h2 className="section-h">Context tax · what a session costs before you type</h2>
+      <h2 className="section-h">Context tax · what a session loads before you type</h2>
       <p className="muted">
         Prompt-side tokens of each session's first main-chain API call — the system prompt, your
         CLAUDE.md, and every MCP tool schema, loaded before your first word. Portfolio median{" "}
@@ -267,7 +273,9 @@ function ContextTaxPanel({ tax, known }: { tax: ContextTax; known: IndexedProjec
                 <td className="num">{count(Math.round(p.medianTokens))}</td>
                 <td className="num">{count(Math.round(p.p90Tokens))}</td>
                 <td className="num">{count(Math.round(p.avgTokens))}</td>
-                <td className="num">{p.sessions}</td>
+                <td className="num">
+                  <a href={signalHref("context-tax", { projectId: p.projectId })}>{p.sessions}</a>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -282,7 +290,7 @@ function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
   if (whatIf.rows.length === 0) return null;
   const s = whatIf.summary;
   return (
-    <section>
+    <section id={sectionId("what-if")}>
       <h2 className="section-h">What-if · the same tokens at another model's rates</h2>
       <p className="muted">
         Every model's actual token mix — input, output, both cache-write TTLs, and cache-read —
@@ -351,7 +359,7 @@ function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
 function IdleBuckets({ rows }: { rows: IdleCacheBucket[] }) {
   if (!rows.some((r) => r.sessions > 0)) return null;
   return (
-    <details className="idle-panel">
+    <details className="idle-panel" id={sectionId("idle-cache")}>
       <summary>Idle time × cache waste — does waste concentrate in sessions that sat idle?</summary>
       <div className="tablewrap">
         <table>
@@ -377,7 +385,7 @@ function IdleBuckets({ rows }: { rows: IdleCacheBucket[] }) {
       </div>
       <p className="muted">
         Idle share = 1 − active/wall time. Correlational: long idle gaps let the 5-minute cache TTL
-        lapse, so the next turn re-writes what it just paid to cache.
+        lapse, so the next turn writes the same content to the cache again.
       </p>
     </details>
   );

@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { homedir } from "node:os";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { stream } from "hono/streaming";
@@ -9,6 +10,8 @@ import type {
   InsightsResponse,
   PrefsResponse,
   SessionInsightsPayload,
+  SessionResolveResponse,
+  SessionSignalsResponse,
   StatsResponse,
   TrendsResponse,
 } from "../core/api-types.ts";
@@ -38,14 +41,18 @@ import {
   listIndexedSessions,
   resolveIndexedProject,
   type SessionRefRow,
+  type SessionWithProject,
   searchSessions,
   sessionBasename,
+  sessionMatches,
   sessionRefs,
   sessionRowById,
 } from "../core/queries.ts";
 import { type SessionExportFormat, sessionExporter } from "../core/session-export.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
 import { sanitizeFilename } from "../core/session-markdown.ts";
+import { sessionsBySignal, withTopSessions } from "../core/session-signal-query.ts";
+import { isSessionSignal } from "../core/session-signals.ts";
 import {
   activityHeatmap,
   analyticsRollup,
@@ -245,9 +252,11 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     memo("signals", `${fingerprint()}:${today}`, () =>
       assemblePortfolioSignals(db, pricing, { rollup: rollup() }),
     );
-  const portfolioDiagnostics = (today: string) =>
-    memo("diagnostics", `${fingerprint()}:${today}`, () =>
-      buildPortfolioDiagnostics(signals(today)),
+  // The findings are worded for the cost basis, so it is part of the key: a
+  // flip of the preference must not serve the other basis's sentences.
+  const portfolioDiagnostics = (today: string, costBasis: CostBasis) =>
+    memo("diagnostics", `${fingerprint()}:${today}:${costBasis}`, () =>
+      buildPortfolioDiagnostics(signals(today), costBasis),
     );
 
   api.get("/api/stats", (c) => {
@@ -315,10 +324,12 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // and idle-share buckets diagnose *why* writes didn't amortize. The ranked
   // portfolio diagnostics ride along: their signals include the setup audit
   // (a filesystem scan, like /api/audit), so the memo key mirrors the audit
-  // route's `fingerprint():today` — staleness rolls over at midnight.
+  // route's `fingerprint():today` — staleness rolls over at midnight — plus the
+  // cost basis the findings are worded for.
   api.get("/api/insights", (c) => {
     const today = localDayOfMs(Date.now());
-    return cachedJson(c, "insights", `${fingerprint()}:${today}`, () => {
+    const costBasis = getCostBasis();
+    return cachedJson(c, "insights", `${fingerprint()}:${today}:${costBasis}`, () => {
       const s = signals(today);
       return {
         summary: s.cache.summary,
@@ -328,7 +339,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         projects: cacheWasteByProject(db, MAX_PROJECT_ROWS),
         ttl: s.cache.ttl,
         idleBuckets: s.cache.idleBuckets,
-        diagnostics: portfolioDiagnostics(today),
+        diagnostics: withTopSessions(db, portfolioDiagnostics(today, costBasis)),
+        costBasis,
       } satisfies InsightsResponse;
     });
   });
@@ -339,8 +351,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
    * name — an old bookmark, a hand-typed reference — resolves when exactly one
    * root holds that project; when several do, saying so beats picking one.
    */
-  const projectParam = (c: Context): { id: string } | { error: Response } => {
-    const ref = c.req.param("id") ?? "";
+  const projectParam = (
+    c: Context,
+    ref = c.req.param("id") ?? "",
+  ): { id: string } | { error: Response } => {
     const match = resolveIndexedProject(db, ref);
     if (match.status === "found") return { id: match.id };
     if (match.status === "ambiguous") {
@@ -360,6 +374,34 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.get("/api/insights/:id/sessions", (c) => {
     const p = projectParam(c);
     return "error" in p ? p.error : c.json(withRefs(cacheWasteBySession(db, p.id, 200)));
+  });
+
+  // Sessions ranked by one signal: what the findings, the Tools page and the
+  // project page link to. Not memoized: every query parameter is the client's.
+  api.get("/api/session-signals", (c) => {
+    const signal = c.req.query("signal");
+    if (!isSessionSignal(signal)) return c.json({ error: "unknown signal" }, 400);
+    const from = c.req.query("from") || undefined;
+    const to = c.req.query("to") || undefined;
+    if ((from && !isDayString(from)) || (to && !isDayString(to))) {
+      return c.json({ error: "from and to must be YYYY-MM-DD days" }, 400);
+    }
+    const project = c.req.query("project") || undefined;
+    const p = project ? projectParam(c, project) : undefined;
+    if (p && "error" in p) return p.error;
+    const report = sessionsBySignal(db, signal, {
+      projectId: p?.id,
+      tool: c.req.query("tool") || undefined,
+      version: c.req.query("version") || undefined,
+      idle: c.req.query("idle") || undefined,
+      from,
+      to,
+    });
+    return c.json({
+      ...report,
+      rows: withRefs(report.rows),
+      costBasis: getCostBasis(),
+    } satisfies SessionSignalsResponse);
   });
 
   // Time-series for the trends view: raw daily spend series (also feeds the
@@ -456,7 +498,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
             week,
             today,
             costBasis,
-            insights: withInsights ? portfolioDiagnostics(today) : [],
+            insights: withInsights ? portfolioDiagnostics(today, costBasis) : [],
           }),
         ),
     );
@@ -515,6 +557,26 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return c.json(withRefs(rows));
   });
 
+  /** Indexed rows by path, as every session list sends them. */
+  const sessionRows = (paths: string[]) =>
+    withRefs(
+      paths.flatMap((path): SessionWithProject[] => {
+        const row = indexedSessionById(db, path);
+        return row ? [row] : [];
+      }),
+    );
+
+  // What a typed id or pasted path means. An exact indexed path is one session;
+  // a bare id or a file name can be several copies, and the reader chooses.
+  api.get("/api/sessions/resolve", (c) => {
+    const raw = (c.req.query("ref") ?? "").trim().replace(/^(["'])(.*)\1$/, "$2");
+    if (raw.length > 4096) return c.json({ error: "ref too long" }, 400);
+    const input = raw.replace(/^~(?=[\\/])/, homedir());
+    return c.json({
+      sessions: sessionRows(sessionMatches(db, input)),
+    } satisfies SessionResolveResponse);
+  });
+
   // The index is a disposable cache, so an indexed path can be stale — a
   // deleted session file must 404 with a hint, not crash into a 500.
   const readSession = async (path: string) => {
@@ -556,6 +618,9 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const row = resolveSession(id);
     if (!row) return c.json(sessionNotFound, 404);
     const resolvedPath = row.path;
+    // Old links and hand-typed ids can name several copies; say which others
+    // there are. A row's own `ref` names one, so links from lists never do.
+    const copies = sessionRows(sessionMatches(db, id).filter((path) => path !== resolvedPath));
     const projectId = row.projectId;
     const parsed = await readSession(resolvedPath);
     if (!parsed) return c.json(staleIndex, 404);
@@ -577,6 +642,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       projectId,
       ref: withRefs([row])[0]?.ref,
       parentMissing: parsed.parentMissing,
+      ...(copies.length > 0 ? { copies } : {}),
       insights: {
         whatIf: sessionWhatIf(analysis.models, pricing),
         rank,

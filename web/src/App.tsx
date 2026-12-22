@@ -17,6 +17,7 @@ import { Insights, InsightsProject } from "./views/Insights.tsx";
 import { Project } from "./views/Project.tsx";
 import { Projects } from "./views/Projects.tsx";
 import { Session } from "./views/Session.tsx";
+import { Sessions } from "./views/Sessions.tsx";
 import { Tools } from "./views/Tools.tsx";
 import { Trends } from "./views/Trends.tsx";
 
@@ -27,6 +28,7 @@ const ROUTE_TITLES: Record<string, string> = {
   trends: "Trends",
   tools: "Tools",
   projects: "Projects",
+  sessions: "Sessions",
   project: "Project",
   session: "Session",
   notFound: "Not found",
@@ -129,6 +131,13 @@ export function App() {
             Projects
           </a>
           <a
+            className={route.name === "sessions" ? "active" : ""}
+            href={link.sessions()}
+            aria-current={route.name === "sessions" ? "page" : undefined}
+          >
+            Sessions
+          </a>
+          <a
             className={onInsights ? "active" : ""}
             href={link.insights()}
             aria-current={onInsights ? "page" : undefined}
@@ -164,6 +173,7 @@ export function App() {
           {route.name === "trends" && <Trends />}
           {route.name === "tools" && <Tools />}
           {route.name === "projects" && <Projects />}
+          {route.name === "sessions" && <Sessions />}
           {route.name === "project" && <Project key={route.id} id={route.id} />}
           {route.name === "session" && <Session key={route.id} id={route.id} />}
           {route.name === "notFound" && <NotFound path={route.path} />}

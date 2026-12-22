@@ -11,6 +11,8 @@ import type {
   InsightsResponse,
   PrefsResponse,
   SessionInsightsPayload,
+  SessionResolveResponse,
+  SessionSignalsResponse,
   SessionWithProject as SessionWithProjectRow,
   StatsResponse,
   TrendsResponse,
@@ -18,6 +20,7 @@ import type {
 import type { CostBasis } from "../../src/core/cost-framing.ts";
 import type { WeeklyDigest } from "../../src/core/digest.ts";
 import type { IndexStatus } from "../../src/core/index-status-types.ts";
+import type { SessionSignal, SignalScope } from "../../src/core/session-signals.ts";
 import type { SetupAudit } from "../../src/core/setup-audit.ts";
 import type {
   CacheSummary,
@@ -27,6 +30,7 @@ import type {
 } from "../../src/core/stats-types.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { ApiError } from "./api-error.ts";
+import { signalUrl } from "./evidence-link.ts";
 
 export type {
   ApiCall,
@@ -42,6 +46,8 @@ export type {
   InsightsResponse,
   PrefsResponse,
   SessionInsightsPayload,
+  SessionResolveResponse,
+  SessionSignalsResponse,
   StatsResponse,
   TokenSplit,
   TrendsResponse,
@@ -77,6 +83,9 @@ export {
   type SessionOutcomes,
   sessionOutcomes,
 } from "../../src/core/session-insights.ts";
+// The signals a session list ranks by, and their wording: shared with the CLI and
+// TUI so a value reads the same wherever it is shown.
+export * from "../../src/core/session-signals.ts";
 // Setup-audit shapes, thresholds, and the mandatory caveat string — bun-free,
 // so the SPA renders the same audit vocabulary as the CLI.
 export * from "../../src/core/setup-audit.ts";
@@ -117,6 +126,8 @@ export type SessionResponse = SessionAnalysis & {
    *  left, which is why it has a cost but no turns. */
   parentMissing?: boolean;
   insights?: SessionInsightsPayload;
+  /** Other sessions the requested id could mean; absent when it names one. */
+  copies?: SessionWithProject[];
 };
 
 async function errorBody(res: Response): Promise<unknown> {
@@ -247,6 +258,11 @@ export const api = {
     if (total !== undefined && Number.isInteger(total)) return { rows, total };
     return { rows, total: rows.length < SEARCH_LIMIT ? rows.length : undefined };
   },
+  /** What a typed id or pasted path means: one session, several copies, or none. */
+  resolveSession: (input: string, signal?: AbortSignal) =>
+    get<SessionResolveResponse>(`/api/sessions/resolve?ref=${encodeURIComponent(input)}`, signal),
+  sessionSignals: (by: SessionSignal, scope: SignalScope, signal?: AbortSignal) =>
+    get<SessionSignalsResponse>(signalUrl(by, scope), signal),
   insights: (signal?: AbortSignal) => get<InsightsResponse>("/api/insights", signal),
   insightsSessions: (projectId: string, signal?: AbortSignal) =>
     get<SessionCacheRow[]>(`/api/insights/${encodeURIComponent(projectId)}/sessions`, signal),

@@ -2387,3 +2387,44 @@ label:has(> input[type="checkbox"]) {
   margin-top: var(--space-2);
   margin-bottom: var(--space-2);
 }
+
+/* Evidence under a finding, the ranked session list, and copies of a session. */
+.evidence {
+  margin: 6px 0;
+}
+.evidence ol,
+.session-copies {
+  margin: 0 0 5px;
+  padding-left: 20px;
+}
+.evidence li,
+.session-copies li {
+  margin-block: 2px;
+  overflow-wrap: anywhere;
+}
+.signal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+}
+.signal-controls select {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  padding: 6px 8px;
+  font: inherit;
+}
+/* Six masthead links do not fit a phone in one row, and a link scrolled out of
+   sight is a page nobody finds. */
+@media (max-width: 480px) {
+  .masthead-nav {
+    flex-wrap: wrap;
+    row-gap: 0;
+    overflow-x: visible;
+    padding-inline-end: 0;
+    mask-image: none;
+  }
+}

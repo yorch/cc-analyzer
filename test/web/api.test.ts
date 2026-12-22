@@ -19,6 +19,7 @@ import { createApp, isLoopbackHost, spaCsp } from "../../src/web/server.ts";
 import { tempClaudeDir } from "../helpers/claude-dir.ts";
 import { promptEvent } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
+import { insertSession } from "../helpers/sessions.ts";
 
 const fixture = fileURLToPath(new URL("../fixtures/sample-session.jsonl", import.meta.url));
 let claude: ReturnType<typeof tempClaudeDir>;
@@ -343,6 +344,70 @@ describe("web API", () => {
     const firstInfo = severities.indexOf("info");
     if (firstInfo !== -1) {
       expect(severities.slice(firstInfo).every((s) => s === "info")).toBe(true);
+    }
+  });
+
+  test("findings are worded for the cost basis, and a flip is not served from the memo", async () => {
+    await withStateDir(async () => {
+      const own = openDb(":memory:");
+      for (let i = 0; i < 30; i++) {
+        insertSession(own, {
+          path: `/r/projects/p/s${i}.jsonl`,
+          cost_total: i < 3 ? 100 : 1,
+          turns: 10,
+          correction_turns: 3,
+        });
+      }
+      const app = createApi(own, pricing);
+      type Body = {
+        costBasis: string;
+        diagnostics: {
+          code: string;
+          title: string;
+          evidenceTargets: { top?: { ref: string; value: number }[]; sessions?: number }[];
+        }[];
+      };
+      const read = async () => {
+        const body = (await (await app.request("/api/insights")).json()) as Body;
+        const report = (await (await app.request("/api/report?week=2026-07-01")).json()) as {
+          insights: { code: string; title: string }[];
+        };
+        const titleIn = (list: { code: string; title: string }[]) =>
+          list.find((d) => d.code === "spend-concentration")?.title;
+        return { body, titles: [titleIn(body.diagnostics), titleIn(report.insights)] };
+      };
+      const api = await read();
+      expect(api.body.costBasis).toBe("api");
+      expect(api.titles).toEqual(Array(2).fill("A few sessions carry most of the spend"));
+      setCostBasis("subscription");
+      const sub = await read();
+      expect(sub.body.costBasis).toBe("subscription");
+      expect(sub.titles).toEqual(Array(2).fill("A few sessions carry most of the usage"));
+      const target = sub.body.diagnostics.find((d) => d.code === "correction-heavy")
+        ?.evidenceTargets[0];
+      expect(target?.sessions).toBe(30);
+      expect(target?.top).toHaveLength(3);
+      own.close();
+    });
+  });
+
+  test("GET /api/session-signals ranks sessions, scopes and refuses", async () => {
+    const get = (query: string) => api.request(`/api/session-signals?${query}`);
+    const all = (await (await get("signal=cost")).json()) as {
+      sessions: number;
+      costBasis: string;
+      rows: { ref: string; value: number }[];
+    };
+    expect(all.rows[0]).toMatchObject({ ref: "sess-1" });
+    expect(all.rows[0]?.value).toBeGreaterThan(0);
+    // A bare project name resolves as it does on every project route.
+    const scoped = await get("signal=cost&project=proj-a");
+    expect(((await scoped.json()) as { project: { projectPath: string } }).project).toBeTruthy();
+    expect((await get("signal=cost&project=nope")).status).toBe(404);
+    for (const bad of ["", "signal=", "signal=constructor", "signal=cost&from=yesterday"]) {
+      const res = await get(bad);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBeTruthy();
     }
   });
 
@@ -1016,9 +1081,40 @@ describe("session references", () => {
     }
   });
 
-  test("a plain session id keeps working", async () => {
+  test("a plain session id keeps working, and says which other copies it could mean", async () => {
     const res = await refApi.request(`/api/sessions/${PARENT}`);
     expect(res.status).toBe(200);
+    const body = (await res.json()) as { ref: string; copies?: Row[] };
+    // The two files of that name; the continuation is a session of its own.
+    expect(body.copies).toHaveLength(1);
+    expect(body.copies?.[0]?.ref).not.toBe(body.ref);
+    expect(body.copies?.[0]?.ref.startsWith(`${PARENT}~`)).toBe(true);
+    // A ref from a list names one file, so there is nothing to choose.
+    for (const row of rows) {
+      const one = await refApi.request(`/api/sessions/${encodeURIComponent(row.ref)}`);
+      expect(((await one.json()) as { copies?: Row[] }).copies).toBeUndefined();
+    }
+  });
+
+  test("resolve: an exact path is that file, a bare id offers every copy", async () => {
+    const resolve = async (ref: string) => {
+      const res = await refApi.request(`/api/sessions/resolve?ref=${encodeURIComponent(ref)}`);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { sessions: Row[] }).sessions.map((s) => s.path);
+    };
+    const copies = rows.filter((r) => r.ref.startsWith(PARENT)).map((r) => r.path);
+    expect(copies).toHaveLength(2);
+    for (const path of copies) {
+      expect(await resolve(path)).toEqual([path]);
+      expect(await resolve(` "${path}" `)).toEqual([path]);
+      expect(await resolve(path.replace(/\.jsonl$/, "/subagents/agent-1.jsonl"))).toEqual([path]);
+    }
+    expect((await resolve(PARENT)).sort()).toEqual([...copies].sort());
+    // A path from elsewhere falls back to its file name.
+    expect((await resolve(`/elsewhere/${PARENT}.jsonl`)).sort()).toEqual([...copies].sort());
+    expect(await resolve(CONT)).toEqual([rows.find((r) => r.ref === CONT)?.path ?? ""]);
+    for (const row of rows) expect(await resolve(row.ref)).toEqual([row.path]);
+    for (const none of ["", "%", "nope", fixture]) expect(await resolve(none)).toEqual([]);
   });
 
   test("every session list carries ref", async () => {

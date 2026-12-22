@@ -17,6 +17,7 @@ import {
   weekOf,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
+import { sectionId } from "../evidence-link.ts";
 import { maxOf } from "../extent.ts";
 import { count, usd } from "../format.ts";
 import { useHashParam } from "../router.ts";
@@ -33,6 +34,7 @@ import {
   useRenderedWidth,
 } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { useSectionFocus } from "../useSectionFocus.ts";
 
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // strftime %w, Monday first
@@ -455,6 +457,7 @@ function CostDelta({ recent, previous }: { recent: number; previous: number }) {
 
 export function Trends() {
   const { data, error, loading, retry } = useAsync(() => api.trends(), []);
+  useSectionFocus();
   const metrics = ["sessions", "cost"] as const;
   const [heatMetric, setHeatMetric] = useHashParam<HeatMetric>("heat", "sessions", metrics);
   const [calMetric, setCalMetric] = useHashParam<HeatMetric>("calendar", "cost", metrics);
@@ -559,7 +562,7 @@ export function Trends() {
         <ScatterPanel points={data.scatter} />
       </section>
 
-      <section className="trend-panel">
+      <section className="trend-panel" id={sectionId("tool-error-trend")}>
         <div className="trend-head">
           <h2>Tool error rate</h2>
           <span className="muted">per week, across all tools</span>
