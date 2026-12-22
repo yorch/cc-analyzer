@@ -5,6 +5,7 @@ import { formatCount, formatUSD, truncate } from "../../cli/format.ts";
 import { activityHeatmap, type ModelDayRow, modelMixByDay, spendByDay } from "../../core/stats.ts";
 import {
   type DayRange,
+  fillDailyGaps,
   fitGranularity,
   INDEXED_COST_CAVEAT,
   weeklySeries,
@@ -84,7 +85,8 @@ const fmt = (metric: BurnMetric | HeatMetric, v: number): string =>
 /** Trends: a three-panel dashboard of time-series charts (burn, activity
  * heatmap, and contribution calendar). */
 export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
-  const daily = useMemo(() => spendByDay(db), [db]);
+  // Quiet days included, so the density fit below counts what the chart draws.
+  const daily = useMemo(() => fillDailyGaps(spendByDay(db)), [db]);
   const heat = useMemo(() => activityHeatmap(db), [db]);
   const modelMix = useMemo(() => modelMixByDay(db), [db]);
 
