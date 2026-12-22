@@ -1,9 +1,10 @@
-import { memo, type SyntheticEvent, useState } from "react";
+import { memo, type SyntheticEvent, useMemo, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   api,
   type ConcurrencyDayRow,
   type ConcurrencySummary,
+  calendarDays,
   calendarWeeks,
   type DayRow,
   type ErrorWeekRow,
@@ -22,13 +23,14 @@ import { useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import {
   BurnPanel,
-  CHART_PAD,
-  CHART_W,
+  CHART_TEXT_PX,
   fmt,
   type HeatMetric,
   LineChart,
   ModelMix,
   ScatterPanel,
+  useChartFrame,
+  useRenderedWidth,
 } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
 
@@ -138,6 +140,8 @@ const Heatmap = memo(function Heatmap({
 /* ——— Contribution calendar ——————————————————————————————————————————— */
 
 const CAL_WEEKS = 53;
+/** Rendered height of the month-label row above the grid. */
+const CAL_MONTH_ROW_PX = 16;
 const MONTH_LABELS = [
   "Jan",
   "Feb",
@@ -167,12 +171,12 @@ const Calendar = memo(function Calendar({
     daily.map((d) => ({ day: d.day, v: metric === "cost" ? d.cost : d.sessions })),
     CAL_WEEKS,
   );
-  if (grid.weeks.length === 0) return <EmptyNotice>No dated sessions in the index.</EmptyNotice>;
   const cell = 11;
   const gap = 2;
-  // Room above the grid for the month row.
-  const top = 14;
-  const W = grid.weeks.length * (cell + gap);
+  const W = Math.max(grid.weeks.length, 1) * (cell + gap);
+  const { ref, scale } = useChartFrame(0, W);
+  if (grid.weeks.length === 0) return <EmptyNotice>No dated sessions in the index.</EmptyNotice>;
+  const top = CAL_MONTH_ROW_PX * scale;
   const H = 7 * (cell + gap) + top;
   // One label per column that opens a new month. The month is read off the day
   // string, never through a Date: parsing "YYYY-MM-DD" is UTC, and formatting
@@ -191,17 +195,32 @@ const Calendar = memo(function Calendar({
       },
     ];
   });
+  // Months whose label would print over the next one's stay unlabelled: the
+  // first column's month is often a sliver, and on a phone every column is.
+  const minLabelGap = 3.5 * CHART_TEXT_PX * 0.6 * scale;
+  const monthLabels: typeof months = [];
+  for (const m of months.toReversed()) {
+    const next = monthLabels[0];
+    if (!next || next.x - m.x >= minLabelGap) monthLabels.unshift(m);
+  }
   return (
     <>
       <svg
+        ref={ref}
         className="calendar"
         viewBox={`0 0 ${W} ${H}`}
         role="img"
         aria-label={`Calendar heatmap of ${metric} over the last ${CAL_WEEKS} weeks`}
       >
         <title>Daily activity calendar</title>
-        {months.map((m) => (
-          <text key={m.key} className="cal-month" x={m.x} y={10}>
+        {monthLabels.map((m) => (
+          <text
+            key={m.key}
+            className="cal-month"
+            x={m.x}
+            y={11 * scale}
+            style={{ fontSize: CHART_TEXT_PX * scale }}
+          >
             {m.label}
           </text>
         ))}
@@ -268,39 +287,78 @@ const Calendar = memo(function Calendar({
 
 /* ——— Weekly trends (error rate, sidechain share, concurrency) ————————— */
 
+/** Every Monday from the first week to the last, so a break is as wide on the
+ *  axis as it was on the calendar. */
+const weeksBetween = (weeks: string[]): string[] => {
+  const first = weeks[0];
+  const last = weeks[weeks.length - 1];
+  return first === undefined || last === undefined ? [] : calendarDays(first, last, 7);
+};
+
+const formatErrorRate = (v: number): string => `${v.toFixed(1)}%`;
+
 const ErrorTrend = memo(function ErrorTrend({ rows }: { rows: ErrorWeekRow[] }) {
+  const { values, labels } = useMemo(() => {
+    const byWeek = new Map(rows.map((r) => [r.week, r]));
+    const weeks = weeksBetween(rows.map((r) => r.week));
+    return {
+      // No tool calls is no rate: a gap in the line, not a perfect 0%.
+      values: weeks.map((wk) => {
+        const row = byWeek.get(wk);
+        return row ? row.errorRate * 100 : null;
+      }),
+      labels: weeks.map((wk) => {
+        const row = byWeek.get(wk);
+        return `wk ${wk} (${row ? `${count(row.errors)}/${count(row.toolCalls)}` : "no tool calls"})`;
+      }),
+    };
+  }, [rows]);
   if (rows.length === 0) return <EmptyNotice>No tool calls in the index.</EmptyNotice>;
   return (
-    <LineChart
-      values={rows.map((r) => r.errorRate * 100)}
-      labels={rows.map((r) => `wk ${r.week} (${count(r.errors)}/${count(r.toolCalls)})`)}
-      format={(v) => `${v.toFixed(1)}% errors`}
-    />
+    <LineChart values={values} labels={labels} format={formatErrorRate} title="Tool error rate" />
   );
 });
 
+const formatShare = (v: number): string => `${v.toFixed(1)}%`;
+
 const SidechainTrend = memo(function SidechainTrend({ rows }: { rows: SidechainDayRow[] }) {
-  const active = rows.filter((r) => r.totalCost > 0);
-  if (active.length === 0 || !active.some((r) => r.sidechainCost > 0))
-    return <EmptyNotice>No subagent (sidechain) spend recorded yet.</EmptyNotice>;
-  // Weekly buckets keep the share line readable on long histories.
-  const byWeek = new Map<string, { side: number; total: number }>();
-  for (const r of active) {
-    const wk = weekOf(r.day);
-    const a = byWeek.get(wk) ?? { side: 0, total: 0 };
-    a.side += r.sidechainCost;
-    a.total += r.totalCost;
-    byWeek.set(wk, a);
-  }
-  const weeks = [...byWeek.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
-  return (
-    <LineChart
-      values={weeks.map(([, v]) => (v.total > 0 ? (v.side / v.total) * 100 : 0))}
-      labels={weeks.map(([wk, v]) => `wk ${wk} (${usd(v.side)} of ${usd(v.total)})`)}
-      format={(v) => `${v.toFixed(1)}% of spend`}
-    />
-  );
+  const { values, labels, hasSpend } = useMemo(() => {
+    // Weekly buckets keep the share line readable on long histories.
+    const byWeek = new Map<string, { side: number; total: number }>();
+    for (const r of rows) {
+      if (r.totalCost <= 0) continue;
+      const wk = weekOf(r.day);
+      const a = byWeek.get(wk) ?? { side: 0, total: 0 };
+      a.side += r.sidechainCost;
+      a.total += r.totalCost;
+      byWeek.set(wk, a);
+    }
+    const weeks = weeksBetween([...byWeek.keys()].sort());
+    return {
+      hasSpend: [...byWeek.values()].some((w) => w.side > 0),
+      // A week without spend has no share: a gap, not a 0%.
+      values: weeks.map((wk) => {
+        const w = byWeek.get(wk);
+        return w ? (w.side / w.total) * 100 : null;
+      }),
+      labels: weeks.map((wk) => {
+        const w = byWeek.get(wk);
+        return `wk ${wk} (${w ? `${usd(w.side)} of ${usd(w.total)}` : "no spend"})`;
+      }),
+    };
+  }, [rows]);
+  if (!hasSpend) return <EmptyNotice>No subagent (sidechain) spend recorded yet.</EmptyNotice>;
+  return <LineChart values={values} labels={labels} format={formatShare} title="Subagent share" />;
 });
+
+/** The concurrency series with quiet days as 0 open sessions. */
+function fillConcurrency(days: ConcurrencyDayRow[]): ConcurrencyDayRow[] {
+  const first = days[0]?.day;
+  const last = days[days.length - 1]?.day;
+  if (first === undefined || last === undefined) return [];
+  const byDay = new Map(days.map((d) => [d.day, d]));
+  return calendarDays(first, last).map((day) => byDay.get(day) ?? { day, maxConcurrent: 0 });
+}
 
 /**
  * Bucket the day-scale concurrency series the same way the Burn chart buckets
@@ -329,30 +387,35 @@ function bucketConcurrency(
   return out;
 }
 
+const formatConcurrent = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+
 const Concurrency = memo(function Concurrency({ summary }: { summary: ConcurrencySummary }) {
-  if (summary.days.length === 0) return <EmptyNotice>No timed sessions in the index.</EmptyNotice>;
+  const [ref, width] = useRenderedWidth<HTMLDivElement>();
+  const filled = useMemo(() => fillConcurrency(summary.days), [summary.days]);
   // Same density fit the Burn chart uses (see trend-charts.tsx): a year of
   // daily peaks in a fixed-width chart is as unreadable as a year of daily
   // spend. No user-facing granularity toggle here, so this is the only
   // choice, not a default with an override.
-  const granularity = fitGranularity(
-    summary.days.length,
-    Math.floor((CHART_W - CHART_PAD * 2) / MIN_PX_PER_POINT),
-  );
-  const series = bucketConcurrency(summary.days, granularity);
+  const granularity = fitGranularity(filled.length, Math.floor(width / MIN_PX_PER_POINT));
+  const { values, labels } = useMemo(() => {
+    const series = bucketConcurrency(filled, granularity);
+    return { values: series.map((d) => d.maxConcurrent), labels: series.map((d) => d.label) };
+  }, [filled, granularity]);
+  if (summary.days.length === 0) return <EmptyNotice>No timed sessions in the index.</EmptyNotice>;
   return (
-    <>
+    <div ref={ref}>
       <p className="muted">
         peak <strong>{summary.peak}</strong> sessions open at once ·{" "}
         {(summary.parallelDayShare * 100).toFixed(0)}% of active days ran ≥2 in parallel
       </p>
       <LineChart
-        values={series.map((d) => d.maxConcurrent)}
-        labels={series.map((d) => d.label)}
-        format={(v) => `${v} concurrent`}
+        values={values}
+        labels={labels}
+        format={formatConcurrent}
         height={100}
+        title="Sessions open at once"
       />
-    </>
+    </div>
   );
 });
 
