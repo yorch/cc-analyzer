@@ -55,6 +55,7 @@ import type {
 import {
   bucketSeries,
   COMPACTION_MIN_SESSIONS,
+  CONTEXT_TAX_MIN_SESSIONS,
   localDayOfMs,
   shiftDay,
   THRASH_REREAD_MIN,
@@ -1309,7 +1310,19 @@ export function contextTax(db: Database, projectId?: string, limit = 30): Contex
       p90Tokens: percentile(values, 0.9),
     };
   });
-  projects.sort((a, b) => b.medianTokens - a.medianTokens);
+  const byMedian = (a: ContextTaxRow, b: ContextTaxRow) =>
+    b.medianTokens - a.medianTokens || a.projectId.localeCompare(b.projectId);
+  projects.sort(byMedian);
+  // Half the budget goes to projects the `context-tax-heavy` rule can judge, or
+  // enough one-off sessions with a big opening paste would crowd them all out.
+  const judged = projects
+    .filter((p) => p.sessions >= CONTEXT_TAX_MIN_SESSIONS)
+    .slice(0, Math.floor(limit / 2));
+  const keep = new Set(judged);
+  for (const p of projects) {
+    if (keep.size >= limit) break;
+    keep.add(p);
+  }
 
   return {
     summary: {
@@ -1317,7 +1330,7 @@ export function contextTax(db: Database, projectId?: string, limit = 30): Contex
       medianTokens: percentile(all, 0.5),
       p90Tokens: percentile(all, 0.9),
     },
-    byProject: projects.slice(0, limit),
+    byProject: [...keep].sort(byMedian),
   };
 }
 
@@ -1768,7 +1781,12 @@ export function analyticsRollup(
     turnDepth: depthStats(depthFold),
     versions: [...versionAcc.entries()]
       .map(([version, a]) => ({ version, ...a }))
-      .sort((a, b) => ((b.lastDay ?? "") < (a.lastDay ?? "") ? -1 : 1)),
+      .sort(
+        (a, b) =>
+          (b.lastDay ?? "").localeCompare(a.lastDay ?? "") ||
+          compareVersions(b.version, a.version) ||
+          a.version.localeCompare(b.version),
+      ),
     branches: [...branchAcc.entries()]
       .map(([branch, a]) => ({ branch, ...a }))
       .sort((a, b) => b.sessions - a.sessions || b.cost - a.cost)

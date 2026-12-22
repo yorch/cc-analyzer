@@ -1021,3 +1021,7 @@ export interface ErrorWeekRow {
  * pattern). Shared so `compactionUsage()` ranks by share only among projects
  * the rule can actually judge. */
 export const COMPACTION_MIN_SESSIONS = 5;
+
+/** Sessions a project needs before `context-tax-heavy` judges its median; five
+ * so a single continuation file can't set it by itself. */
+export const CONTEXT_TAX_MIN_SESSIONS = 5;

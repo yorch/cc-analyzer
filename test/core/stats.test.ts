@@ -6,6 +6,7 @@ import {
   cacheVerdict,
   cacheWasteByProject,
   cacheWasteBySession,
+  contextTax,
 } from "../../src/core/stats.ts";
 import { insertSession } from "../helpers/sessions.ts";
 
@@ -130,5 +131,21 @@ describe("cacheSummary", () => {
     expect(s.writeCost).toBeCloseTo(30, 5); // 10 + 10 + 5 + 5
     expect(s.waste).toBeCloseTo(14, 5); // 9 + 0 + 5 + 0
     expect(s.totalCost).toBeGreaterThan(0);
+  });
+});
+
+describe("contextTax project cut", () => {
+  test("keeps a many-session project that one-off projects would crowd out", () => {
+    const d = openDb(":memory:");
+    for (let i = 0; i < 8; i++) {
+      insertSession(d, { path: `/h${i}`, project_id: "heavy", first_prompt_tokens: 60_000 });
+    }
+    for (let i = 0; i < 30; i++) {
+      insertSession(d, { path: `/o${i}`, project_id: `one${i}`, first_prompt_tokens: 70_000 });
+    }
+    const rows = contextTax(d).byProject;
+    expect(rows).toHaveLength(30);
+    expect(rows.some((r) => r.projectId === "heavy")).toBe(true);
+    d.close();
   });
 });
