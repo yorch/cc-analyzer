@@ -119,6 +119,17 @@ beforeAll(async () => {
     .map((l) => l.replace('"isSidechain":false', '"isSidechain":true,"agentId":"a1"'))
     .join("\n");
   write(odd.id, "orphan/subagents/agent-a1.jsonl", `${orphan}\n`);
+  // A continuation file: its own transcript, under its parent's session id.
+  const cont = { id: "-home-dev-cont", cwd: "/home/dev/cont", start: Date.UTC(2025, 9, 15, 12) };
+  write(cont.id, "cont-a.jsonl", sessionLines("cont-a", "original part", cont.cwd, 2, cont.start));
+  write(
+    cont.id,
+    "cont-b.jsonl",
+    sessionLines("cont-b", "continued part", cont.cwd, 3, cont.start).replaceAll(
+      '"sessionId":"cont-b"',
+      '"sessionId":"cont-a"',
+    ),
+  );
   db = openDb(":memory:");
   await reindex(db, { pricing });
 });
@@ -257,6 +268,24 @@ describe("App: opening and closing a session", () => {
     expect(t.lastFrame()).toContain("esc back"); // still inside the project
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, "esc menu");
+    t.unmount();
+  });
+});
+
+describe("App: opening the session on the row", () => {
+  test("insights opens a continuation, not the session whose id it repeats", async () => {
+    const t = start(80, 30);
+    await goTo(t, "4", "un-amortized");
+    await waitForFrame(t.lastFrame, "esc menu");
+    await writeUntil(t.stdin, "cont", t.lastFrame, "/ cont");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "original part");
+    await settle();
+    await writeUntil(t.stdin, "continued", t.lastFrame, "/ continued");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    expect(t.lastFrame().split("\n")[1]).toContain("continued part");
+    expect(t.lastFrame()).toContain("3 turns ·");
     t.unmount();
   });
 });
@@ -462,7 +491,7 @@ describe("App: sessions with nothing usual to show", () => {
   test("an orphan explains its cost, and its transcript claims no turn", async () => {
     const t = start();
     await goTo(t, "3", "sessions");
-    await writeUntil(t.stdin, "orphan", t.lastFrame, "1/40");
+    await writeUntil(t.stdin, "orphan", t.lastFrame, "1/42");
     t.stdin.write("\r");
     await waitForFrame(t.lastFrame, "no longer exists");
     await settle();

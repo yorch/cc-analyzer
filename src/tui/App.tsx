@@ -263,8 +263,9 @@ export function App({ db, pricing, indexStatus }: Props) {
     setDrill(null);
     setDrillSessions([]);
   };
-  const openSessionById = (id: string) => {
-    const session = indexedSessionById(db, id);
+  // By path: a continuation file or a copy repeats another row's session id.
+  const openSessionAt = (path: string) => {
+    const session = indexedSessionById(db, path);
     if (session) setOpenSession(session);
   };
 
@@ -361,7 +362,7 @@ export function App({ db, pricing, indexStatus }: Props) {
         columns={columns}
         pageSize={listPageSize}
         isActive={bodyActive}
-        onOpenSession={openSessionById}
+        onOpenSession={openSessionAt}
         onBack={focusRail}
         onDrill={setInsightsDrilled}
       />
