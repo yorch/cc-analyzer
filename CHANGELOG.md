@@ -1,5 +1,117 @@
 # cc-analyzer
 
+## 0.28.0
+
+### Minor Changes
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - Safer exports and a stricter, more useful command line.
+  
+  - `export` no longer mixes with older files: a non-empty output folder or an existing `.zip` is refused, and the new `--force` replaces an earlier export. It only removes files that export wrote: if anything else is in the way, or an exported file was edited, it names the files and changes nothing. The manifest now lists every exported file with its hash. Default names get a number when taken. A missing `zip` command is now an error, and exported files are readable only by you.
+  - A redacted export no longer leaks MCP server names through the transcript, and `redact=true` in the web API redacts (unknown values are refused).
+  - Sessions that share an id each keep their own file in an export (`<id>`, `<id>-2`, …), and `analyze` and `export` accept the `<id>~<tag>` references the web app shows for them.
+  - Exports say when a transcript was cut, and `project.json` includes the project's own totals.
+  - `projects` shows real paths and the id to use; `sessions` accepts that id or a path and shows title and cost. Both support `--json`.
+  - Unknown flags and extra arguments exit 2 on every command. `analyze` on a file that is not a session is an error instead of a $0 report.
+  - Text from a session can no longer send control sequences to your terminal, `--json` output included, and tables with wide characters line up.
+  - Parse coverage no longer rounds up to 100%.
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - Safer index, archive, and settings files.
+  
+  - **Archive:** an interrupted or failed `archive run` no longer blocks every later run and index refresh; the next run commits what it left behind. One file that cannot be copied no longer costs the rest of the batch its backup. Skipped files (including those behind a symbolic link in the archive) are listed, and `archive run` then exits 1. The user's commit signing, hooks, line-ending conversion, and inherited `GIT_DIR`-style variables no longer affect archive commits.
+  - **New `archive unset`** stops using the archive. A missing archive (an unplugged drive) no longer breaks `stats`, `index`, `projects`, or `serve`: the sessions and aliases already indexed from it are kept, with a warning. When there is nothing to keep because an upgrade emptied the index, the warning says that they are missing until the archive is back. Indexing never starts a second archive in place of one that is not connected, including on the first run after this upgrade.
+  - **Index:** two processes indexing at once can no longer double-count calls or fail with "database is locked"; the second waits. A damaged index is set aside and replaced by `index` wherever the damage is, and other commands name the file and what to run. Calls that a session's other copy must take over are picked up when an unplugged archive or drive returns, also after `--rebuild`, and `index --check` no longer reports work that cannot be done until then. An unreadable project folder keeps its sessions in the index. Sessions that fail to index are named, with the reason.
+  - **Settings:** `prefs.json` is written atomically, a setting that cannot be saved is an error instead of a false success, and a damaged file stops `index` instead of silently dropping the configured directories. A damaged `telemetry.json` reads as opted out.
+  - **Privacy:** cc-analyzer's state directory, index, and new archives are readable only by you.
+  - Archived sessions show when they were last active, not when they were copied. The same Claude directory listed twice through a symlink is read once.
+  - When no sessions are found, `index`, `stats`, `audit`, `insights`, and `report` say where they looked and how to change it, and `claude-dir set` warns about a directory without `projects/`.
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - More accurate prices, and no more silent $0. Costs of past sessions change once, when the index rebuilds after this update.
+  
+  - Haiku 5.5 calls with prompts above 100K tokens are priced at the published higher rates (they were counted at a fifth of their cost).
+  - Fast-mode calls are priced at the model's fast-mode multiple (2x for current models) instead of the standard rate.
+  - Older models keep their own list prices: Claude 3.5 Haiku and Sonnet, Opus 4, and ids written with a date, a Bedrock or Vertex suffix, or `[1m]` no longer borrow the newest model's price. A model with no published price borrows the nearest version, marked as estimated.
+  - Usage on a model with no known price is now reported in `stats`, `analyze`, `insights`, the TUI, the web app, and exports, instead of quietly counting as $0.
+  - When a price is published for a model that was estimated or unpriced, the next `cc-analyzer index` re-prices just those sessions, and `index --check` reports them. Sessions that were priced exactly keep their price until `index --rebuild`.
+  - "N% estimated" counts the dollars that were estimated, not every dollar of a session with one estimated call.
+  - What-if repricing compares against the current models and applies long-prompt prices.
+  - Being offline no longer delays every command: a failed price refresh is retried after an hour, or right away with `cc-analyzer pricing update`.
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - A safer web server, installers and Claude handoff, and session links that open the right session.
+  
+  - `serve` checks the host name of every request on every bind address, so a website cannot reach your transcripts through its own domain name. On a network bind, open the UI by IP address or by the machine's hostname. The new `--allow-host=<name>` (repeatable) accepts another name, such as a reverse proxy's.
+  - The web UI can no longer be framed by other sites, runs only its own scripts, and refuses API requests triggered by other sites.
+  - The install scripts stop without installing when the download cannot be verified. Before, any failure to fetch the checksums skipped the check, and the Windows script probably never ran it. `install.sh` also stops when it finds no `sha256sum`, `shasum` or `openssl` to check with. Only releases older than v0.3.0, which have no checksums, are exempt.
+  - Analyze with Claude Code gives the run the `Read` tool and nothing else. A Claude Code too old to support this is refused with a request to update it.
+  - Web API: sessions can be opened by a pasted `.jsonl` path, sessions that share an id each have their own reference, search reports how many sessions matched in total, errors always carry a readable message, and a rejected preferences change saves nothing.
+  - A `HEAD` request to `/api/export` no longer blocks later exports or leaves a temporary copy behind.
+  - `stats --json` includes the transcript `path` of each top session.
+  - Updated hono, zod and other dependencies with published security advisories.
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - Web session page, charts and exports:
+  
+  - An "Analyze with Claude Code" result now survives switching tabs, and a run can be stopped and its result copied.
+  - One **Export** button in the header of the dashboard, project and session pages replaces the export forms. It says plainly when an export includes your prompts and paths, and shows the matching CLI command.
+  - Burn, model mix, concurrency and monthly spend charts (web, and burn in the terminal) count periods without sessions as zero, so averages are per calendar day and gaps are visible. Weeks with nothing to measure show as a gap in the error-rate and subagent-share lines.
+  - Very long sessions open quickly: chart marks, data tables and the calls of an expanded turn no longer all render at once.
+  - Chart labels stay readable on a phone, the session timeline numbers its turns, and Escape closes a chart tooltip.
+  - Jumping to a turn moves keyboard focus to it, and a session whose main transcript was deleted explains why it has a cost but no turns.
+
+### Patch Changes
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - Setup audit and portfolio findings are more accurate:
+  
+  - A plugin's MCP servers now count as used when Claude calls them, so plugins are no longer wrongly reported as unused.
+  - Plugins you disabled are no longer reported as unused.
+  - Subagents are matched by the `name:` in their front matter, including those in subfolders of `agents/`.
+  - The heavy-context finding is no longer hidden when many one-off projects exist.
+  - Cache advice names the cache lifetime your sessions actually use.
+  - Claude Code versions last seen on the same day are listed newest first.
+  
+  The web app now says "just now" for activity under a minute old.
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - More accurate session analysis. The index rebuilds itself once after this update.
+  
+  - Only prompts you send count as turns. `/exit` and other local commands, their output, and background-task notifications no longer add turns, so cost per turn, correction share, and turn depth are higher and `doctor` no longer reports an unanswered prompt after `/exit`. The transcript still shows them, labeled.
+  - `doctor`, `index --check`, and `insights` no longer report format drift because of Claude Code's own bookkeeping records; only records that could hold missing data count.
+  - Shell command stats ignore heredoc bodies, comments, shell keywords, and variable assignments, so script lines (and values such as `API_TOKEN=…`) no longer show up as commands.
+  - Test runs behind `npx`, `uv run`, `python -m`, `timeout`, and similar wrappers are detected.
+  - API-error stubs no longer distort the context chart, context growth, context warnings, or the context-tax baseline, and a continued session reports its real first call as the baseline.
+  - `audit` treats a skill you run as `/name` as used.
+  - Notebook edits count as files touched, a `/rename` title is shown, sessions with a thousand subagents are read completely, and files with very long paths are named in the repeated-reads warning.
+  - One corrupt timestamp or malformed message block no longer breaks a session or every portfolio command.
+
+- [#147](https://github.com/yorch/cc-analyzer/pull/147) [`dcfadfb`](https://github.com/yorch/cc-analyzer/commit/dcfadfb1f155d30d599900b5c18e83c70c95502e) Thanks [@yorch](https://github.com/yorch)! - Small fixes found by a real-browser pass and a review of the multi-root labelling work.
+  
+  - Web: the Tools tab (and any other hash-param control) now follows in-page hash changes and Back/Forward; the Dashboard digest card tags its top project with its root; the Projects filter matches path and alias like the other lists; the Session page and Tools > setup no longer overflow horizontally at phone width.
+  - `report --json` and `/api/report` no longer carry the render-only `knownLabels` list.
+  - The telemetry poster's stdin read is bounded (2s), so it can never hang on a pipe whose writer died.
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - Terminal UI fixes:
+  
+  - Closing a session no longer leaves a blank screen, and the session keys (`esc`, `t`, `o`, the export toggles) act on what is on screen instead of on the state from when the session opened.
+  - Going back from a session, a project, the help or the search box keeps the cursor, sort, filter and scroll position.
+  - At 80x24 and smaller nothing is overprinted or cut off without a way to reach it: summary, charts, Claude output, reliability and trend models scroll, long expanded steps and transcript items can be read to the end, and an open session shows its turns and its steps one pane at a time below 90 columns.
+  - Project names use the full width on narrow terminals, long paths keep their last part, and wide characters (CJK, emoji) or older dates no longer break rows onto a second line.
+  - Opening a session from Insights opens the row you picked, also when a continued or copied session repeats another one's ID.
+  - Fast key repeat, a mouse wheel or a slow SSH connection no longer loses arrow keys.
+  - On very short terminals the Trends heatmap and calendar, the Tools skill cost note and the export tab scroll instead of being cut off, and `g`/`G` jump to the ends of the Tools lists.
+  - Expanding a very long single-line result (base64, minified code) no longer freezes the screen.
+  - Text from a session can no longer send control sequences to your terminal.
+  - A session with unreadable lines says so, sessions without turns explain why, and an empty index names the directories that were scanned and can be closed with `q`.
+  - The help lists every panel and key correctly, and `?` can be typed in the search box.
+
+- [#150](https://github.com/yorch/cc-analyzer/pull/150) [`aeec0d1`](https://github.com/yorch/cc-analyzer/commit/aeec0d18af5e80db21c3b84ac8a447e640cae150) Thanks [@yorch](https://github.com/yorch)! - Web UI: navigation, search and list fixes.
+  
+  - Search and the project filter now work on the URL `serve` opens; before, typed text was swallowed until you clicked a nav link.
+  - Back undoes a tab change and returns to where you were on the page, including in a list you had extended with "Show more".
+  - Error messages say what went wrong and what to do (for example that the `claude` CLI is missing) instead of "404 /api/…". A link to an unknown session or project offers a way out.
+  - "Open session by ID or path" accepts a path.
+  - Search shows how many sessions matched, says when only the first 100 are listed, and tells same-named projects in different Claude directories apart.
+  - Project, session and file names come first in every table and stay visible on a phone while the numbers scroll. Long names wrap instead of being cut or widening the page.
+  - The theme control is no longer clipped on tablets, selected buttons have enough contrast in the light theme, and small controls are larger.
+  - Name columns sort A to Z on the first click, findings are labelled "Warning" or "Note", and empty sections no longer blame a filter you did not set.
+  - `serve` lists the directories it searched when it finds no sessions.
+
 ## 0.27.0
 
 ### Minor Changes
