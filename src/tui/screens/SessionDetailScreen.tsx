@@ -1182,7 +1182,11 @@ function ClaudeView({
         const next: string =
           ANALYSIS_MODELS[(idx + 1) % ANALYSIS_MODELS.length] ?? ANALYSIS_MODELS[0];
         setModel(next);
-        setAnalysisModel(next);
+        try {
+          setAnalysisModel(next);
+        } catch {
+          // Not saved: the choice still applies to this session's runs.
+        }
       }
     },
     { isActive },

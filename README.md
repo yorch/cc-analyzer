@@ -186,6 +186,7 @@ cc-analyzer doctor <id|path> --json  # emit the health report as JSON
 cc-analyzer index [--rebuild]        # build/refresh the portfolio index
 cc-analyzer index --check            # check for new/changed/deleted sessions
 cc-analyzer archive set <path>       # configure a local Git archive repository
+cc-analyzer archive unset            # stop using the archive (its files stay)
 cc-analyzer archive run              # archive raw session trees and commit locally
 cc-analyzer archive index on|off     # opt into archiving during index refresh
 cc-analyzer archive machine          # show this computer's archive identity
@@ -278,9 +279,14 @@ computers, and a removal wins over older labels. Alias files never conflict in G
 though clocks that disagree can let two near-simultaneous edits resolve either way;
 every computer resolves them the same way, and setting the label again on the
 computer that lost wins. Before another `archive run`, pull first and ensure the
-repository is clean. Removing or changing aliases requires an index refresh on each
+repository is clean (what an interrupted `archive run` left behind does not count: the
+next run commits it). Removing or changing aliases requires an index refresh on each
 computer.
 The SQLite index remains local and is rebuilt independently on each machine.
+
+If the archive is missing (an unplugged drive), reports and indexing keep working with
+the sessions and aliases already indexed from it, and say so. `cc-analyzer archive unset`
+stops using it; the next `index` then drops the sessions read only from it.
 
 Archives contain raw, potentially sensitive prompts and tool output. Git does
 not encrypt them: use a private remote only if you are comfortable storing the
@@ -471,7 +477,9 @@ Notes when several directories are configured:
   wherever the labels would collide.
 - The index mirrors your configured list: **removing a directory removes its
   sessions from the index** on the next `cc-analyzer index`. A directory that is
-  merely unreadable right now (an unmounted volume) keeps its data instead.
+  merely unreadable right now (an unmounted volume) keeps its data instead, and so
+  does a single project directory or session file inside one.
+- A directory listed twice, once through a symlink, is read once.
 - Adding a directory never re-parses the ones you already had.
 
 ### Environment overrides

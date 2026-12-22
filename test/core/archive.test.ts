@@ -766,6 +766,8 @@ describe("archive identity gaps", () => {
     // A genuinely first run archives under the id it persists and reports no skip.
     await rm(archivePath, { recursive: true, force: true });
     await rm(join(temp, "state", "archive-machine-id"), { force: true });
+    await rm(join(temp, "state", "prefs.json"));
+    setArchivePath(archivePath);
     const first = await reindex(db, { pricing: samplePricing, roots: [sourceRoot], archive: true });
     expect(first.archiveSkipped).toBeUndefined();
     expect(readStoredArchiveMachineId()).toBeDefined();

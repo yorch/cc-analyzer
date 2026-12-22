@@ -262,7 +262,7 @@ export async function writeMachineAliases(
       ]),
   );
   const body = `${JSON.stringify({ version: MACHINE_ALIASES_VERSION, aliases }, null, 2)}\n`;
-  await mkdir(dirname(file), { recursive: true });
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const temp = join(dirname(file), `.${basename(file)}.${process.pid}.tmp`);
   // Best-effort cleanup if the write or rename throws, so a failed write cannot
   // leave an untracked temp file that dirties the repo. A crash (not a throw)
@@ -275,6 +275,22 @@ export async function writeMachineAliases(
     throw error;
   }
   return file;
+}
+
+/**
+ * The aliases the index was last built with, rebuilt from its own rows. Used
+ * while the archive repository holding the alias files is unavailable: reading
+ * it as "no aliases" would silently move every aliased session to another
+ * project.
+ */
+export function indexedAliases(
+  rows: Iterable<{ project_path: string | null; project_alias: string | null }>,
+): ProjectAliases {
+  const byPath = new Map<string, string>();
+  for (const { project_path, project_alias } of rows) {
+    if (project_path && project_alias) byPath.set(normalizeAliasPath(project_path), project_alias);
+  }
+  return { byPath };
 }
 
 /** Canonical index identity for sessions whose project paths share one alias. */

@@ -8,6 +8,14 @@ const IO_TOKENS = "input_tokens + output_tokens";
 const CACHE_TOKENS = "cache_write_5m + cache_write_1h + cache_read";
 
 /**
+ * SQL expression for when a session was last active, in epoch ms: its last
+ * event, falling back to the file's mtime. The mtime alone is when the file was
+ * *written*, which for an archived or freshly cloned copy is the copy time.
+ */
+export const LAST_ACTIVITY_MS =
+  "COALESCE(CAST(ROUND((julianday(end_time) - 2440587.5) * 86400000) AS INTEGER), mtime_ms)";
+
+/**
  * SQL expression for a `GROUP BY project_id` query's Claude root. Unaliased
  * ids are root-qualified, but an alias group (`alias~sha256`) merges rows from
  * several roots, so the root is reported only when the group has exactly one
@@ -58,6 +66,7 @@ export interface IndexedSession {
   turns: number;
   apiCalls: number;
   toolCalls: number;
+  /** When the session was last active (`LAST_ACTIVITY_MS`), not the raw file mtime. */
   mtimeMs: number;
 }
 
@@ -79,7 +88,7 @@ const SESSION_COLUMNS = `session_id AS sessionId,
   turns,
   api_calls AS apiCalls,
   tool_calls AS toolCalls,
-  mtime_ms AS mtimeMs`;
+  ${LAST_ACTIVITY_MS} AS mtimeMs`;
 
 type RawSessionWithProject = Omit<SessionWithProject, "costEstimated"> & { costEstimated: number };
 const toSessionWithProject = (r: RawSessionWithProject): SessionWithProject => ({
@@ -99,7 +108,7 @@ export function listIndexedProjects(db: Database): IndexedProject[] {
         SUM(cost_total) AS cost,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens,
-        MAX(mtime_ms) AS lastActivityMs,
+        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs,
         COALESCE(SUM(compactions), 0) AS compactions
       FROM sessions
       GROUP BY project_id
@@ -210,10 +219,10 @@ export function listIndexedSessions(db: Database, projectId: string): IndexedSes
         turns,
         api_calls AS apiCalls,
         tool_calls AS toolCalls,
-        mtime_ms AS mtimeMs
+        ${LAST_ACTIVITY_MS} AS mtimeMs
       FROM sessions
       WHERE project_id = ?
-      ORDER BY mtime_ms DESC`,
+      ORDER BY mtimeMs DESC`,
     )
     .all(projectId) as (Omit<IndexedSession, "costEstimated"> & { costEstimated: number })[];
   return rows.map((r) => ({ ...r, costEstimated: r.costEstimated === 1 }));
@@ -230,7 +239,7 @@ export function indexedSessionById(db: Database, id: string): SessionWithProject
 /** Every session across all projects, most recent first (for TUI global search). */
 export function listAllSessions(db: Database): SessionWithProject[] {
   const rows = db
-    .query(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY mtime_ms DESC`)
+    .query(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY mtimeMs DESC`)
     .all() as RawSessionWithProject[];
   return rows.map(toSessionWithProject);
 }
@@ -258,7 +267,7 @@ export function searchSessions(db: Database, q: string, limit = 100): SessionWit
     .query(
       `SELECT ${SESSION_COLUMNS} FROM sessions
       WHERE ${SEARCH_WHERE}
-      ORDER BY mtime_ms DESC LIMIT ?`,
+      ORDER BY mtimeMs DESC LIMIT ?`,
     )
     .all(like, like, like, limit) as RawSessionWithProject[];
   return rows.map(toSessionWithProject);

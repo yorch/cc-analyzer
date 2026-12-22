@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { unavailableArchiveWarning } from "./archive.ts";
 import { type ReindexOptions, type ReindexResult, reindex } from "./indexer.ts";
 import { isIndexEmpty } from "./queries.ts";
 
@@ -19,13 +20,43 @@ export async function refreshIndexIfNeeded(
   return reindex(db, opts);
 }
 
+/** What a frontend prints while `reindex` waits for another process (`onWait`). */
+export const INDEX_WAIT_MESSAGE =
+  "Another cc-analyzer process is indexing or archiving; waiting for it to finish...";
+
+const MAX_LISTED = 5;
+
 /**
- * The warning a frontend should print when archive-during-index was requested
- * but did not run (an unresolved archive identity). Pure and returned rather
- * than printed: core never writes to the terminal. Every surface that calls
- * `reindex` must surface it — a silent skip means the backup the user turned on
- * stops happening, and sessions Claude Code later cleans up were never copied.
+ * Everything a frontend must tell the user after `reindex`: the archive step
+ * that did not run or was incomplete, an unavailable archive, and sessions that
+ * could not be read. Pure and returned rather than printed: core never writes
+ * to the terminal. Every surface that calls `reindex` must print them — a
+ * silent skip means the backup the user turned on stops happening, and sessions
+ * Claude Code later cleans up were never copied.
  */
-export function archiveSkippedWarning(result: ReindexResult | undefined): string | undefined {
-  return result?.archiveSkipped ? `warning: ${result.archiveSkipped}` : undefined;
+export function reindexWarnings(result: ReindexResult | undefined): string[] {
+  if (!result) return [];
+  const lines: string[] = [];
+  const list = (title: string, items: string[]) => {
+    if (items.length === 0) return;
+    lines.push(`warning: ${title}`, ...items.slice(0, MAX_LISTED).map((item) => `  ${item}`));
+    if (items.length > MAX_LISTED) lines.push(`  ... and ${items.length - MAX_LISTED} more`);
+  };
+  if (result.archiveSkipped) lines.push(`warning: ${result.archiveSkipped}`);
+  else if (result.archiveUnavailable)
+    lines.push(`warning: ${unavailableArchiveWarning(result.archiveUnavailable)}`);
+  if (result.archiveIncomplete?.length) {
+    lines.push("warning: the archive backup is incomplete.", ...result.archiveIncomplete);
+  }
+  const failed = result.failed ?? [];
+  list(
+    `${failed.length} session(s) could not be indexed:`,
+    failed.map((f) => `${f.path}: ${f.message}`),
+  );
+  const unreadable = result.unreadable ?? [];
+  list(
+    `${unreadable.length} path(s) could not be read; sessions already indexed from them were kept:`,
+    unreadable,
+  );
+  return lines;
 }

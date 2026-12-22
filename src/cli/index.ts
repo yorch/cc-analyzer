@@ -1,20 +1,24 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 
 import { analyzeSession, type SessionAnalysis } from "../core/analyze.ts";
 import {
   adoptArchiveMachine,
   archiveHasHistory,
+  archiveIncompleteLines,
   archiveSessions,
   describeUnresolvedMachine,
   keepArchiveMachine,
   listArchiveMachineEntries,
   listArchiveRoots,
   listProjectAliases,
+  looseArchiveDirectory,
   resolveArchiveMachine,
   setProjectAlias,
+  unavailableArchive,
+  unavailableArchiveWarning,
   warnIfUnresolvedMachine,
 } from "../core/archive.ts";
 import {
@@ -54,7 +58,8 @@ import {
   parseScope,
   writePrivateFile,
 } from "../core/export.ts";
-import { inspectIndexStatus } from "../core/index-status.ts";
+import { INDEX_WAIT_MESSAGE, reindexWarnings } from "../core/index-refresh.ts";
+import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
 import { reindex } from "../core/indexer.ts";
 import { scanInventories } from "../core/inventory.ts";
 import { parseSessionTree } from "../core/parser.ts";
@@ -166,7 +171,7 @@ Usage:
                                        (exit 0 healthy; 1 warning or damaged; 2 usage error)
   cc-analyzer index [--rebuild|--check]
                                        Build, refresh, or check the session index
-  cc-analyzer archive [show|set <path>|run|index on|off]
+  cc-analyzer archive [show|set <path>|unset|run|index on|off]
                                        Archive raw session trees in a local Git repo
   cc-analyzer archive machine [set <label>|adopt <id> [--force]|keep]
                                        Show or name this computer in the archive
@@ -303,6 +308,20 @@ function rootLines(): string[] {
 /** True when not one configured root holds a `projects/` directory. */
 const noReadableRoot = (): boolean => !claudeRoots().some((r) => existsSync(projectsDirOf(r.path)));
 
+/**
+ * What to print when the index holds no sessions. Once a scan has run, "run
+ * `index`" would send the user in a circle: the data directory is wrong or
+ * empty, so say where cc-analyzer looked and how to point it elsewhere.
+ */
+function emptyIndexMessage(scanned: boolean): string {
+  if (!scanned) return "Index is empty. Run `cc-analyzer index` first.";
+  return (
+    `The index is empty: no sessions were found under:\n${rootLines().join("\n")}\n\n` +
+    "Point cc-analyzer at another directory with `cc-analyzer claude-dir set <path>`, " +
+    "then run `cc-analyzer index`."
+  );
+}
+
 const ROOT_SOURCE_LABEL: Record<ClaudeRootSource, string> = {
   archive: "session archive",
   flag: "--claude-dir",
@@ -311,6 +330,8 @@ const ROOT_SOURCE_LABEL: Record<ClaudeRootSource, string> = {
   "claude-code": "CLAUDE_CONFIG_DIR",
   default: "default",
 };
+
+const printWaiting = () => console.error(INDEX_WAIT_MESSAGE);
 
 async function cmdArchive(
   action: string | undefined,
@@ -326,6 +347,8 @@ async function cmdArchive(
     );
     const repo = getArchivePath();
     if (repo) {
+      const unavailable = await unavailableArchive(repo);
+      if (unavailable) console.error(`warning: ${unavailableArchiveWarning(unavailable)}`);
       const machines = await listArchiveMachineEntries(repo);
       const own = readStoredArchiveMachineId();
       if (machines.length > 0) {
@@ -427,6 +450,20 @@ async function cmdArchive(
     );
     return 0;
   }
+  if (action === "unset") {
+    const previous = getArchivePath();
+    if (previous === undefined) {
+      console.log("No archive repository is configured.");
+      return 0;
+    }
+    setArchiveDuringIndex(false);
+    setArchivePath(undefined);
+    console.log(
+      `Stopped using the archive repository ${previous}; its files were not touched. ` +
+        "The next `cc-analyzer index` drops the sessions read only from it.",
+    );
+    return 0;
+  }
   if (action === "index") {
     if (operand !== "on" && operand !== "off") {
       console.error("usage: cc-analyzer archive index <on|off>");
@@ -469,7 +506,7 @@ async function cmdArchive(
     }
     if (path && name && (operation === "set" || operation === "current")) {
       try {
-        const changed = await setProjectAlias(path, name);
+        const changed = await setProjectAlias(path, name, { onWait: printWaiting });
         console.log(
           changed
             ? `Alias set. Commit created locally; run \`cc-analyzer index\`.`
@@ -483,7 +520,7 @@ async function cmdArchive(
     }
     if (operation === "remove" && path) {
       try {
-        const changed = await setProjectAlias(path, undefined);
+        const changed = await setProjectAlias(path, undefined, { onWait: printWaiting });
         console.log(
           changed
             ? `Alias removed. Commit created locally; run \`cc-analyzer index\`.`
@@ -502,7 +539,9 @@ async function cmdArchive(
   }
   if (action === "run") {
     try {
-      const result = await archiveSessions(claudeRoots());
+      const result = await archiveSessions(claudeRoots(), {
+        onWait: printWaiting,
+      });
       console.log(`Archived ${result.copied} changed session(s); ${result.unchanged} unchanged.`);
       if (result.notUpdated > 0) {
         console.log(
@@ -513,6 +552,18 @@ async function cmdArchive(
       console.log(
         result.committed ? "Changes committed locally; push is manual." : "No changes to commit.",
       );
+      const loose = await looseArchiveDirectory();
+      if (loose) {
+        console.error(
+          `warning: other users of this computer can read the raw transcripts in ${loose}. ` +
+            `Restrict it with: chmod 700 ${loose}`,
+        );
+      }
+      const missing = archiveIncompleteLines(result);
+      if (missing.length > 0) {
+        console.error(["error: the backup is incomplete.", ...missing].join("\n"));
+        return 1;
+      }
       return 0;
     } catch (error) {
       console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
@@ -520,7 +571,7 @@ async function cmdArchive(
     }
   }
   console.error(
-    "usage: cc-analyzer archive [show|set <path>|run|index on|off|machine ...|alias ...]",
+    "usage: cc-analyzer archive [show|set <path>|unset|run|index on|off|machine ...|alias ...]",
   );
   return 2;
 }
@@ -528,6 +579,11 @@ async function cmdArchive(
 async function allSessionRoots() {
   const liveRoots = claudeRoots();
   if (liveRoots[0]?.source === "flag") return liveRoots;
+  const unavailable = await unavailableArchive();
+  if (unavailable) {
+    console.error(`warning: ${unavailableArchiveWarning(unavailable)}`);
+    return liveRoots;
+  }
   return [...liveRoots, ...(await listArchiveRoots())];
 }
 
@@ -677,6 +733,12 @@ function cmdClaudeDir(action: string | undefined, operands: string[]): number {
           // A warning, not an error: a synced or mounted directory can be absent
           // right now and present on the next run.
           console.error(`warning: '${path}' does not exist yet.`);
+        } else if (action !== "remove" && !existsSync(projectsDirOf(path))) {
+          const parent = basename(path) === "projects" ? dirname(path) : undefined;
+          console.error(
+            `warning: '${path}' has no projects/ directory, so no sessions will be found there.` +
+              (parent ? ` Did you mean '${parent}'?` : ""),
+          );
         }
       }
 
@@ -686,6 +748,11 @@ function cmdClaudeDir(action: string | undefined, operands: string[]): number {
       // list above is *not* what was just written. Say so rather than letting the
       // confirmation contradict the change.
       const overriding = claudeRoots()[0]?.source;
+      const roots = persistentClaudeRoots().map((r) => r.path);
+      const same = action === "add" && operand ? expandPath(operand) : undefined;
+      if (same !== undefined && !roots.includes(same)) {
+        console.log(`\nNote: '${same}' is a link to a directory already listed; it is read once.`);
+      }
       if (overriding === "flag" || overriding === "env") {
         console.log(
           `\nNote: ${ROOT_SOURCE_LABEL[overriding]} is overriding the stored list for this ` +
@@ -1273,6 +1340,15 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
       console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
       return 1;
     }
+    if (status.archiveUnavailable) {
+      console.error(`warning: ${unavailableArchiveWarning(status.archiveUnavailable)}`);
+    }
+    if (status.lastRefreshedAt && !status.stale && isIndexEmpty(db)) {
+      db.close();
+      console.log("Index is current, but empty.");
+      console.error(`\n${emptyIndexMessage(true)}`);
+      return 0;
+    }
     // Coverage comes from the indexed rows (schema v11), so `--check` keeps its
     // no-parse guarantee: this is one SQL scan, no session file is reopened.
     const coverage = parseCoverage(db).summary;
@@ -1304,6 +1380,7 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
           process.stderr.write(`\rindexing ${done}/${total}...`);
         }
       },
+      onWait: printWaiting,
     });
   } catch (error) {
     db.close();
@@ -1311,14 +1388,16 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
     console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
   }
+  const empty = isIndexEmpty(db);
   db.close();
   if (process.stderr.isTTY && result.total > result.skipped) process.stderr.write("\n");
-  if (result.archiveSkipped) console.error(`warning: ${result.archiveSkipped}`);
+  for (const line of reindexWarnings(result)) console.error(line);
   const secs = ((Date.now() - start) / 1000).toFixed(1);
   console.log(
     `Indexed ${result.indexed}, skipped ${result.skipped}, deleted ${result.deleted} ` +
       `(${result.total} sessions) in ${secs}s.`,
   );
+  if (result.total === 0 && empty) console.error(`\n${emptyIndexMessage(true)}`);
   return 0;
 }
 
@@ -1338,8 +1417,9 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
   // the CLI adds its terminal-only extras on top.
   const portfolio = buildPortfolioStats(db, localDayOfMs(Date.now()), { projectId });
   if (portfolio.summary.sessions === 0) {
+    const scanned = lastIndexScanAt(db) !== null;
     db.close();
-    console.error("Index is empty. Run `cc-analyzer index` first.");
+    console.error(emptyIndexMessage(scanned));
     return 1;
   }
   const analytics = analyticsRollup(db, projectId);
@@ -1367,6 +1447,9 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
     db.close();
     console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
+  }
+  if (indexStatus.archiveUnavailable) {
+    console.error(`warning: ${unavailableArchiveWarning(indexStatus.archiveUnavailable)}`);
   }
   const view = {
     scope,
@@ -1411,8 +1494,7 @@ function cmdAudit(json: boolean): number {
   try {
     if (isIndexEmpty(db)) {
       console.error(
-        "Index is empty, so every installed skill and server would look unused. " +
-          "Run `cc-analyzer index` first.",
+        `Without sessions, every installed skill and server would look unused. ${emptyIndexMessage(lastIndexScanAt(db) !== null)}`,
       );
       return 1;
     }
@@ -1442,7 +1524,7 @@ async function cmdInsights(json: boolean): Promise<number> {
   let known: ReturnType<typeof knownLabelPairs>;
   try {
     if (isIndexEmpty(db)) {
-      console.error("Index is empty. Run `cc-analyzer index` first.");
+      console.error(emptyIndexMessage(lastIndexScanAt(db) !== null));
       return 1;
     }
     // The whole index, so a finding's `Project:` line tags against projects
@@ -1489,7 +1571,7 @@ async function cmdReport(
   let digest: ReturnType<typeof buildWeeklyDigest>;
   try {
     if (isIndexEmpty(db)) {
-      console.error("Index is empty. Run `cc-analyzer index` first.");
+      console.error(emptyIndexMessage(lastIndexScanAt(db) !== null));
       return 1;
     }
     // The insight snapshot needs live rates for what-if repricing; `loadPricing`
@@ -1639,7 +1721,7 @@ async function cmdExport(rest: string[]): Promise<number> {
     }
     // For portfolio/project scope the index must not be empty (otherwise empty zip).
     if ((scope.kind === "portfolio" || scope.kind === "project") && isIndexEmpty(db)) {
-      console.error("Index is empty. Run `cc-analyzer index` first.");
+      console.error(emptyIndexMessage(lastIndexScanAt(db) !== null));
       return 1;
     }
     const { table: pricing } = await loadPricing();

@@ -36,7 +36,11 @@ import { samplePricing } from "../helpers/pricing.ts";
  *  (d) at EVERY step `SUM(api_calls)` equals the ledger's size (no call counted
  *      twice) and never exceeds the ids ever written;
  *  (e) a run may be a `--rebuild` (about 20% of the runs): it re-derives the
- *      ledger from scratch, and (a)-(d) must still hold once settled.
+ *      ledger from scratch, and (a)-(d) must still hold once settled;
+ *  (f) about one run in six races a second run over its own connection, with
+ *      the lock bypassed (as after a wait timeout): (a)-(d) must still hold.
+ *      Both plan from the same files, so this exercises re-planning; the lost
+ *      update itself is pinned deterministically in index-concurrency.test.ts.
  *
  * Tolerated on purpose (they are properties of the design, not defects):
  *  - While a file is unreadable its analysis fails and its old row keeps
@@ -126,6 +130,7 @@ test.skipIf(skipAsRoot)(
   `ledger fuzz: ${SCENARIOS} seeded scenarios keep the totals honest through failures`,
   async () => {
     let runs = 0;
+    let races = 0;
     for (let i = 0; i < SCENARIOS; i++) {
       const seed = BASE_SEED + i;
       const rnd = rngFrom(seed);
@@ -137,6 +142,9 @@ test.skipIf(skipAsRoot)(
       mkdirSync(repo, { recursive: true });
       setArchivePath(repo);
       const db = openDb(join(dir, "index.db"));
+      const rival = openDb(join(dir, "index.db"));
+      // Its own stream, so adding races did not change the scenarios.
+      const raceRnd = rngFrom(seed ^ 0x5bd1e995);
       const fail: string[] = [];
       const log: string[] = [];
       try {
@@ -228,15 +236,18 @@ test.skipIf(skipAsRoot)(
           const rebuild = allowRebuild && rnd() < 0.2;
           if (rebuild) log.push("rebuild");
           if (rebuild && unreadable) inflated = true;
-          const r = await reindex(db, {
-            pricing: samplePricing,
-            roots: [live],
-            concurrency: 1 + Math.floor(rnd() * 6),
-            rebuild,
-          });
+          const race = raceRnd() < 1 / 6;
+          if (race) log.push("race");
+          const opts = { pricing: samplePricing, roots: [live], lockWaitMs: 0 };
+          const [r] = await Promise.all([
+            reindex(db, { ...opts, concurrency: 1 + Math.floor(rnd() * 6), rebuild }),
+            race ? reindex(rival, { ...opts, rebuild: raceRnd() < 0.3 && !unreadable }) : undefined,
+          ]);
           runs++;
+          if (race) races++;
           const predicted = before.added + before.changed;
-          if (!rebuild) {
+          // The loser of a race re-plans and reports only what was left to do.
+          if (!rebuild && !race) {
             if (r.deleted !== before.deleted)
               fail.push(`${tag}: --check deleted ${before.deleted}, got ${r.deleted}`);
             if (unreadable ? r.indexed > predicted : r.indexed !== predicted) {
@@ -371,6 +382,7 @@ test.skipIf(skipAsRoot)(
         }
       } finally {
         db.close();
+        rival.close();
       }
       if (fail.length > 0) {
         throw new Error(
@@ -379,6 +391,7 @@ test.skipIf(skipAsRoot)(
       }
     }
     expect(runs).toBeGreaterThan(SCENARIOS);
+    expect(races).toBeGreaterThan(20);
   },
   120_000,
 );

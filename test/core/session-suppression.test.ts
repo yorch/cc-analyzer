@@ -32,7 +32,7 @@ import {
   type SessionInfo,
   TAIL_WINDOW_BYTES,
 } from "../../src/core/discover.ts";
-import { archiveSkippedWarning } from "../../src/core/index-refresh.ts";
+import { reindexWarnings } from "../../src/core/index-refresh.ts";
 import { inspectIndexStatus } from "../../src/core/index-status.ts";
 import { type ReindexResult, reindex } from "../../src/core/indexer.ts";
 import {
@@ -504,12 +504,10 @@ const OTHER2 = "33333333-3333-4333-8333-333333333333";
 describe("archive-during-index refusals are reported by every indexing surface", () => {
   const skipped = { archiveSkipped: "no identity: run `archive machine adopt`" } as ReindexResult;
 
-  test("1a: archiveSkippedWarning is silent unless the archive step was refused", () => {
-    expect(archiveSkippedWarning(undefined)).toBeUndefined();
-    expect(archiveSkippedWarning({} as ReindexResult)).toBeUndefined();
-    expect(archiveSkippedWarning(skipped)).toBe(
-      "warning: no identity: run `archive machine adopt`",
-    );
+  test("1a: reindexWarnings is silent unless the archive step was refused", () => {
+    expect(reindexWarnings(undefined)).toEqual([]);
+    expect(reindexWarnings({} as ReindexResult)).toEqual([]);
+    expect(reindexWarnings(skipped)).toEqual(["warning: no identity: run `archive machine adopt`"]);
   });
 
   test("1b: the TUI startup report prints the refusal", () => {
@@ -1273,11 +1271,15 @@ describe("a retained live row never stores a fake mtime", () => {
       expect(rows().map((r) => kind(r.path))).toEqual(["live"]);
       expect(calls()).toBe(2);
       expect(debtKeys()).toBe(1);
-      // No row carries a sentinel: the project list shows the file's real mtime.
+      // No row carries a sentinel: the project list shows the last event's time.
       const mtimes = db.query("SELECT mtime_ms AS m FROM sessions").all() as { m: number }[];
       expect(mtimes.every((r) => r.m === 1_000_000)).toBe(true);
       const projects = listIndexedProjects(db);
-      expect(projects.map((p) => p.lastActivityMs)).toEqual([1_000_000]);
+      expect(projects.map((p) => p.lastActivityMs)).toEqual([
+        (db.query("SELECT end_time AS t FROM sessions").all() as { t: string }[]).map((r) =>
+          Date.parse(r.t),
+        )[0] as number,
+      ]);
     } finally {
       renameSync(away(), join(live.path, "projects"));
     }

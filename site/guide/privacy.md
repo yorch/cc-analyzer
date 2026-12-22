@@ -11,7 +11,8 @@ Indexing, portfolio analytics, the TUI, and the local web app read Claude Code
 files from your configured directories. cc-analyzer does not modify the source
 transcripts or Claude configuration during ordinary analysis. Its own cache,
 preferences, exports, update checks, and telemetry state live in the
-cc-analyzer state directory.
+cc-analyzer state directory. That directory and the index are readable
+only by your user account, like Claude Code's own transcripts.
 
 ## Optional raw transcript archive
 

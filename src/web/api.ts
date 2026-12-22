@@ -286,8 +286,12 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     ) {
       return c.json({ error: "analysisModel must be a valid model id" }, 400);
     }
-    if (b.costBasis !== undefined) setCostBasis(b.costBasis satisfies CostBasis);
-    if (b.analysisModel !== undefined) setAnalysisModel(b.analysisModel);
+    try {
+      if (b.costBasis !== undefined) setCostBasis(b.costBasis satisfies CostBasis);
+      if (b.analysisModel !== undefined) setAnalysisModel(b.analysisModel);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+    }
     return c.json(prefsPayload());
   });
 
