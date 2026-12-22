@@ -548,7 +548,7 @@ so. A zero-session period is **not** an error; an empty index is (exit 1, like
 `stats`/`insights`). The model table is the **union** of both periods' models
 (ranked by the larger of the two costs), so a model the user stopped running —
 the whole point of a weekly read — still shows, with 0 calls against its prior
-cost. Surfaces: `cc-analyzer report [--week] [--md|--json]`
+cost. Surfaces: `cc-analyzer report [--week] [--md|--json] [--redact]`
 (`renderWeeklyDigest`; `--md` prints `buildDigestMarkdown` to stdout — no file
 writes; `--md` and `--json` are mutually exclusive and a valueless/flag-shaped
 `--week` both exit 2), `GET /api/report?week=` (the period is resolved *before*
@@ -567,7 +567,7 @@ that render none of it, on its own slot; otherwise the snapshot is injected via
 them; the CLI keeps assembling its own), and the web Dashboard's Weekly digest card, whose
 "copy as markdown" button imports the same bun-free `buildDigestMarkdown`
 instead of adding an endpoint (the card itself fetches `insights=0` and pays
-for the full report only on the first copy per cost basis; it refetches when
+for the full report only on the first copy per form (Full/Redacted) and cost basis; it refetches when
 the cost basis flips, and prints `CORRECTION_CAVEAT` beside its correction
 share).
 No TUI screen — the CLI and web cover it, and TUI Trends already charts burn.
@@ -1042,6 +1042,13 @@ later is redacted by default — a canary test fails if a fixture string survive
 `buildSessionJsonPayload()` and `capTranscript()`/`redactTranscript()` (600 items
 × 2000 chars) feed the CLI, TUI, web export, and the Markdown/HTML builders
 identically, through one composition: `sessionExporter()` in `session-export.ts`.
+The weekly digest has its own allowlist in the same module: `redactDigest()` replaces
+names with numbered ones that hold within one document and **re-runs the portfolio rules
+over redacted signals** instead of editing finding text, so a rule may word its finding
+freely; a string key missing from `DIGEST_KEPT_STRING_KEYS` prints `[redacted]`, and a
+canary test covers every rule. Markdown is written and read by one module, `markdown.ts`
+(bun-free): every value goes through `mdText`/`mdProse`/`mdCode`/`mdFence`, whose exact
+inverse is `mdToHtml`, so never escape a cell by hand or parse Markdown elsewhere.
 A capped transcript always says so (`transcriptTotal`/`transcriptTruncated` in
 JSON). `exportBundle` refuses a used folder or `.zip`; `force` replaces an earlier
 export and **never removes or overwrites a file it cannot prove an export wrote**
@@ -1066,7 +1073,7 @@ sends the same CSP header. Shareable `export` bundles carry **aggregates only**
 /`--session` is an error, never "everything". In `serve`, a **non-loopback
 `--host` is read-only for writes**: `createApi(..., { allowWrites })` makes
 `PUT`/`POST /api/prefs`, `POST /api/sessions/:id/analyze` and `GET /api/export`
-answer `403`; on a loopback bind the write routes additionally require
+answer `403`, and so does `serve --read-only` for every request; on a loopback bind the write routes additionally require
 `Content-Type: application/json` (`415`) and, when an `Origin` header is sent, a
 same-origin one (`403`) — a cross-site form post can do neither. Every response
 carries `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
@@ -1076,7 +1083,11 @@ loopback names always pass; a non-loopback bind also accepts IP literals (rebind
 needs a DNS name), the `--host` value and the machine's hostname with its `.local`
 form; `--allow-host=<name>` (repeatable) adds names. A request that arrives under
 an allowed non-loopback name is read-only even on a loopback bind, since it came
-through a proxy. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
+through a proxy. So is one with a proxy's header or a non-loopback `Origin`/`Referer`
+(`isRemoteRequest()`), because a proxy may rewrite `Host`; one that also adds no header
+cannot be detected, which is what `--read-only` is for. A loopback page on another port
+stays local (SSH forwarding, dev proxy). `GET /api/prefs` carries the reason as `readOnly`,
+and `READ_ONLY_TEXT` (`read-only.ts`) is the one wording for the `403` and the disabled controls. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
 another page cannot trigger an export. Hono answers `HEAD` with the `GET` handler and drops
 the body, so `/api/export` answers it before exporting: its cleanup runs in the body stream. The SPA document's CSP (`spaCsp()` in
 `server.ts`) allows inline scripts **by hash of the served HTML**, computed after

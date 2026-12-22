@@ -224,12 +224,14 @@ Sources: [src/cli/render.ts:L19-L315](https://github.com/yorch/cc-analyzer/blob/
 | `--out <file\|dir>` | `analyze` | Write the Markdown/HTML/JSON export to a file instead of stdout; a directory auto-names `cc-analyzer-<sanitizedId>.*`, a bare name without an extension gains the inferred one, parent dirs are created; requires `--md`/`--html`/`--json`, bare `--out` ⇒ exit `2`. The file is created readable by its owner only; EACCES/ENOSPC ⇒ `error: cannot write …` exit `1` |
 | `--redact` | `analyze` | Hide prompt/transcript text and PII in Markdown/HTML/JSON exports through the single **allowlist** redactor in `src/core/redact.ts` (only numbers, structure, and known tool/model/enum fields survive; every other string — including fields added later — becomes `[redacted]`; `filesTouched`/`bashCommands` are emptied, skill names anonymized); requires `--md`/`--html`/`--json`, bare ⇒ exit `2`. Mirrors `sanitizeFilename` + the same builder the web/TUI call |
 | `--include-transcript` | `analyze` | Append the transcript appendix to Markdown/HTML/JSON exports — off by default, capped at `600` items × `2000` chars with a `… N more items truncated` note (and a `note: truncated to 600 of …` on stderr); requires `--md`/`--html`/`--json`, bare ⇒ exit `2` |
+| `--redact` | `report` | Redact the digest in all three forms (terminal, `--md`, `--json`): projects, Claude directories, skills, MCP servers and files become numbered names that hold within that document, and the insights are rebuilt from redacted signals. Spend, counts, dates and model names stay |
 | `--week <day>` | `report` | Report the ISO week containing that `YYYY-MM-DD` day instead of the last complete week; a missing or flag-shaped value exits `2` |
 | `--rebuild` | `index` | Force a full re-scan instead of the incremental pass |
 | `--check` | `index` | Compare source metadata with the cache without changing it; exit non-zero when stale |
 | `--port=<n>` | `serve` | Bind the web server to an integer port 1–65535; invalid values exit with code `2` |
 | `--host=<h>` | `serve` | Bind address for the web server |
 | `--allow-host=<name>` | `serve` | Accept one more host name (repeatable), e.g. a reverse proxy's |
+| `--read-only` | `serve` | Refuse preference writes, Claude runs and bulk export for every request. Use it behind any reverse proxy |
 | `--refresh` | `serve` | Incrementally refresh the index before starting the server |
 | `--open` | `serve` | Open the served URL in the default browser when bound to loopback |
 | `--check` | `update` | Report whether a newer release exists without installing it |

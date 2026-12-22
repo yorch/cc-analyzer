@@ -47,6 +47,19 @@ share** before sending a file to someone. Its bulk endpoint is
 `GET /api/export`; a session report is
 `GET /api/sessions/:id/report?format=md|html|json`.
 
+## Share the weekly digest
+
+```sh
+cc-analyzer report --md --redact
+```
+
+The plain digest includes project names and paths, skill names, and file and
+server names. `--redact` replaces them (`Project 1`, `skill-1`) and keeps spend,
+counts, dates and model names; it works for the terminal report, `--md` and
+`--json`. In the web app, choose **Full** or **Redacted** beside **Copy as
+markdown** in the Weekly digest card. The numbering holds within one
+document only: `Project 1` can be another project next week.
+
 ## Before sharing
 
 - Prefer `--redact` or the shareable tree.

@@ -195,7 +195,7 @@ cc-analyzer stats [--current] [--json]
                                      # portfolio or current-project analytics (needs an index)
 cc-analyzer audit [--json]           # cross-reference your installed setup with observed usage
 cc-analyzer insights [--json]        # ranked, actionable findings across the whole portfolio
-cc-analyzer report [--week YYYY-MM-DD] [--md|--json]
+cc-analyzer report [--week YYYY-MM-DD] [--md|--json] [--redact]
                                      # weekly digest: last complete week vs the week before
 cc-analyzer export [--project <id>] [--session <id|path>]
                                      [--format json,csv,md,html|all] [--out <dir>]
@@ -203,7 +203,8 @@ cc-analyzer export [--project <id>] [--session <id|path>]
                                      # bulk export portfolio/project/session — folder by default,
                                      # --zip for archive; --split emits private/ + shareable/
                                      # reuses same builders as analyze; parquet deferred
-cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>] [--refresh] [--open]
+cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>] [--read-only]
+                                     [--refresh] [--open]
                                      # launch the local web app
 cc-analyzer pricing update           # refresh the pricing cache; the next `index` re-prices
                                      # sessions that were estimated or had no price
@@ -642,6 +643,12 @@ the week before, and what to fix. It prints:
 renderings of the same digest, so asking for both is an error, not a silent
 choice.
 
+The digest includes project names and paths, skill names, and file and server
+names in the insights, and says so at the top. To send it to someone, add
+`--redact` (it works with all three forms): projects become `Project 1`,
+`Project 2` and so on, skills, MCP servers and files are replaced the same way,
+and spend, counts, dates and model names stay.
+
 The default period is the **last complete ISO week** (Monday–Sunday) — a
 half-finished current week would always read as a decline; `--week YYYY-MM-DD`
 reports the week containing any given day. Sessions are attributed to their
@@ -651,7 +658,7 @@ deliberately **not** period-scoped — it is current state across the whole
 portfolio, because one week rarely carries enough evidence to fire those
 thresholds honestly. The same digest is served at `/api/report` and summarized
 in a card on the web app's Dashboard, which can copy the identical markdown to
-your clipboard.
+your clipboard, **Full** or **Redacted**.
 
 The index carries a schema version; when it changes (e.g. new columns for the
 tools analytics), the next run rebuilds the cache from scratch — just re-run
@@ -747,13 +754,42 @@ refresh an existing index before serving, and `--open` to launch the URL in your
 default browser (best-effort, loopback hosts only). The server listens on
 loopback only (`127.0.0.1`), since sessions contain full conversation
 transcripts; pass `--host=0.0.0.0` only if you deliberately want to expose it to
-your network. A non-loopback server is read-only for writes: preference changes,
-Analyze-with-Claude and bulk export return `403`.
+your network. Such a server is **read-only**: preference changes,
+Analyze-with-Claude and bulk (ZIP) export return `403`, and the UI disables those
+controls and says how to get full access. Everything else, transcripts and
+single-session reports included, can still be read by anyone who reaches it.
+
+To use the full app from another computer, forward the port over SSH and open
+`http://localhost:4317` there:
+
+```bash
+ssh -L 4317:localhost:4317 <computer>
+```
 
 Every request's host name is checked, so a website you visit cannot reach the
 server through its own domain name. On a network bind, open the UI by IP address,
 by this machine's hostname (or `<hostname>.local`), or by the `--host` value. For
 any other name, such as a reverse proxy's, add `--allow-host=<name>` (repeatable).
+
+**Behind a reverse proxy, start it with `--read-only`** and keep the original
+host name:
+
+```bash
+cc-analyzer serve --read-only --allow-host=cc.example.com
+```
+
+```nginx
+location / {
+  proxy_pass http://127.0.0.1:4317;
+  proxy_set_header Host $host;   # nginx replaces Host unless told not to
+}
+```
+
+A request that carries a proxy's headers (`Forwarded`, `X-Forwarded-*`,
+`X-Real-IP`, `Via`) or comes from a page on another host is treated as remote and
+is read-only anyway. But a proxy that rewrites `Host` and adds no header looks
+exactly like a local program and cannot be detected, so only `--read-only` is
+certain. The server has no login of its own; add one in the proxy.
 
 The UI's pages:
 

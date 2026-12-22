@@ -115,6 +115,8 @@ Sources: [src/core/session-insights.ts](https://github.com/yorch/cc-analyzer/blo
 Portfolio-level, not per-session — the only artifact that is *period-scoped*.
 
 ```bash
+cc-analyzer report --md --redact | pbcopy   # for others: project, skill, server and file names replaced
+
 cc-analyzer report --md --week 2026-07-07 | pbcopy
 # ## Claude Code weekly digest — 2026-07-07 → 2026-07-13 vs 2026-06-30 → 2026-07-06
 # Summary, Top projects (with claude dir disambiguation), Models, Cache, Reliability, Skills, Insights
@@ -122,7 +124,7 @@ cc-analyzer report --md --week 2026-07-07 | pbcopy
 cc-analyzer report --week 2026-07-07 --json | jq '.headline'
 ```
 
-**Web:** Dashboard → **Weekly digest** → **Copy as markdown** (builds `buildDigestMarkdown` client-side, same builder the CLI uses — no extra endpoint). **TUI:** no digest (by design — interactive).
+**Web:** Dashboard → **Weekly digest** → **Full** or **Redacted** → **Copy as markdown** (builds `buildDigestMarkdown` client-side, same builder the CLI uses — no extra endpoint). **TUI:** no digest (by design — interactive).
 
 Sources: [src/core/digest.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/digest.ts) [web/src/views/Dashboard.tsx:L359-L410](https://github.com/yorch/cc-analyzer/blob/51ce1a4/web/src/views/Dashboard.tsx#L359-L410)
 
