@@ -1,5 +1,51 @@
 # cc-analyzer
 
+## 0.29.0
+
+### Minor Changes
+
+- [#156](https://github.com/yorch/cc-analyzer/pull/156) [`8d9e38c`](https://github.com/yorch/cc-analyzer/commit/8d9e38c3a94ddfe7f32030de51ca15cfdc540a19) Thanks [@yorch](https://github.com/yorch)! - Archived sessions stay with their project, and a missing archive is never replaced by an empty one:
+  
+  - When Claude Code deletes old transcripts, their archived copies stay in the same project on the computer they came from, instead of splitting off into a second project with the same path. Totals do not change. The next `cc-analyzer index` moves existing sessions.
+  - Projects from another computer's archive are named after that computer, for example `Work laptop: .claude`, in the CLI, TUI, and web app. The name appears once that computer has run `cc-analyzer archive run` with this version.
+  - A path or bare project id now finds archived projects in `sessions`, `export --project`, and the web app. If several projects hold it, all of them are listed to choose from.
+  - `archive run` and `archive alias set`, `current`, and `remove` now stop with an error when an archive you used before is missing or empty, for example on an unplugged drive. To start a new, empty one there on purpose, use the new `cc-analyzer archive run --new`.
+  - A stray file such as `.DS_Store` or `lost+found` where an unplugged drive is usually mounted no longer drops the archived sessions from the index. When archived sessions do leave the index, `index` says how many and why.
+  - `projects --json` adds `rootName` for archived projects of other computers. `claudeDir` of this computer's archived projects is now its live Claude directory.
+  
+  The index is rebuilt once after the update.
+
+- [#156](https://github.com/yorch/cc-analyzer/pull/156) [`8d9e38c`](https://github.com/yorch/cc-analyzer/commit/8d9e38c3a94ddfe7f32030de51ca15cfdc540a19) Thanks [@yorch](https://github.com/yorch)! - Every insight now leads to its evidence, and long transcripts open instantly.
+  
+  - Each portfolio finding lists the sessions behind it, worst first, with the value the rule looked at. The CLI prints a `cc-analyzer analyze` command for each, the TUI opens them (`→` on Insights), and the web links to a new **Sessions** page that ranks sessions by retries, failing test streaks, redundant reads, corrections, compactions, cache waste, first-call tokens, cost and more. Tools, Trends and project pages link there too. `insights --json` gains `evidenceTargets`.
+  - With `cost-basis subscription`, findings no longer promise saved money. The same numbers read as usage and API-equivalent value.
+  - "Read in transcript" opens at the turn right away, however long the session, and shows the whole turn. "Show earlier" and "Show more" load what is around it.
+  - Pasting a transcript path in the web app opens exactly that file. When a bare id matches several copies, the web lists them, and `analyze` and `doctor` name the others.
+  - The Tools page, the project pages and the ranked session list now agree on compactions: a copied session file no longer counts them again.
+
+- [#156](https://github.com/yorch/cc-analyzer/pull/156) [`8d9e38c`](https://github.com/yorch/cc-analyzer/commit/8d9e38c3a94ddfe7f32030de51ca15cfdc540a19) Thanks [@yorch](https://github.com/yorch)! - Safer sharing of reports and of the web app.
+  
+  - `report --redact` prints a weekly digest you can send to others, in the terminal, as Markdown or as JSON: project, skill, tool, MCP server and file names are replaced (`Project 1`, `skill-1`), while spend, counts, dates and public model names stay. The Dashboard's Weekly digest card has the same choice, Full or Redacted, next to its copy button. The full digest now says that it includes project names and paths.
+  - Redacted exports (`analyze --redact`, `export --redact` and `--split`, the web and TUI exports) now also hide custom tool names, MCP tool names and private model ids, such as a Bedrock ARN with your AWS account number. They become `tool-1` and `model-1`, in every format. Built-in tools and public model names stay, and the export menu says what is kept. Redacted files you shared before may contain such names.
+  - Session reports show prompts, file names and commands exactly as written. A `|`, a backslash, a backtick or HTML in a prompt no longer breaks a table in the Markdown or HTML report.
+  - `serve --read-only` turns off saving settings, Claude runs and bulk export for every request. Use it behind a reverse proxy.
+  - `serve` now also recognizes requests that come through a proxy which rewrites the host name, and treats them as read-only. A proxy that adds no header of its own cannot be recognized, so use `--read-only` there.
+  - In read-only mode the web app disables the controls that do not work and says how to get full access, instead of failing after a click.
+
+- [#156](https://github.com/yorch/cc-analyzer/pull/156) [`8d9e38c`](https://github.com/yorch/cc-analyzer/commit/8d9e38c3a94ddfe7f32030de51ca15cfdc540a19) Thanks [@yorch](https://github.com/yorch)! - Spend now counts on the day it was spent, and cache waste counts the rewrites you actually paid for.
+  
+  - **Spend by day.** Burn charts, the calendar, peak day, spend by month, model mix, subagent share, project trends and the weekly report date every dollar and token by its API call. A session that ran past midnight is split between the days instead of landing whole on the day it started, so days add up to weeks and to the total. Session counts mean sessions active in the period, and the average under the sessions chart is the average of its bars. Active time, turns, tools, corrections and skills still go by the day a session started, and the report, Dashboard and Trends say so.
+  - **Cache waste.** Waste used to be judged from a whole session's reads and writes, so a session that kept rewriting its cache could show $0.00 and "efficient". It now adds up each rewrite of an already cached prompt, subagents included, plus writes nothing read back. Compactions, the first call on another model and new content, also after a rewind, do not count. Insights, the weekly report, the TUI and the session page use the same figures, and the efficient / ok / leaky verdict takes them into account.
+  - **New session finding.** A session that rewrites its cache over and over without an idle gap is named, with the turn, the number of calls and the dollars.
+  - **Model switches are named.** Going back to a model whose cache expired while you worked on another one is now its own session finding, instead of being reported as an idle gap.
+  - **One corrupt session file no longer matters to the rest.** Impossible token counts count as 0, and a session the index cannot store is named and skipped instead of failing the whole run.
+  
+  The index is rebuilt once after the update.
+
+### Patch Changes
+
+- [#156](https://github.com/yorch/cc-analyzer/pull/156) [`8d9e38c`](https://github.com/yorch/cc-analyzer/commit/8d9e38c3a94ddfe7f32030de51ca15cfdc540a19) Thanks [@yorch](https://github.com/yorch)! - Web accessibility fixes: keyboard focus is no longer hidden under the sticky section tabs or table column (including at 200% and 400% zoom); Windows contrast themes keep selected options, tabs, heat cells, legend swatches and bars visible; and tapping a chart on a phone now always shows and pins the tapped point. A second click or tap elsewhere moves the pin instead of releasing it, the context and cache charts can be pinned too, and tapping a scatter dot shows its values with an "open session" link instead of leaving the page.
+
 ## 0.28.0
 
 ### Minor Changes
