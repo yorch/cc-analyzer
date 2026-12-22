@@ -56,6 +56,7 @@ import { sessionCostRank } from "../../core/stats.ts";
 import {
   CONTEXT_GROWTH_CAVEAT,
   CORRECTION_CAVEAT,
+  REDACTED_EXPORT_NOTE,
   SKILL_COST_CAVEAT,
   WHATIF_CAVEAT,
   type WhatIfRepricing,
@@ -1652,7 +1653,7 @@ function ExportView({
         <Text>
           <Text color={role.muted}>redact </Text>
           <Text color={redact ? palette.green : role.muted}>{redact ? "on" : "off"}</Text>
-          <Text color={role.muted}> (r to toggle — hides prompt/transcript)</Text>
+          <Text color={role.muted}> (r to toggle)</Text>
         </Text>
         <Text>
           <Text color={role.muted}>transcript </Text>
@@ -1662,6 +1663,7 @@ function ExportView({
           <Text color={role.muted}> (t to toggle — off by default)</Text>
         </Text>
         <Text color={role.muted}>file {filename}</Text>
+        {redact && <Text color={role.muted}>{REDACTED_EXPORT_NOTE}</Text>}
       </Box>
       <Box marginTop={1}>
         <Text color={busy ? role.muted : palette.amber}>

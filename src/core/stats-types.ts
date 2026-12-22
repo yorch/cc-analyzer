@@ -1080,6 +1080,13 @@ export const MIN_RANK_COHORT = 5;
  */
 export const MAX_PROJECT_ROWS = 2000;
 
+/** What a redacted export still shows. Printed in the export itself and wherever
+ *  one is chosen, so nobody has to guess what they are about to send. */
+export const REDACTED_EXPORT_NOTE =
+  "Redacted export: costs, counts, dates, session ids and the names of public models and " +
+  "built-in tools are kept. Prompts, results, paths and titles are hidden; other names are " +
+  "numbered (tool-1).";
+
 /** One comparison cohort for a session's cost rank. */
 export interface CostRankCohort {
   sessions: number;

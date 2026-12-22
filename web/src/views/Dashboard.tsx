@@ -483,8 +483,8 @@ const DIGEST_CONTENTS = ["Full", "Redacted"] as const;
 const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
   Full: "Full includes project names and paths, skill names, and file and server names in the insights.",
   Redacted:
-    "Redacted replaces project, skill, MCP server and file names (Project 1, skill-1). " +
-    "It keeps spend, counts, dates and model names.",
+    "Redacted replaces project, skill, tool, MCP server and file names (Project 1, skill-1) and " +
+    "private model ids. It keeps spend, counts, dates and public model names.",
 };
 
 /**

@@ -237,5 +237,6 @@ export function buildRedactedDigest(
   return redactDigest(
     buildWeeklyDigest(db, pricing, { ...rest, insights: [] }),
     signals ?? assemblePortfolioSignals(db, pricing, { audit: opts.audit }),
+    pricing,
   );
 }

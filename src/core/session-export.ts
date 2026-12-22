@@ -16,7 +16,7 @@ import type { CostBasis } from "./cost-framing.ts";
 import type { ParseCoverage, SessionEvent } from "./events.ts";
 import type { ParseError } from "./parser.ts";
 import type { PricingTable } from "./pricing.ts";
-import { buildSessionJsonPayload } from "./redact.ts";
+import { buildSessionJsonPayload, type ModelNames, modelNames } from "./redact.ts";
 import { inspectSessionHealth } from "./session-health.ts";
 import { sessionWhatIf } from "./session-insights.ts";
 import { buildSessionHtml, buildSessionMarkdown, sanitizeFilename } from "./session-markdown.ts";
@@ -34,6 +34,8 @@ export interface SessionExportInput {
   costBasis: CostBasis;
   redact: boolean;
   includeTranscript: boolean;
+  /** Private model names shared with the other files of a bundle. */
+  models?: ModelNames;
 }
 
 /** Derive the shared inputs once, then render any number of formats from them. */
@@ -47,6 +49,7 @@ export function sessionExporter(
     health: inspectSessionHealth(parsed.events, parsed.errors, parsed.coverage),
     rank: input.rank,
     redact,
+    models: input.models ?? modelNames(input.pricing),
     includeTranscript,
     // Raw and uncapped: each builder caps it itself and says what it cut.
     transcript: includeTranscript ? buildTranscript(parsed.events) : undefined,

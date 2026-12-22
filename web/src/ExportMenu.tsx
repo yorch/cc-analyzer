@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { REDACTED_EXPORT_NOTE } from "../../src/core/stats-types.ts";
 import { api, errorText } from "./api.ts";
 import { copyText } from "./clipboard.ts";
 import {
@@ -160,6 +161,7 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
               ))}
           </select>
         </label>
+        {choice.privacy !== "full" && <p className="muted export-hint">{REDACTED_EXPORT_NOTE}</p>}
         <label className="export-check">
           <input
             type="checkbox"

@@ -32,9 +32,10 @@ import {
 } from "./format-shared.ts";
 import { escHtml, mdCode, mdFence, mdProse, mdTable, mdText, mdToHtml } from "./markdown.ts";
 import {
+  type ModelNames,
   REDACTED,
   redactAnalysis,
-  redactTranscript,
+  redactSession,
   TRANSCRIPT_MAX_BODY_CHARS,
   TRANSCRIPT_MAX_ITEMS,
 } from "./redact.ts";
@@ -42,7 +43,12 @@ import { buildSessionDiagnostics } from "./session-diagnostics.ts";
 import type { SessionHealthReport } from "./session-health.ts";
 import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "./session-insights.ts";
 import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
-import { CORRECTION_CAVEAT, SKILL_COST_CAVEAT, WHATIF_CAVEAT } from "./stats-types.ts";
+import {
+  CORRECTION_CAVEAT,
+  REDACTED_EXPORT_NOTE,
+  SKILL_COST_CAVEAT,
+  WHATIF_CAVEAT,
+} from "./stats-types.ts";
 import { stripControl } from "./terminal-text.ts";
 import type { TranscriptItem } from "./transcript.ts";
 
@@ -71,6 +77,8 @@ export interface SessionMarkdownOptions {
   rank?: SessionCostRank | null;
   /** Hide prompt / transcript text for external sharing. */
   redact?: boolean;
+  /** Names of private models when redacting (`modelNames`). */
+  models?: ModelNames;
   /** Append full transcript appendix. Off by default (size warning). */
   includeTranscript?: boolean;
   /** Transcript items when `includeTranscript` is true. */
@@ -105,7 +113,13 @@ export function buildSessionMarkdown(
   // everything below reads the redacted copy, so a field a renderer forgets to
   // guard cannot leak. Only the diagnostics are computed from `original`
   // (their thresholds read real values) and then have their evidence replaced.
-  const a = redact ? redactAnalysis(original) : original;
+  const items = opts.transcript ?? [];
+  const parts = {
+    analysis: original,
+    whatIf: opts.whatIf,
+    transcript: opts.includeTranscript ? items.slice(0, TRANSCRIPT_MAX_ITEMS) : [],
+  };
+  const { analysis: a, whatIf, transcript } = redact ? redactSession(parts, opts.models) : parts;
   const costBasis = opts.costBasis ?? "api";
   const framing = costFramingNote(costBasis);
 
@@ -137,7 +151,7 @@ export function buildSessionMarkdown(
     out.push("");
   }
   if (redact) {
-    out.push(`> _Redacted export — prompt and transcript text hidden for sharing._`);
+    out.push(`> _${REDACTED_EXPORT_NOTE}_`);
     out.push("");
   }
 
@@ -285,7 +299,6 @@ export function buildSessionMarkdown(
   }
 
   // What-if repricing
-  const whatIf = opts.whatIf;
   if (whatIf && whatIf.rows.length > 0 && whatIf.summary.bestModel) {
     const s = whatIf.summary;
     out.push("## What-if repricing");
@@ -655,7 +668,6 @@ export function buildSessionMarkdown(
   if (opts.includeTranscript) {
     out.push("## Transcript");
     out.push("");
-    const items = opts.transcript ?? [];
     if (items.length === 0) {
       out.push("_No transcript loaded — pass the full session file to include it._");
       out.push("");
@@ -663,10 +675,7 @@ export function buildSessionMarkdown(
       out.push(`_${items.length} items_`);
       if (redact) out.push("_Text redacted._");
       out.push("");
-      // Cap appendix to avoid 50MB paste
-      const capped = items.slice(0, TRANSCRIPT_MAX_ITEMS);
-      const shown = redact ? redactTranscript(capped, original) : capped;
-      for (const item of shown) {
+      for (const item of transcript) {
         const body = (item.body || "(empty)").slice(0, TRANSCRIPT_MAX_BODY_CHARS);
         const label = mdText(item.label);
         out.push(`### ${label}${item.isError ? " · ✗ error" : ""}`);
@@ -845,7 +854,7 @@ export function buildSessionHtml(a: SessionAnalysis, opts: SessionMarkdownOption
   // The summary and KPI cards read the redacted copy (top tool names carry MCP
   // server names); the markdown builder redacts the original itself — redacting
   // twice would re-number the anonymized aliases.
-  const shown = redact ? redactAnalysis(a) : a;
+  const shown = redact ? redactAnalysis(a, opts.models) : a;
   const aiSummary = buildAiSummary(shown, opts);
   const kpiCards = buildKpiCards(shown);
   const md = buildSessionMarkdown(a, opts);

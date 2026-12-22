@@ -42,10 +42,23 @@ import { type ParseResult, parseSessionTree } from "./parser.ts";
 import { getCostBasis } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
 import { sessionRowById } from "./queries.ts";
-import { REDACTED, redactAggregate, redactAnalysis } from "./redact.ts";
+import {
+  type ModelNames,
+  modelNames,
+  REDACTED,
+  redactAggregate,
+  redactAnalysis,
+  redactModel,
+} from "./redact.ts";
 import { sessionExporter } from "./session-export.ts";
 import { sanitizeFilename } from "./session-markdown.ts";
-import { analyticsRollup, buildPortfolioStats, localDayOfMs, sessionCostRank } from "./stats.ts";
+import {
+  analyticsRollup,
+  buildPortfolioStats,
+  localDayOfMs,
+  parseJson,
+  sessionCostRank,
+} from "./stats.ts";
 import type { SessionCostRank } from "./stats-types.ts";
 import { VERSION } from "./version.ts";
 
@@ -271,7 +284,8 @@ function writePortfolioJson(
   db: Database,
   outPath: string,
   scope: ExportScope,
-  redact: boolean,
+  /** Set for the shareable tree. */
+  models: ModelNames | undefined,
   write: WriteFile,
 ): void {
   const today = localDayOfMs(Date.now());
@@ -282,30 +296,33 @@ function writePortfolioJson(
   const portfolio = buildPortfolioStats(db, today, { projectId, projectLimit: 100, topLimit: 50 });
   // A project's own totals are its `summary`, not a portfolio's.
   const statsKey = projectId === undefined ? "portfolio" : "stats";
-  if (redact) {
+  if (models) {
     // Shareable: aggregates only. Per-project rows, top sessions (titles), shell
     // command heads, skill names and branches are dropped by selection, and the
     // allowlist walk blanks any other string that slipped into what remains.
-    const payload = redactAggregate({
-      scope: { kind: scope.kind },
-      [statsKey]: {
-        summary: portfolio.summary,
-        byMonth: portfolio.byMonth,
-        byModel: portfolio.byModel,
-        duration: portfolio.duration,
-        distribution: portfolio.distribution,
-        streaks: portfolio.streaks,
-        runRate: portfolio.runRate,
-        sidechain: portfolio.sidechain,
+    const payload = redactAggregate(
+      {
+        scope: { kind: scope.kind },
+        [statsKey]: {
+          summary: portfolio.summary,
+          byMonth: portfolio.byMonth,
+          byModel: portfolio.byModel,
+          duration: portfolio.duration,
+          distribution: portfolio.distribution,
+          streaks: portfolio.streaks,
+          runRate: portfolio.runRate,
+          sidechain: portfolio.sidechain,
+        },
+        analytics: {
+          tests: analytics.tests,
+          corrections: analytics.corrections,
+          turnDepth: analytics.turnDepth,
+          permissionModes: analytics.permissionModes,
+          stopReasons: analytics.stopReasons,
+        },
       },
-      analytics: {
-        tests: analytics.tests,
-        corrections: analytics.corrections,
-        turnDepth: analytics.turnDepth,
-        permissionModes: analytics.permissionModes,
-        stopReasons: analytics.stopReasons,
-      },
-    });
+      models,
+    );
     write(outPath, JSON.stringify(payload, null, 2));
     return;
   }
@@ -405,8 +422,7 @@ async function loadDetailByPath(
 }
 
 function turnCsvRows(a: SessionAnalysis, idHint: string, redact: boolean): string[][] {
-  const view = redact ? redactAnalysis(a) : a;
-  return view.turns.map((t) => [
+  return a.turns.map((t) => [
     a.sessionId ?? idHint,
     String(t.index),
     redactVal(t.prompt.slice(0, 500), redact),
@@ -418,10 +434,10 @@ function turnCsvRows(a: SessionAnalysis, idHint: string, redact: boolean): strin
   ]);
 }
 
-function modelCsvRows(a: SessionAnalysis, idHint: string): string[][] {
+function modelCsvRows(a: SessionAnalysis, idHint: string, models?: ModelNames): string[][] {
   return Object.entries(a.models).map(([model, usage]) => [
     a.sessionId ?? idHint,
-    model,
+    models ? redactModel(model, models) : model,
     String(usage.apiCalls),
     String(usage.cost.total),
     String(usage.tokens.inputTokens),
@@ -449,13 +465,22 @@ export function sessionFileNames(rows: readonly { session_id: string | null }[])
   });
 }
 
+/** How one tree of a bundle is written. */
+interface TreeOptions {
+  redact: boolean;
+  /** The tree's private model names: the same model reads the same in every file.
+   *  Set when redacting. */
+  models?: ModelNames;
+  includeTranscript: boolean;
+}
+
 /** Write one session's json / md / html into `baseDir`'s per-format folders. */
 function writeSessionFiles(
   baseDir: string,
   formats: Set<ExportFormat>,
   detail: SessionDetail,
   name: string,
-  opts: { redact: boolean; includeTranscript: boolean },
+  opts: TreeOptions,
   write: WriteFile,
 ): void {
   const render = sessionExporter({ ...detail, ...opts, costBasis: getCostBasis() });
@@ -477,7 +502,7 @@ async function writeDetailedArtifacts(
   formats: Set<ExportFormat>,
   pricing: PricingTable,
   db: Database,
-  opts: { redact: boolean; includeTranscript: boolean },
+  opts: TreeOptions,
   write: WriteFile,
 ): Promise<{ written: number; skipped: number }> {
   if (!(formats.has("json") || formats.has("md") || formats.has("html") || formats.has("csv"))) {
@@ -510,7 +535,7 @@ async function writeDetailedArtifacts(
     writeSessionFiles(baseDir, formats, detail, name, opts, write);
     if (formats.has("csv")) {
       turnRows.push(...turnCsvRows(detail.analysis, idHint, opts.redact));
-      modelRows.push(...modelCsvRows(detail.analysis, idHint));
+      modelRows.push(...modelCsvRows(detail.analysis, idHint, opts.models));
     }
     written++;
   };
@@ -654,6 +679,12 @@ export async function exportBundle(
     redact: boolean,
   ): Promise<{ written: number; skipped: number }> => {
     ensureDir(base);
+    const models = redact
+      ? modelNames(
+          pricing,
+          effectiveRows.flatMap((r) => Object.keys(parseJson(r.models_json, {}))),
+        )
+      : undefined;
     const manifest = buildManifest(opts.scope, opts.formats, effectiveRows, {
       redact,
       split: opts.split,
@@ -665,7 +696,7 @@ export async function exportBundle(
       if (fallback) {
         const wrapper = {
           scope: redact ? { kind: opts.scope.kind } : opts.scope,
-          analysis: redact ? redactAnalysis(fallback.analysis) : fallback.analysis,
+          analysis: models ? redactAnalysis(fallback.analysis, models) : fallback.analysis,
           costBasis: getCostBasis(),
         };
         write(join(base, "session.json"), JSON.stringify(wrapper, null, 2));
@@ -673,13 +704,15 @@ export async function exportBundle(
         // A session-scoped export is that session only — never the whole portfolio's stats.
         if (opts.scope.kind !== "session") {
           const fileName = opts.scope.kind === "project" ? "project.json" : "portfolio.json";
-          writePortfolioJson(db, join(base, fileName), opts.scope, redact, write);
+          writePortfolioJson(db, join(base, fileName), opts.scope, models, write);
         }
         // sessions.json — dump of indexed rows
         // `SELECT *` rows carry many text columns (paths, titles, branches, JSON
         // blobs): the shareable dump walks them through the allowlist redactor
         // instead of naming the columns to blank.
-        const sessionsDump = redact ? effectiveRows.map((r) => redactAggregate(r)) : effectiveRows;
+        const sessionsDump = models
+          ? effectiveRows.map((r) => redactAggregate(r, models))
+          : effectiveRows;
         write(join(base, "sessions.json"), JSON.stringify(sessionsDump, null, 2));
       }
     }
@@ -698,7 +731,7 @@ export async function exportBundle(
       opts.formats,
       pricing,
       db,
-      { redact, includeTranscript: opts.includeTranscript },
+      { redact, models, includeTranscript: opts.includeTranscript },
       write,
     );
     finishManifest();

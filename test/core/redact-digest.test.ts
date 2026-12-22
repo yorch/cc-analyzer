@@ -57,7 +57,7 @@ function everyRule(db: ReturnType<typeof openDb>): PortfolioSignals {
     sessions: 100,
     cost: 100,
     estimatedShare: 0.5,
-    unpriced: [{ model: "claude-new-9", tokens: 5_000_000 }],
+    unpriced: [{ model: "PRIV-deployment", tokens: 5_000_000 }],
     cacheWriteTokens: 1_000_000,
     cacheReadTokens: 10_000,
   });
@@ -83,6 +83,9 @@ function everyRule(db: ReturnType<typeof openDb>): PortfolioSignals {
     bestCost: 20,
     bestDelta: -80,
   });
+  s.whatIf.rows = [
+    { model: "PRIV-model", calls: 1, cost: 1, alternatives: [] },
+  ] as PortfolioSignals["whatIf"]["rows"];
   s.rollup.retries = {
     total: 90,
     sessions: 9,
@@ -166,7 +169,7 @@ test("no private name survives in any rendering, whichever rules fire", () => {
   expect(safe.models).toEqual(raw.models);
   expect(safe.period).toEqual(raw.period);
   const evidence = (code: string) => safe.insights.find((f) => f.code === code)?.evidence;
-  expect(evidence("retry-churn")).toStartWith("a tool of mcp-server-");
+  expect(evidence("retry-churn")).toStartWith("mcp__mcp-server-1__tool-1 was retried");
   expect(evidence("reread-heavy")).toContain("the most re-read file is file-1 (9 sessions)");
   expect(evidence("setup-debt")).toContain('"unused-mcp-server"');
   expect(evidence("model-downshift-opportunity")).toContain("claude-haiku-4-5");
@@ -203,11 +206,12 @@ test("a string field added later is redacted by default, and the input is untouc
   const digest = buildWeeklyDigest(db, pricing, OPTS);
   Object.assign(digest, { owner: "PRIV-new", tags: ["PRIV-new"] });
   Object.assign(digest.projects[0] as object, { note: "PRIV-new" });
-  Object.assign(digest.models[0] as object, { model: "arn:aws:bedrock:eu:123:profile/PRIV" });
+  Object.assign(digest.models[0] as object, { model: "PRIV-gateway-model" });
   const before = structuredClone(digest);
   const text = JSON.stringify(redactDigest(digest, everyRule(db)));
   expect(text).not.toContain("PRIV");
   expect(text).toContain('"owner":"[redacted]"');
+  expect(text).toContain('"model":"model-1"');
   expect(digest).toEqual(before);
 });
 
