@@ -30,6 +30,7 @@ import {
   pct,
   pctFloor,
 } from "./format-shared.ts";
+import { escHtml, mdCode, mdFence, mdProse, mdTable, mdText, mdToHtml } from "./markdown.ts";
 import {
   REDACTED,
   redactAnalysis,
@@ -44,21 +45,6 @@ import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
 import { CORRECTION_CAVEAT, SKILL_COST_CAVEAT, WHATIF_CAVEAT } from "./stats-types.ts";
 import { stripControl } from "./terminal-text.ts";
 import type { TranscriptItem } from "./transcript.ts";
-
-// ---------------------------------------------------------------------------
-// Markdown helpers (same shape as digest.ts so paste quality matches)
-// ---------------------------------------------------------------------------
-
-const mdRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
-
-function mdTable(headers: string[], align: ("left" | "right")[], rows: string[][]): string {
-  const sep = headers.map((_, i) => (align[i] === "right" ? "---:" : "---"));
-  return [mdRow(headers), mdRow(sep), ...rows.map(mdRow)].join("\n");
-}
-
-const mdCell = (s: string): string => s.replaceAll("|", "\\|");
-const mdEscape = (s: string): string =>
-  s.replaceAll("|", "\\|").replaceAll("\n", " ").replaceAll("\r", "");
 
 export function sanitizeFilename(s: string): string {
   return (
@@ -126,20 +112,20 @@ export function buildSessionMarkdown(
   // Header
   const rawTitle = a.title ?? "(untitled session)";
   const title = redact ? REDACTED : rawTitle;
-  out.push(`# Session: ${mdEscape(title)}`);
+  out.push(`# Session: ${mdText(title)}`);
   out.push("");
-  const idLine = a.sessionId ? `\`${mdEscape(a.sessionId)}\`` : "(no session id)";
+  const idLine = a.sessionId ? mdCode(a.sessionId) : "(no session id)";
   const rawProj = opts.projectLabel ?? a.projectPath ?? "(unknown project)";
   const proj = redact ? REDACTED : rawProj;
-  out.push(`**Session** ${idLine} · **Project** ${mdEscape(proj)}`);
+  out.push(`**Session** ${idLine} · **Project** ${mdText(proj)}`);
   if (a.startTime || a.endTime) {
     const s = a.startTime?.slice(0, 19).replace("T", " ") ?? "?";
     const e = a.endTime?.slice(0, 19).replace("T", " ") ?? "?";
-    out.push(`**Window** ${s} → ${e}`);
+    out.push(`**Window** ${mdText(s)} → ${mdText(e)}`);
   }
   if (!redact) {
-    if (a.gitBranches.length) out.push(`**Branch** ${a.gitBranches.map(mdEscape).join(", ")}`);
-    if (a.versions.length) out.push(`**Claude Code** ${a.versions.join(", ")}`);
+    if (a.gitBranches.length) out.push(`**Branch** ${a.gitBranches.map(mdText).join(", ")}`);
+    if (a.versions.length) out.push(`**Claude Code** ${a.versions.map(mdText).join(", ")}`);
   }
   if (a.durationMs !== undefined)
     out.push(
@@ -163,7 +149,7 @@ export function buildSessionMarkdown(
   out.push("");
   const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
   if (unpriced) {
-    out.push(`_${unpriced}_`);
+    out.push(`_${mdText(unpriced)}_`);
     out.push("");
   }
   const rank = opts.rank;
@@ -217,9 +203,9 @@ export function buildSessionMarkdown(
   } else {
     for (const d of diagnostics) {
       out.push(
-        `- **${d.severity === "warning" ? "!" : "·"} ${mdEscape(d.title)}** — ${mdEscape(d.evidence)}`,
+        `- **${d.severity === "warning" ? "!" : "·"} ${mdProse(d.title)}** — ${mdText(d.evidence)}`,
       );
-      out.push(`  - Next: ${mdEscape(d.action)}`);
+      out.push(`  - Next: ${mdProse(d.action)}`);
     }
   }
   out.push("");
@@ -239,9 +225,9 @@ export function buildSessionMarkdown(
     } else {
       for (const f of h.findings) {
         out.push(
-          `- **${f.severity === "error" ? "✗" : "!"} ${mdEscape(f.title)}** — ${mdEscape(f.evidence)}`,
+          `- **${f.severity === "error" ? "✗" : "!"} ${mdProse(f.title)}** — ${mdText(f.evidence)}`,
         );
-        out.push(`  - Next: ${mdEscape(f.action)}`);
+        out.push(`  - Next: ${mdProse(f.action)}`);
       }
     }
     out.push("");
@@ -290,7 +276,7 @@ export function buildSessionMarkdown(
       mdTable(
         ["Unit", "Cost"],
         ["left", "right"],
-        outcomes.map((r) => [mdCell(r.label), formatUSD(r.cost)]),
+        outcomes.map((r) => [mdText(r.label), formatUSD(r.cost)]),
       ),
     );
     out.push("");
@@ -311,9 +297,9 @@ export function buildSessionMarkdown(
         whatIf.rows.map((r) => {
           const alt = r.alternatives[0];
           return [
-            mdCell(r.model),
+            mdText(r.model),
             formatUSD(r.cost),
-            alt ? mdCell(alt.model) : "—",
+            alt ? mdText(alt.model) : "—",
             alt ? formatUSD(alt.cost) : "—",
           ];
         }),
@@ -322,7 +308,7 @@ export function buildSessionMarkdown(
     out.push("");
     out.push(
       // biome-ignore lint/style/noNonNullAssertion: guarded by whatIf.summary.bestModel check
-      `Cheapest single model: **${mdEscape(s.bestModel!)}** at ${formatUSD(s.bestCost)} ` +
+      `Cheapest single model: **${mdText(s.bestModel!)}** at ${formatUSD(s.bestCost)} ` +
         `(${formatSignedUSD(s.bestDelta)} vs actual ${formatUSD(s.actualCost)}` +
         `${s.fallbackAlternatives ? ", stock alternatives" : ""}).`,
     );
@@ -340,13 +326,13 @@ export function buildSessionMarkdown(
       mdTable(
         ["Model", "Calls", "Cost"],
         ["left", "right", "right"],
-        modelRows.map(([m, u]) => [mdCell(m), String(u.apiCalls), formatUSD(u.cost.total)]),
+        modelRows.map(([m, u]) => [mdText(m), String(u.apiCalls), formatUSD(u.cost.total)]),
       ),
     );
     out.push("");
     const mix = modelMixRows(a);
     if (mix.length > 1) {
-      out.push(`Mix: ${mix.map((r) => `${mdEscape(r.model)} ${pct(r.share)}`).join(" · ")}`);
+      out.push(`Mix: ${mix.map((r) => `${mdText(r.model)} ${pct(r.share)}`).join(" · ")}`);
       out.push("");
     }
   }
@@ -362,7 +348,7 @@ export function buildSessionMarkdown(
         ["left", "right", "right", "right"],
         toolRows.map(([k, v]) => {
           const errs = a.toolErrors[k] ?? 0;
-          return [mdCell(k), String(v), String(errs), errorRate(errs, v)];
+          return [mdText(k), String(v), String(errs), errorRate(errs, v)];
         }),
       ),
     );
@@ -382,7 +368,7 @@ export function buildSessionMarkdown(
           const attr = a.skillTurnCosts[s];
           const errs = a.skillErrors[s] ?? 0;
           return [
-            mdCell(s),
+            mdText(s),
             String(n),
             String(attr?.turns ?? 0),
             formatUSD(attr?.cost ?? 0),
@@ -406,7 +392,7 @@ export function buildSessionMarkdown(
       mdTable(
         ["Type", "Bursts", "Calls", "Cost"],
         ["left", "right", "right", "right"],
-        roll.map((r) => [mdCell(r.type), String(r.bursts), String(r.apiCalls), formatUSD(r.cost)]),
+        roll.map((r) => [mdText(r.type), String(r.bursts), String(r.apiCalls), formatUSD(r.cost)]),
       ),
     );
     out.push("");
@@ -416,7 +402,7 @@ export function buildSessionMarkdown(
         ["right", "left", "right", "right", "right"],
         a.sidechainBursts.map((b, i) => [
           String(i + 1),
-          mdCell(b.subagentType ?? "(unmatched)"),
+          mdText(b.subagentType ?? "(unmatched)"),
           b.turnIndex !== undefined ? `#${b.turnIndex + 1}` : "—",
           String(b.apiCalls),
           formatUSD(b.cost),
@@ -426,7 +412,7 @@ export function buildSessionMarkdown(
     out.push("");
     const note = burstAttributionNote(a.sidechainBursts);
     if (note) {
-      out.push(`_${mdEscape(note)}_`);
+      out.push(`_${mdText(note)}_`);
       out.push("");
     }
   }
@@ -434,10 +420,10 @@ export function buildSessionMarkdown(
   // Session facts
   const factLines: string[] = [];
   if (a.subagents.length)
-    factLines.push(`**Subagent types:** ${a.subagents.map(mdEscape).join(", ")}`);
+    factLines.push(`**Subagent types:** ${a.subagents.map(mdText).join(", ")}`);
   if (!redact && a.filesTouched.length)
     factLines.push(
-      `**Files touched (${a.filesTouched.length}):** ${a.filesTouched.slice(0, 20).map(mdEscape).join(", ")}${a.filesTouched.length > 20 ? " …" : ""}`,
+      `**Files touched (${a.filesTouched.length}):** ${a.filesTouched.slice(0, 20).map(mdText).join(", ")}${a.filesTouched.length > 20 ? " …" : ""}`,
     );
   else if (redact && a.filesTouched.length)
     factLines.push(`**Files touched:** ${a.filesTouched.length} (redacted)`);
@@ -445,7 +431,7 @@ export function buildSessionMarkdown(
     factLines.push(
       `**Stop reasons:** ${Object.entries(a.stopReasons)
         .sort((x, y) => y[1] - x[1])
-        .map(([k, n]) => `${mdEscape(k)}:${n}`)
+        .map(([k, n]) => `${mdText(k)}:${n}`)
         .join(" · ")}`,
     );
   const modeCount = Object.keys(a.permissionModes).length;
@@ -453,7 +439,7 @@ export function buildSessionMarkdown(
     factLines.push(
       `**Permission modes:** ${Object.entries(a.permissionModes)
         .sort((x, y) => y[1] - x[1])
-        .map(([k, n]) => `${mdEscape(k)}:${n}`)
+        .map(([k, n]) => `${mdText(k)}:${n}`)
         .join(" · ")}`,
     );
   if (!redact && Object.keys(a.bashCommands).length)
@@ -461,7 +447,7 @@ export function buildSessionMarkdown(
       `**Shell commands:** ${Object.entries(a.bashCommands)
         .sort((x, y) => y[1] - x[1])
         .slice(0, 8)
-        .map(([k, n]) => `${mdEscape(k)}:${n}`)
+        .map(([k, n]) => `${mdText(k)}:${n}`)
         .join(" · ")}`,
     );
   else if (redact && Object.keys(original.bashCommands).length)
@@ -474,7 +460,7 @@ export function buildSessionMarkdown(
   if (a.testFailStreak > 0) factLines.push(`**Test fail streak:** ${a.testFailStreak}`);
   if (a.redundantReads > 0)
     factLines.push(
-      `**Redundant reads:** ${a.redundantReads}${!redact && a.rereadFiles.length ? ` (${a.rereadFiles.slice(0, 3).map(mdEscape).join(", ")})` : ""}`,
+      `**Redundant reads:** ${a.redundantReads}${!redact && a.rereadFiles.length ? ` (${a.rereadFiles.slice(0, 3).map(mdText).join(", ")})` : ""}`,
     );
   if (a.correctionTurns > 0 || a.interruptionTurns > 0) {
     const corr =
@@ -508,9 +494,9 @@ export function buildSessionMarkdown(
         ["right", "left", "right", "left", "left"],
         a.compactions.map((c, i) => [
           String(i + 1),
-          mdCell(c.trigger ?? "unknown"),
+          mdText(c.trigger ?? "unknown"),
           c.preTokens !== undefined ? formatCount(c.preTokens) : "—",
-          c.timestamp ? c.timestamp.slice(0, 19).replace("T", " ") : "—",
+          c.timestamp ? mdText(c.timestamp.slice(0, 19).replace("T", " ")) : "—",
           c.isSidechain ? "sidechain" : c.inherited ? "inherited" : "main",
         ]),
       ),
@@ -547,13 +533,13 @@ export function buildSessionMarkdown(
           const toolN = String(Object.values(t.toolCounts).reduce((s, n) => s + n, 0));
           const point = turnPoints.get(t.index);
           const flags = point ? turnFlags(point).join(" · ") : "";
-          const prompt = redact ? REDACTED : mdEscape(t.prompt.slice(0, 120)) || "(no text)";
+          const prompt = redact ? REDACTED : mdText(t.prompt.slice(0, 120)) || "(no text)";
           return [
             String(t.index + 1),
             formatUSD(t.cost.total),
             String(t.apiCalls.length),
             toolN,
-            mdEscape(flags),
+            mdText(flags),
             prompt,
           ];
         }),
@@ -682,13 +668,10 @@ export function buildSessionMarkdown(
       const shown = redact ? redactTranscript(capped, original) : capped;
       for (const item of shown) {
         const body = (item.body || "(empty)").slice(0, TRANSCRIPT_MAX_BODY_CHARS);
-        const label = mdEscape(item.label);
+        const label = mdText(item.label);
         out.push(`### ${label}${item.isError ? " · ✗ error" : ""}`);
         out.push("");
-        out.push("```");
-        // Escape ``` inside body
-        out.push(body.replaceAll("```", "\\`\\`\\`"));
-        out.push("```");
+        out.push(mdFence(body));
         out.push("");
       }
       if (items.length > TRANSCRIPT_MAX_ITEMS) {
@@ -801,14 +784,6 @@ code{font-family:var(--font-mono);background:var(--bg-card);border:1px solid var
 }
 `;
 
-function escHtml(s: string): string {
-  return s
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 function buildAiSummary(a: SessionAnalysis, opts: SessionMarkdownOptions): string {
   const c = a.totals.cost.total;
   const turns = a.totals.turns;
@@ -863,121 +838,6 @@ function buildKpiCards(a: SessionAnalysis): string {
     <div class="kpi-card"><div class="label">Tokens</div><div class="value">${escHtml(formatCount(t.inputTokens + t.outputTokens))}</div><div class="sub">+${escHtml(formatCount(totalCache))} cache · ${escHtml(models)}</div></div>
     <div class="kpi-card"><div class="label">Cache hit</div><div class="value">${cacheHit}%</div><div class="sub">${escHtml(formatCount(cacheRead))} read · ${escHtml(formatCount(cacheWrite))} write</div></div>
   </div>`;
-}
-
-function mdToHtml(md: string): string {
-  // Minimal markdown → HTML for the export (tables, headings, code fences).
-  // Not a full parser — just enough for our known builder output.
-  const lines = md.split("\n");
-  const html: string[] = [];
-  let i = 0;
-  let inCode = false;
-  let codeBuf: string[] = [];
-  const flushCode = () => {
-    if (codeBuf.length) {
-      html.push(`<pre><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
-      codeBuf = [];
-    }
-  };
-  while (i < lines.length) {
-    const line = lines[i] ?? "";
-    if (line.startsWith("```")) {
-      if (inCode) {
-        inCode = false;
-        flushCode();
-      } else {
-        inCode = true;
-      }
-      i++;
-      continue;
-    }
-    if (inCode) {
-      codeBuf.push(line);
-      i++;
-      continue;
-    }
-    if (line.startsWith("# ")) {
-      html.push(`<h1>${escHtml(line.slice(2))}</h1>`);
-    } else if (line.startsWith("## ")) {
-      html.push(`<h2>${escHtml(line.slice(3))}</h2>`);
-    } else if (line.startsWith("### ")) {
-      html.push(`<h3>${escHtml(line.slice(4))}</h3>`);
-    } else if (line.startsWith("| ")) {
-      // Collect contiguous table lines
-      const tableLines: string[] = [];
-      while (i < lines.length && (lines[i]?.startsWith("| ") ?? false)) {
-        // biome-ignore lint/style/noNonNullAssertion: guarded by while condition
-        tableLines.push(lines[i]!);
-        i++;
-      }
-      // tableLines[0]=header, [1]=separator, rest=rows
-      if (tableLines.length >= 2) {
-        // biome-ignore lint/style/noNonNullAssertion: guarded by length >= 2
-        const headers = tableLines[0]!
-          .split("|")
-          .slice(1, -1)
-          .map((s) => s.trim());
-        // biome-ignore lint/style/noNonNullAssertion: guarded by length >= 2
-        const aligns = tableLines[1]!
-          .split("|")
-          .slice(1, -1)
-          .map((s) => (s.trim().includes(":") && s.trim().endsWith(":") ? ' class="num"' : ""));
-        html.push("<table><thead><tr>");
-        for (let idx = 0; idx < headers.length; idx++)
-          // biome-ignore lint/style/noNonNullAssertion: aligns same length as headers
-          html.push(`<th${aligns[idx] ?? ""}>${escHtml(headers[idx]! ?? "")}</th>`);
-        html.push("</tr></thead><tbody>");
-        for (let r = 2; r < tableLines.length; r++) {
-          // biome-ignore lint/style/noNonNullAssertion: r < length
-          const cells = tableLines[r]!.split("|")
-            .slice(1, -1)
-            .map((s) => s.trim());
-          html.push("<tr>");
-          for (let idx = 0; idx < cells.length; idx++)
-            // biome-ignore lint/style/noNonNullAssertion: aligns length matches headers
-            html.push(`<td${aligns[idx] ?? ""}>${escHtml(cells[idx]! ?? "")}</td>`);
-          html.push("</tr>");
-        }
-        html.push("</tbody></table>");
-      }
-      continue;
-    } else if (line.startsWith("- ")) {
-      // Collect list block
-      const items: string[] = [];
-      while (i < lines.length && (lines[i]?.startsWith("- ") ?? false)) {
-        // biome-ignore lint/style/noNonNullAssertion: guarded by while condition
-        items.push(escHtml(lines[i]!.slice(2)));
-        i++;
-        // handle indented continuation line "  - Next:"
-        if (i < lines.length && lines[i]?.startsWith("  - ")) {
-          // biome-ignore format lint/style/noNonNullAssertion: guarded by if
-          items[items.length - 1] += `<br><span class="muted">${escHtml(lines[i]!.slice(4))}</span>`;
-          i++;
-        }
-      }
-      html.push("<ul>");
-      for (const it of items) html.push(`<li>${it}</li>`); // already escaped above
-      html.push("</ul>");
-      continue;
-    } else if (line.startsWith("> ")) {
-      html.push(`<blockquote class="muted">${escHtml(line.slice(2))}</blockquote>`);
-    } else if (line === "---") {
-      html.push("<hr>");
-    } else if (line.trim() === "") {
-      // skip — structure comes from block tags
-    } else {
-      // Paragraph — inline _italic_ and **bold** and `code`
-      const p = escHtml(line)
-        .replaceAll(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-        .replaceAll(/_(.+?)_/g, "<em>$1</em>")
-        .replaceAll(/`(.+?)`/g, "<code>$1</code>");
-      // flush standalone emphasis wrappers for caveats
-      html.push(`<p>${p}</p>`);
-    }
-    i++;
-  }
-  flushCode();
-  return html.join("\n");
 }
 
 export function buildSessionHtml(a: SessionAnalysis, opts: SessionMarkdownOptions = {}): string {

@@ -189,6 +189,45 @@ describe("buildSessionMarkdown", () => {
   });
 });
 
+describe("hostile text in the reports", () => {
+  const PROMPT = "+cmd|' /C calc'!A0 `x` \\ <b>&lt; **y** _z_";
+  const { analysis } = makeAnalysis([
+    promptEvent("u1", at(0), PROMPT),
+    assistantEvent({ uuid: "a1", timestamp: at(0, 5) }),
+  ]);
+  analysis.title = "a|b `c` _d_";
+  analysis.skills = { "sk|ill\\": 1 };
+
+  test("the HTML report shows a prompt exactly, in the column it belongs to", () => {
+    const html = buildSessionHtml(analysis);
+    const turns = html.slice(html.indexOf("<h2>Turns</h2>"));
+    const row = /<tbody>\s*<tr>(.*?)<\/tr>/s.exec(turns)?.[1] ?? "";
+    const cells = [...row.matchAll(/<td[^>]*>(.*?)<\/td>/gs)].map((m) => m[1]);
+    expect(cells).toHaveLength(6);
+    expect(cells[5]).toBe(
+      PROMPT.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+    );
+    expect(html).toContain("<h1>Session: a|b `c` _d_</h1>");
+    expect(html).toContain("<td>sk|ill\\</td>");
+    expect(html).not.toContain("<b>");
+  });
+
+  test("our own emphasis renders in cells and lists instead of showing its markers", () => {
+    const html = buildSessionHtml(makeAnalysis().analysis);
+    expect(html).toContain("<td><strong>Total</strong></td>");
+    expect(html).not.toMatch(/<(td|li)[^>]*>[^<]*\*\*/);
+  });
+
+  test("a code fence inside a transcript body stays inside its block, unchanged", () => {
+    const body = "```sh\na | b\n```\n<script>alert(1)</script>\n# not a heading";
+    const opts = { includeTranscript: true, transcript: [{ kind: "assistant", label: "x", body }] };
+    const html = buildSessionHtml(analysis, opts as Parameters<typeof buildSessionHtml>[1]);
+    expect(html).toContain(
+      "<pre><code>```sh\na | b\n```\n&lt;script&gt;alert(1)&lt;/script&gt;\n# not a heading</code></pre>",
+    );
+  });
+});
+
 describe("buildSessionHtml", () => {
   test("is standalone html with escaped XSS", () => {
     const { analysis } = makeAnalysis();

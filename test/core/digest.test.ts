@@ -288,3 +288,8 @@ describe("formatDigestDelta zero rounding", () => {
     ).toBe("+0.001 (0%)");
   });
 });
+
+test("names with Markdown characters stay in their cell", () => {
+  const d = sampleDigest({ skills: [{ ...sampleDigest().skills[0], name: "a|b\\" } as never] });
+  expect(buildDigestMarkdown(d)).toContain("| a\\|b\\\\ | 4 |");
+});

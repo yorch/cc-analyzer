@@ -20,6 +20,7 @@
 
 import { type CostBasis, costFramingNote, costNoun } from "./cost-framing.ts";
 import { formatCompactDuration, formatSignedCount, formatUSD } from "./format-shared.ts";
+import { mdProse, mdTable, mdText } from "./markdown.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
 import { type KnownLabel, labelProjects, projectDisplayName, rootCell } from "./project-labels.ts";
 import type { CacheSummary, DayRange } from "./stats-types.ts";
@@ -274,16 +275,6 @@ export function digestSummaryRows(d: WeeklyDigest, labels: DigestSummaryLabels):
   ];
 }
 
-const row = (cells: string[]): string => `| ${cells.join(" | ")} |`;
-
-function mdTable(headers: string[], align: ("left" | "right")[], rows: string[][]): string {
-  const sep = headers.map((_, i) => (align[i] === "right" ? "---:" : "---"));
-  return [row(headers), row(sep), ...rows.map(row)].join("\n");
-}
-
-/** Escape the one character that would break a markdown table cell. */
-const cell = (s: string): string => s.replaceAll("|", "\\|");
-
 /**
  * Render a digest as paste-ready markdown. Deterministic and side-effect free
  * — the CLI (`cc-analyzer report --md`) and the web "copy as markdown" button
@@ -367,12 +358,12 @@ export function buildDigestMarkdown(
             : ["left", "right", "right", "right"],
           d.projects.map((p) => {
             const base = [
-              cell(projectDisplayName(p.projectPath, p.projectId, p.projectAlias)),
+              mdText(projectDisplayName(p.projectPath, p.projectId, p.projectAlias)),
               formatUSD(p.cost),
               String(p.sessions),
               formatDigestDelta(p.delta, formatUSD),
             ];
-            return multiRoot ? [...base, cell(rootCell(p.claudeDir, projectRoots))] : base;
+            return multiRoot ? [...base, mdText(rootCell(p.claudeDir, projectRoots))] : base;
           }),
         ),
       );
@@ -387,7 +378,7 @@ export function buildDigestMarkdown(
           ["Model", "Calls", "Cost", "Prior"],
           ["left", "right", "right", "right"],
           d.models.map((m) => [
-            cell(m.model),
+            mdText(m.model),
             formatSignedCount(m.calls),
             formatUSD(m.cost),
             formatUSD(m.priorCost),
@@ -440,7 +431,7 @@ export function buildDigestMarkdown(
           ["Skill", "Invocations", "Turns", "Turn $"],
           ["left", "right", "right", "right"],
           d.skills.map((s) => [
-            cell(s.name),
+            mdText(s.name),
             formatSignedCount(s.invocations),
             formatSignedCount(s.attributedTurns),
             formatUSD(s.attributedCost),
@@ -459,8 +450,10 @@ export function buildDigestMarkdown(
     out.push("No findings — the portfolio looks healthy by every rule.");
   } else {
     for (const f of d.insights) {
-      out.push(`- **${f.severity === "warning" ? "!" : "·"} ${f.title}** — ${f.evidence}`);
-      out.push(`  - Next: ${f.action}`);
+      out.push(
+        `- **${f.severity === "warning" ? "!" : "·"} ${mdProse(f.title)}** — ${mdText(f.evidence)}`,
+      );
+      out.push(`  - Next: ${mdProse(f.action)}`);
     }
   }
   out.push("");
