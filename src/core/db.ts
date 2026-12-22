@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
-import { indexDbPath, stateDir } from "./paths.ts";
+import { existsSync, renameSync } from "node:fs";
+import { indexDbPath } from "./paths.ts";
+import { ensurePrivateFile, ensureStateDir, tryLock } from "./state-files.ts";
 
 // The meta table holds the schema version; it must exist before the version
 // check, so it's created ahead of the rest of the schema (see openDb).
@@ -208,32 +209,148 @@ CREATE TABLE IF NOT EXISTS reanalyze_keys (
 // under v22 are stale and unchanged files would never revisit them.
 export const SCHEMA_VERSION = "23";
 
-/**
- * Open (and migrate) the index database. The index is a disposable cache — it
- * can be deleted and rebuilt from the JSONL files at any time.
- */
-export function openDb(path: string = indexDbPath()): Database {
-  mkdirSync(stateDir(), { recursive: true });
-  const db = new Database(path, { create: true });
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA synchronous = NORMAL;");
-  // Check the version before applying SCHEMA: creating a new index against a
-  // stale sessions table (missing the indexed column) would fail.
-  db.exec(META_SCHEMA);
+/** How long a statement waits for another process's write before "database is locked". */
+const BUSY_TIMEOUT_MS = 5000;
+
+/** Bumped by every index write; `reindex()` compares it to detect a concurrent one. */
+export const GENERATION_KEY = "generation";
+
+export function readGeneration(db: Database): number {
+  const row = db.query("SELECT value FROM meta WHERE key = ?").get(GENERATION_KEY) as
+    | { value: string }
+    | undefined;
+  return Number(row?.value ?? 0);
+}
+
+export function bumpGeneration(db: Database): void {
+  db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+    GENERATION_KEY,
+    String(readGeneration(db) + 1),
+  );
+}
+
+export function readSchemaVersion(db: Database): string | undefined {
   const row = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as
     | { value: string }
     | undefined;
-  if (row?.value !== SCHEMA_VERSION) {
-    // The index is a disposable cache: on a schema change, drop and recreate the
-    // sessions table (with the current columns) so a rebuild fills it accurately.
-    db.exec("DROP TABLE IF EXISTS sessions;");
-    db.exec("DROP TABLE IF EXISTS usage_keys;");
-    db.exec("DROP TABLE IF EXISTS reanalyze_keys;");
-    db.query("DELETE FROM meta WHERE key = 'last_scan_at'").run();
-    db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
-      SCHEMA_VERSION,
-    );
+  return row?.value;
+}
+
+const hasCode = (error: unknown, ...codes: string[]): boolean => {
+  const code = String((error as { code?: unknown })?.code);
+  return codes.some((c) => code === c || code.startsWith(`${c}_`));
+};
+
+/**
+ * Switch to WAL. Converting a brand-new database needs an exclusive lock, and
+ * SQLite does not consult the busy handler for all of that switch, so processes
+ * creating the index at the same moment retry here.
+ */
+function enableWal(db: Database): void {
+  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+      return;
+    } catch (error) {
+      if (!hasCode(error, "SQLITE_BUSY") || Date.now() >= deadline) throw error;
+      Bun.sleepSync(25);
+    }
   }
-  db.exec(SCHEMA);
-  return db;
+}
+
+function openAndMigrate(path: string): Database {
+  const db = new Database(path, { create: true });
+  try {
+    // First, before anything that can contend: the default is to fail at once.
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+    enableWal(db);
+    db.exec("PRAGMA synchronous = NORMAL;");
+    db.exec(META_SCHEMA);
+    if (readSchemaVersion(db) !== SCHEMA_VERSION) {
+      // One write transaction, re-reading the version inside it: another
+      // process may be migrating at the same time, and must not find (or drop)
+      // a half-created schema.
+      db.transaction(() => {
+        // Check the version before applying SCHEMA: creating a new index against
+        // a stale sessions table (missing the indexed column) would fail.
+        if (readSchemaVersion(db) !== SCHEMA_VERSION) {
+          // The index is a disposable cache: on a schema change, drop and recreate
+          // the sessions table (with the current columns) so a rebuild fills it
+          // accurately.
+          db.exec("DROP TABLE IF EXISTS sessions;");
+          db.exec("DROP TABLE IF EXISTS usage_keys;");
+          db.exec("DROP TABLE IF EXISTS reanalyze_keys;");
+          db.query("DELETE FROM meta WHERE key = 'last_scan_at'").run();
+          db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
+            SCHEMA_VERSION,
+          );
+          bumpGeneration(db);
+        }
+        db.exec(SCHEMA);
+      }).immediate();
+    } else {
+      db.exec(SCHEMA);
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+const isDamaged = (error: unknown): boolean => hasCode(error, "SQLITE_NOTADB", "SQLITE_CORRUPT");
+
+/**
+ * Set a damaged index aside as `<path>.corrupt` and start an empty one. Runs
+ * under a lock and re-opens first, so two processes that both hit the damage
+ * cannot move each other's fresh index away.
+ */
+function replaceDamagedIndex(path: string, warn: (line: string) => void): Database {
+  const release = tryLock(`${path}.lock`, BUSY_TIMEOUT_MS);
+  try {
+    try {
+      return openAndMigrate(path);
+    } catch (error) {
+      if (!isDamaged(error) || !release) throw error;
+    }
+    for (const suffix of ["", "-wal", "-shm"]) {
+      if (existsSync(path + suffix)) renameSync(path + suffix, `${path}.corrupt${suffix}`);
+    }
+    warn(
+      `warning: the session index was damaged and has been moved to ${path}.corrupt. ` +
+        "Run `cc-analyzer index` to rebuild it; no session data is lost.",
+    );
+    ensurePrivateFile(path);
+    return openAndMigrate(path);
+  } finally {
+    release?.();
+  }
+}
+
+/**
+ * Open (and migrate) the index database. The index is a disposable cache — it
+ * can be deleted and rebuilt from the JSONL files at any time, so a damaged one
+ * is replaced. A merely locked one (`SQLITE_BUSY`) never is.
+ */
+export function openDb(
+  path: string = indexDbPath(),
+  warn: (line: string) => void = (line) => console.error(line),
+): Database {
+  ensureStateDir();
+  const onDisk = path !== ":memory:" && path !== "";
+  // SQLite gives -wal/-shm the mode of the main file, so creating that one
+  // private covers all three; the siblings are tightened for older installs.
+  if (onDisk) {
+    for (const suffix of ["-wal", "-shm"]) {
+      if (existsSync(path + suffix)) ensurePrivateFile(path + suffix);
+    }
+    ensurePrivateFile(path);
+  }
+  try {
+    return openAndMigrate(path);
+  } catch (error) {
+    if (!onDisk || !isDamaged(error)) throw error;
+    return replaceDamagedIndex(path, warn);
+  }
 }

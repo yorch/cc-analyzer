@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prefsConfigPath } from "../../src/core/paths.ts";
 import {
   getAnalysisModel,
   getCostBasis,
+  prefsProblem,
   setAnalysisModel,
   setCostBasis,
 } from "../../src/core/prefs.ts";
@@ -80,5 +81,32 @@ describe("getAnalysisModel / setAnalysisModel", () => {
   test("ignores a stored value that fails validation", () => {
     writeFileSync(prefsConfigPath(), JSON.stringify({ analysisModel: "bad model!" }));
     expect(getAnalysisModel()).toBe("sonnet");
+  });
+});
+
+describe("a damaged prefs.json", () => {
+  test.each(["{ not json", "null", "[]", '"x"', ""])("%p reads as defaults", (content) => {
+    writeFileSync(prefsConfigPath(), content);
+    expect(getCostBasis()).toBe("api");
+    expect(prefsProblem()).toContain("not a valid JSON object");
+  });
+
+  test("a missing file is no problem", () => {
+    expect(prefsProblem()).toBeUndefined();
+  });
+
+  test("the next setter keeps the old content aside", () => {
+    writeFileSync(prefsConfigPath(), '{"claudeDirs": ["/work');
+    setCostBasis("subscription");
+    expect(getCostBasis()).toBe("subscription");
+    expect(readFileSync(`${prefsConfigPath()}.corrupt`, "utf8")).toBe('{"claudeDirs": ["/work');
+    expect(prefsProblem()).toBeUndefined();
+  });
+
+  test("a setting that cannot be saved throws instead of reporting success", () => {
+    // A directory in the file's place: neither readable nor replaceable.
+    mkdirSync(prefsConfigPath());
+    expect(() => setCostBasis("subscription")).toThrow("Could not save the setting");
+    expect(existsSync(prefsConfigPath())).toBe(true);
   });
 });
