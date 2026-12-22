@@ -1,6 +1,10 @@
 import { render } from "ink";
 import { openDb } from "../core/db.ts";
-import { archiveSkippedWarning, refreshIndexIfNeeded } from "../core/index-refresh.ts";
+import {
+  INDEX_WAIT_MESSAGE,
+  refreshIndexIfNeeded,
+  reindexWarnings,
+} from "../core/index-refresh.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
 import type { ReindexResult } from "../core/indexer.ts";
 import { loadPricing } from "../core/pricing-source.ts";
@@ -13,8 +17,7 @@ export function reportRefresh(
 ): void {
   if (!refreshed) return;
   log(`Indexed ${refreshed.indexed} Claude Code sessions.`);
-  const warning = archiveSkippedWarning(refreshed);
-  if (warning) log(warning);
+  for (const line of reindexWarnings(refreshed)) log(line);
 }
 
 /** Launch the interactive terminal UI. Returns the process exit code. */
@@ -34,6 +37,7 @@ export async function runTui(): Promise<number> {
       onProgress: (done, total) => {
         process.stderr.write(`\rBuilding initial index ${done}/${total}...`);
       },
+      onWait: () => console.error(INDEX_WAIT_MESSAGE),
     });
     if (refreshed && refreshed.total > 0) process.stderr.write("\n");
     reportRefresh(refreshed);

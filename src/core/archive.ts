@@ -6,19 +6,24 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
+  rm,
   stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { ClaudeRoot } from "./claude-roots.ts";
 import { fileCoveredBy, listAllSessions, type SessionInfo } from "./discover.ts";
+import { stateDir } from "./paths.ts";
 import {
   ARCHIVE_MACHINE_ID_PATTERN,
   getArchiveMachineLabel,
   getArchivePath,
   readStoredArchiveMachineId,
   setArchiveMachineId,
+  setWrittenArchivePath,
 } from "./prefs.ts";
 import {
   MAX_ALIAS_UPDATED_AT,
@@ -29,9 +34,11 @@ import {
   readProjectAliases,
   writeMachineAliases,
 } from "./project-aliases.ts";
+import { acquireLock, isLooseMode } from "./state-files.ts";
 
 export interface ArchiveResult {
   copied: number;
+  /** Sessions whose archived copy already matched. Incomplete ones are not counted. */
   unchanged: number;
   /**
    * Sessions with at least one file left as archived because the live source is
@@ -41,6 +48,8 @@ export interface ArchiveResult {
   committed: boolean;
   /** Destination paths skipped because a path component is a symlink. */
   refused?: string[];
+  /** Source files that could not be copied; the rest of the batch still is. */
+  failed?: { path: string; message: string }[];
   roots: string[];
   /** The machine identity this run archived under. */
   machine?: ArchiveMachineResolution;
@@ -80,6 +89,36 @@ export interface ArchiveMachineResolution {
   /** The single candidate recording this hostname, if exactly one does. A hint, never acted on. */
   suggestion?: ArchiveMachineEntry;
 }
+
+/**
+ * What an archive run left out of the backup, as printable lines (empty when
+ * the backup is complete). Shared by `archive run` and every surface that
+ * indexes, because a file missing from the backup is lost for good once Claude
+ * Code cleans up the live one.
+ */
+export function archiveIncompleteLines(
+  result: Pick<ArchiveResult, "failed" | "refused">,
+): string[] {
+  const lines: string[] = [];
+  const list = (title: string, items: string[]) => {
+    if (items.length === 0) return;
+    lines.push(title, ...items.slice(0, MAX_LISTED).map((item) => `  ${item}`));
+    if (items.length > MAX_LISTED) lines.push(`  ... and ${items.length - MAX_LISTED} more`);
+  };
+  const { failed = [], refused = [] } = result;
+  list(
+    `${failed.length} file(s) could not be copied to the archive:`,
+    failed.map((f) => `${f.path}: ${f.message}`),
+  );
+  list(
+    `${refused.length} file(s) were NOT archived because a directory or file in the archive ` +
+      "is a symbolic link, which is never followed. Replace the link with a real directory:",
+    [...new Set(refused)],
+  );
+  return lines;
+}
+
+const MAX_LISTED = 5;
 
 /** Raised when archiving would have to guess which archived computer this is. */
 export class ArchiveIdentityError extends Error {}
@@ -230,12 +269,7 @@ export function warnIfUnresolvedMachine(
 export async function archiveHasHistory(repo = getArchivePath()): Promise<boolean> {
   if (!repo) return false;
   try {
-    const proc = Bun.spawn(["git", "rev-parse", "--verify", "--quiet", "HEAD"], {
-      cwd: resolve(repo),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    return (await proc.exited) === 0;
+    return (await runGit(resolve(repo), ["rev-parse", "--verify", "--quiet", "HEAD"])).code === 0;
   } catch {
     return false;
   }
@@ -330,18 +364,54 @@ async function writeMachineRecord(repo: string, id: string, host: string): Promi
   const file = join(repo, "machines", id, MACHINE_FILE);
   const current = await readFile(file, "utf8").catch(() => null);
   if (current === body) return false;
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, body);
+  await assertNoSymlinks(repo, file);
+  await replaceFile(file, (temp) => writeFile(temp, body));
   return true;
 }
 
-async function git(repo: string, args: string[], check = true): Promise<string> {
-  const proc = Bun.spawn(["git", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+/**
+ * Variables that make git act on another repository, index, or object store
+ * than the one in its working directory (from `git rev-parse --local-env-vars`,
+ * plus the namespace; its `GIT_CONFIG*` entries stay, since containers use them
+ * for `safe.directory`). They are set inside hooks and by some tools; inherited here,
+ * they would commit raw transcripts into someone else's history.
+ */
+const GIT_LOCATION_VARS = new Set([
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_DIR",
+  "GIT_GRAFT_FILE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_NAMESPACE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_PREFIX",
+  "GIT_QUARANTINE_PATH",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_SHALLOW_FILE",
+  "GIT_WORK_TREE",
+]);
+
+/** The one way this module runs git. */
+async function runGit(
+  repo: string,
+  args: string[],
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !GIT_LOCATION_VARS.has(name.toUpperCase())),
+  );
+  const proc = Bun.spawn(["git", ...args], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
+  return { stdout, stderr, code };
+}
+
+async function git(repo: string, args: string[], check = true): Promise<string> {
+  const { stdout, stderr, code } = await runGit(repo, args);
   if (check && code !== 0) throw new Error(stderr.trim() || `git ${args[0]} failed (${code})`);
   return stdout.trim();
 }
@@ -358,7 +428,8 @@ async function canonicalPath(path: string): Promise<string> {
 }
 
 async function ensureRepository(path: string): Promise<void> {
-  await mkdir(path, { recursive: true });
+  // Private when new; a directory the user already made keeps its mode.
+  await mkdir(path, { recursive: true, mode: 0o700 });
   // The archive must BE a repository root, never a directory inside some other
   // repository: committing there would write transcripts into that history.
   const top = await git(path, ["rev-parse", "--show-toplevel"], false);
@@ -373,10 +444,39 @@ async function ensureRepository(path: string): Promise<void> {
   const entries = await readdir(path);
   if (entries.length > 0)
     throw new Error(`Archive path is not an empty directory or Git repository: ${path}`);
-  await git(path, ["init", "--quiet"]);
+  // Git writes objects 0444 by default, which would expose the 0600 transcripts
+  // to other users whenever the archive directory itself is traversable.
+  await git(path, ["init", "--quiet", "--shared=0600"]);
 }
 
-class SymlinkRefused extends Error {}
+class SymlinkRefused extends Error {
+  constructor(readonly path: string) {
+    super(`Refusing to write through a symbolic link in the archive: ${path}`);
+  }
+}
+
+/**
+ * Temp files sit beside their destination (so the rename is atomic) as
+ * `.<name>.<pid>.tmp`; `project-aliases.ts` uses the same shape. One left behind
+ * by a killed run is removed by the next, before it can be committed.
+ */
+const TEMP_NAME = /(^|\/)\.[^/]+\.\d+\.tmp$/;
+
+/** Fill a temp file with `write`, then rename it over `destination`. */
+async function replaceFile(
+  destination: string,
+  write: (temp: string) => Promise<unknown>,
+): Promise<void> {
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  const temp = join(dirname(destination), `.${basename(destination)}.${process.pid}.tmp`);
+  try {
+    await write(temp);
+    await rename(temp, destination);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
 
 /** Refuse a destination whose existing components under `repo` include a symlink. */
 async function assertNoSymlinks(repo: string, destination: string): Promise<void> {
@@ -447,8 +547,10 @@ async function copyIfChanged(
   if (destinationStat && destinationStat.size > sourceStat.size) {
     if (await fileCoveredBy(source, destination)) return "kept";
   }
-  await mkdir(dirname(destination), { recursive: true });
-  await copyFile(source, destination);
+  await replaceFile(destination, async (temp) => {
+    await copyFile(source, temp);
+    await utimes(temp, sourceStat.atime, sourceStat.mtime);
+  });
   return "copied";
 }
 
@@ -456,7 +558,12 @@ async function copySession(
   info: SessionInfo,
   repo: string,
   machineId: string,
-): Promise<{ changed: boolean; kept: boolean; refused: string[] }> {
+): Promise<{
+  changed: boolean;
+  kept: boolean;
+  refused: string[];
+  failed: { path: string; message: string }[];
+}> {
   const projectName = basename(dirname(info.path));
   const sourceRootSlug = info.projectId.slice(0, info.projectId.indexOf("~"));
   const sessionId = basename(info.path, ".jsonl");
@@ -472,15 +579,22 @@ async function copySession(
   let changed = false;
   let kept = false;
   const refused: string[] = [];
+  const failed: { path: string; message: string }[] = [];
   const copy = async (source: string, destination: string) => {
     try {
       const outcome = await copyIfChanged(source, destination, repo);
       if (outcome === "copied") changed = true;
       if (outcome === "kept") kept = true;
     } catch (error) {
-      // A symlinked destination is skipped (never followed); anything else is real.
-      if (!(error instanceof SymlinkRefused)) throw error;
-      refused.push(error.message);
+      // One bad file must not cost the rest of the batch its backup: skip it
+      // and report it. A symlinked destination is never followed.
+      if (error instanceof SymlinkRefused) refused.push(error.path);
+      // Deleted since it was listed (Claude Code's own cleanup): nothing left to copy.
+      else if (await isGone(source)) return;
+      else {
+        const message = error instanceof Error ? error.message : String(error);
+        failed.push({ path: source, message });
+      }
     }
   };
   if (info.parentExists) await copy(info.path, join(sessionDir, `${sessionId}.jsonl`));
@@ -492,38 +606,157 @@ async function copySession(
       await copy(meta, join(sessionDir, sessionId, "subagents", basename(meta)));
     }
   }
-  return { changed, kept, refused };
+  return { changed, kept, refused, failed };
 }
 
-async function requireCleanRepository(repo: string): Promise<void> {
-  const status = await git(repo, ["status", "--porcelain", "--untracked-files=all"]);
-  if (status) {
+async function isGone(path: string): Promise<boolean> {
+  return await stat(path).then(
+    () => false,
+    (error) => (error as NodeJS.ErrnoException).code === "ENOENT",
+  );
+}
+
+/**
+ * Keep every byte as Claude Code wrote it, whatever the user's Git config says
+ * (`core.autocrlf` on Windows, LFS or other filters set globally). A rewritten
+ * copy no longer matches its live session, and both would be counted.
+ */
+const ATTRIBUTES_FILE = ".gitattributes";
+const ATTRIBUTES_BODY = "* -text -filter -ident -working-tree-encoding\n";
+
+/** Write `.gitattributes` when the repository has none (one that exists is the user's). */
+async function ensureAttributes(repo: string): Promise<void> {
+  const file = join(repo, ATTRIBUTES_FILE);
+  if (await lstat(file).catch(() => null)) return;
+  await replaceFile(file, (temp) => writeFile(temp, ATTRIBUTES_BODY));
+}
+
+/**
+ * Refuse a repository with changes this tool did not make, and return the ones
+ * it did: a run killed (or whose commit failed) between copying and committing
+ * leaves its own additions under `machines/<own id>/`. Refusing those would
+ * stop every later backup, so the next run simply commits them.
+ *
+ * What is never adopted: a deletion or conflict (a run only adds and rewrites
+ * files) and this computer's alias file, which people may have edited by hand.
+ */
+async function requireCleanRepository(repo: string, machineId?: string): Promise<string[]> {
+  // -z: paths arrive unquoted. `--no-renames`: every entry is one path.
+  const { stdout, stderr, code } = await runGit(repo, [
+    "status",
+    "--porcelain",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+    // A global `*.tmp` ignore rule would hide our temp files here, while the
+    // forced `git add` would still commit them.
+    "--ignored=matching",
+  ]);
+  if (code !== 0) throw new Error(stderr.trim() || `git status failed (${code})`);
+  const own = machineId ? `machines/${machineId}/` : undefined;
+  const leftovers: string[] = [];
+  const foreign: string[] = [];
+  for (const entry of stdout.split("\0").filter(Boolean)) {
+    const state = entry.slice(0, 2);
+    const path = entry.slice(3);
+    const isOwn = own !== undefined && path.startsWith(own);
+    if (/^(\?\?|!!)$/.test(state) && TEMP_NAME.test(path) && (isOwn || !path.includes("/"))) {
+      await rm(join(repo, path), { force: true });
+    } else if (state === "!!") {
+      // Ignored files are the user's business.
+    } else if (
+      /^(\?\?|[ AM][ M])$/.test(state) &&
+      ((isOwn && path !== `${own}${PROJECT_ALIASES_FILE}`) ||
+        (path === ATTRIBUTES_FILE &&
+          (await readFile(join(repo, path), "utf8").catch(() => null)) === ATTRIBUTES_BODY))
+    ) {
+      leftovers.push(path);
+    } else {
+      foreign.push(path);
+    }
+  }
+  if (foreign.length > 0) {
+    const more =
+      foreign.length > MAX_LISTED ? `\n  ... and ${foreign.length - MAX_LISTED} more` : "";
     throw new Error(
-      "Archive repository has uncommitted changes; commit or restore them before archiving.",
+      "Archive repository has uncommitted changes; commit or restore them before archiving " +
+        `(git -C ${repo} status):\n` +
+        foreign
+          .slice(0, MAX_LISTED)
+          .map((path) => `  ${path}`)
+          .join("\n") +
+        more,
     );
   }
+  return leftovers;
 }
 
-async function commitArchiveFiles(repo: string, paths: string[], message: string): Promise<void> {
+/** Commit `paths` (relative to the repository). Returns false when nothing in them changed. */
+async function commitArchiveFiles(
+  repo: string,
+  paths: string[],
+  message: string,
+): Promise<boolean> {
   await git(repo, ["add", "--force", "--", ...paths]);
+  if ((await runGit(repo, ["diff", "--cached", "--quiet"])).code === 0) return false;
   await git(repo, [
     "-c",
     "user.name=cc-analyzer",
     "-c",
     "user.email=cc-analyzer@localhost",
+    // The user's signing setup and hooks are for the user's commits: an
+    // unattended machine commit must not fail or hang on them.
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
     "commit",
     "--quiet",
     "-m",
     message,
     "--",
   ]);
+  return true;
+}
+
+/** How long to wait for another cc-analyzer process that is writing the archive. */
+const ARCHIVE_LOCK_WAIT_MS = 10 * 60 * 1000;
+
+export interface ArchiveOptions {
+  /** Called once when another process holds the archive and this one has to wait. */
+  onWait?: () => void;
+}
+
+/**
+ * One archive writer at a time on this computer. Without it a second run sees
+ * the first one's copied-but-uncommitted files.
+ */
+async function withArchiveLock<T>(options: ArchiveOptions, run: () => Promise<T>): Promise<T> {
+  const release = await acquireLock(
+    join(stateDir(), "archive.lock"),
+    ARCHIVE_LOCK_WAIT_MS,
+    options.onWait,
+  );
+  if (!release) throw new Error("Another cc-analyzer process is still writing the archive.");
+  try {
+    return await run();
+  } finally {
+    release();
+  }
 }
 
 /**
  * Copy discovered raw session trees into a dedicated archive repository and
  * create one local Git commit for the batch. Remote pushes are never performed.
  */
-export async function archiveSessions(roots: ClaudeRoot[]): Promise<ArchiveResult> {
+export async function archiveSessions(
+  roots: ClaudeRoot[],
+  options: ArchiveOptions = {},
+): Promise<ArchiveResult> {
+  return await withArchiveLock(options, () => archiveSessionsLocked(roots));
+}
+
+async function archiveSessionsLocked(roots: ClaudeRoot[]): Promise<ArchiveResult> {
   const configuredPath = getArchivePath();
   if (!configuredPath)
     throw new Error("No archive repository configured. Run `cc-analyzer archive set <path>`.");
@@ -540,7 +773,7 @@ export async function archiveSessions(roots: ClaudeRoot[]): Promise<ArchiveResul
     }
   }
   await ensureRepository(repo);
-  await requireCleanRepository(repo);
+  const leftovers = await requireCleanRepository(repo, readStoredArchiveMachineId());
   let machine = await resolveArchiveMachine(repo);
   if (machine.source === "unidentified") {
     // Archiving writes raw transcripts into permanent history: never guess.
@@ -556,37 +789,53 @@ export async function archiveSessions(roots: ClaudeRoot[]): Promise<ArchiveResul
     machine = { id: machine.id, source: "local", candidates: [] };
   }
   const machineId = machine.id;
-  const metadataChanged = await writeMachineRecord(repo, machineId, hostname());
+  await ensureAttributes(repo);
+  await writeMachineRecord(repo, machineId, hostname());
   const sessions = await listAllSessions(roots);
   let copied = 0;
+  let unchanged = 0;
   let notUpdated = 0;
   const refused: string[] = [];
+  const failed: { path: string; message: string }[] = [];
   for (const session of sessions) {
-    const { changed, kept, refused: skipped } = await copySession(session, repo, machineId);
-    refused.push(...skipped);
-    if (changed) copied++;
-    if (kept) notUpdated++;
+    const outcome = await copySession(session, repo, machineId);
+    refused.push(...outcome.refused);
+    failed.push(...outcome.failed);
+    if (outcome.changed) copied++;
+    else if (outcome.refused.length + outcome.failed.length === 0) unchanged++;
+    if (outcome.kept) notUpdated++;
   }
-  let committed = false;
-  if (copied > 0 || metadataChanged) {
-    await commitArchiveFiles(
-      repo,
-      ["machines"],
-      copied > 0
-        ? `Archive ${copied} session${copied === 1 ? "" : "s"}`
+  const committed = await commitArchiveFiles(
+    repo,
+    [`machines/${machineId}`, ATTRIBUTES_FILE],
+    copied > 0
+      ? `Archive ${copied} session${copied === 1 ? "" : "s"}`
+      : leftovers.length > 0
+        ? "Archive files from an interrupted run"
         : "Update archive machine metadata",
-    );
-    committed = true;
-  }
+  );
+  setWrittenArchivePath(configuredPath);
   return {
     copied,
-    unchanged: sessions.length - copied,
+    unchanged,
     notUpdated,
     committed,
     ...(refused.length > 0 ? { refused } : {}),
+    ...(failed.length > 0 ? { failed } : {}),
     roots: (await listArchiveRoots(repo)).map((root) => root.path),
     machine,
   };
+}
+
+/**
+ * The archive repository when other users of this computer can enter it. New
+ * ones are created private; one that already existed is the user's, so its mode
+ * is reported, not changed.
+ */
+export async function looseArchiveDirectory(repo = getArchivePath()): Promise<string | undefined> {
+  if (!repo) return undefined;
+  const info = await stat(repo).catch(() => null);
+  return info && isLooseMode(info.mode) ? repo : undefined;
 }
 
 /** List the effective aliases (last writer wins per path across all computers' files). */
@@ -605,7 +854,11 @@ export async function listProjectAliases(): Promise<[string, string][]> {
  * another machine's. Clocks that disagree can still make two genuinely
  * concurrent edits resolve either way, but identically on every computer.
  */
-export async function setProjectAlias(path: string, alias: string | undefined): Promise<boolean> {
+export async function setProjectAlias(
+  path: string,
+  alias: string | undefined,
+  options: ArchiveOptions = {},
+): Promise<boolean> {
   const configuredPath = getArchivePath();
   if (!configuredPath)
     throw new Error("No archive repository configured. Run `cc-analyzer archive set <path>`.");
@@ -629,8 +882,19 @@ export async function setProjectAlias(path: string, alias: string | undefined): 
         "(`cc-analyzer archive run` records an identity on a first run.)",
     );
   }
+  return await withArchiveLock(options, () => commitProjectAlias(repo, machineId, key, value));
+}
+
+/** The locked half of `setProjectAlias`; `value` undefined removes the alias. */
+async function commitProjectAlias(
+  repo: string,
+  machineId: string,
+  key: string,
+  value: string | undefined,
+): Promise<boolean> {
   await ensureRepository(repo);
-  await requireCleanRepository(repo);
+  // What an interrupted `archive run` left behind blocks nothing here either.
+  await requireCleanRepository(repo, machineId);
   const sources = await readAliasSources(repo);
   const winner = mergeAliasSources(sources).get(key);
   if (value ? winner?.label === value : winner?.label === undefined) return false;
@@ -649,17 +913,73 @@ export async function setProjectAlias(path: string, alias: string | undefined): 
     );
   }
   own.set(key, { ...(value ? { label: value } : {}), updatedAt });
-  const file = await writeMachineAliases(own, machineId, repo);
-  // The identity record travels in the same commit: a `machines/<id>/` holding
-  // only an alias file would look unidentified to other computers, which could
-  // then adopt a live computer's id.
-  await writeMachineRecord(repo, machineId, hostname());
-  await commitArchiveFiles(
-    repo,
-    [file, join(repo, "machines", machineId, MACHINE_FILE)],
-    value ? `Set project alias: ${value}` : "Remove project alias",
-  );
+  const aliasFile = join(repo, "machines", machineId, PROJECT_ALIASES_FILE);
+  await assertNoSymlinks(repo, aliasFile);
+  const before = await readFile(aliasFile).catch(() => null);
+  await writeMachineAliases(own, machineId, repo);
+  try {
+    // The identity record travels in the same commit: a `machines/<id>/` holding
+    // only an alias file would look unidentified to other computers, which could
+    // then adopt a live computer's id.
+    await writeMachineRecord(repo, machineId, hostname());
+    const relativeDir = `machines/${machineId}`;
+    await commitArchiveFiles(
+      repo,
+      [`${relativeDir}/${PROJECT_ALIASES_FILE}`, `${relativeDir}/${MACHINE_FILE}`],
+      value ? `Set project alias: ${value}` : "Remove project alias",
+    );
+  } catch (error) {
+    // An uncommitted alias edit is refused by every later run (it could be a
+    // hand edit), so a failed commit must not leave one behind.
+    await runGit(repo, [
+      "rm",
+      "--cached",
+      "--quiet",
+      "--force",
+      "--ignore-unmatch",
+      "--",
+      aliasFile,
+    ]);
+    if (before) {
+      await replaceFile(aliasFile, (temp) => writeFile(temp, before));
+      await runGit(repo, ["add", "--force", "--", aliasFile]);
+    } else await rm(aliasFile, { force: true });
+    throw error;
+  }
   return true;
+}
+
+/** `<repo>/machines`: the parent of everything indexed from the archive. */
+export function archiveMachinesDir(repo: string): string {
+  return join(repo, "machines");
+}
+
+/**
+ * The configured archive repository when it cannot be read right now (missing,
+ * unplugged, an empty mount point, or not listable), undefined when it can or
+ * none is configured. Callers then keep the rows indexed from it and the
+ * aliases stored in it, as for an unreadable Claude root, instead of failing.
+ */
+export async function unavailableArchive(repo = getArchivePath()): Promise<string | undefined> {
+  if (!repo) return undefined;
+  try {
+    const entries = await readdir(repo);
+    if (entries.length === 0) return repo;
+    if (entries.includes("machines")) await readdir(archiveMachinesDir(repo));
+    return undefined;
+  } catch {
+    return repo;
+  }
+}
+
+/** The warning for `unavailableArchive`, shared by every surface. */
+export function unavailableArchiveWarning(repo: string): string {
+  return (
+    `the archive repository is not available: ${repo}. Sessions and aliases already indexed ` +
+    "from it are kept as they are. If it is on a removable or network drive, reconnect it. " +
+    "If it does not exist yet, `cc-analyzer archive run` creates it. " +
+    "To stop using it: `cc-analyzer archive unset`."
+  );
 }
 
 /**
@@ -668,17 +988,12 @@ export async function setProjectAlias(path: string, alias: string | undefined): 
  * Every machine's every root is returned: nothing here depends on which
  * computer is "this one". A backup copy of a session that still exists live is
  * dropped per session by `dedupeSessions` (discover.ts), so an identity mistake
- * can never hide a session.
+ * can never hide a session. An unavailable repository yields none; see
+ * `unavailableArchive` for what callers must then keep.
  */
 export async function listArchiveRoots(repo = getArchivePath()): Promise<ClaudeRoot[]> {
   if (!repo) return [];
-  const repoStat = await stat(repo).catch(() => null);
-  if (!repoStat?.isDirectory()) {
-    throw new Error(
-      `Configured archive repository is unavailable: ${repo}. Refusing to drop indexed archive rows.`,
-    );
-  }
-  const machinesDir = join(repo, "machines");
+  const machinesDir = archiveMachinesDir(repo);
   // Filtered by the SAME pattern `listArchiveMachineEntries` uses. The two must
   // stay in sync: a directory identity cannot see must not be discoverable
   // either, or it becomes a second set of session rows that no surface warns

@@ -930,3 +930,70 @@ describe("argument handling", () => {
     expect(r.code).toBe(2);
   });
 });
+
+describe("setup mistakes are explained", () => {
+  const scratch = (name: string) => {
+    const dir = join(tmpDir, name);
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(
+      join(dir, "state", "pricing.json"),
+      readFileSync(join(tmpDir, "state", "pricing.json")),
+    );
+    return { dir, env: { CC_ANALYZER_STATE_DIR: join(dir, "state") } };
+  };
+
+  test("a data directory without sessions never sends the user in a circle", async () => {
+    const { dir, env } = scratch("empty-root");
+    const wrong = { ...env, CC_ANALYZER_CLAUDE_DIR: join(dir, "nowhere") };
+    // Never indexed: `index` is the right next step.
+    expect((await run(["stats"], wrong)).stderr).toContain("Run `cc-analyzer index` first");
+    const index = await run(["index"], wrong);
+    expect(index.code).toBe(0);
+    expect(index.stderr).toContain(join(dir, "nowhere"));
+    expect(index.stderr).toContain("claude-dir set");
+    for (const cmd of [["stats"], ["audit"], ["insights"], ["report"], ["index", "--check"]]) {
+      const r = await run(cmd, wrong);
+      expect(r.stderr, cmd.join(" ")).toContain(join(dir, "nowhere"));
+      expect(r.stderr, cmd.join(" ")).not.toContain("index` first");
+    }
+  });
+
+  test("claude-dir set warns about a directory without projects/ and suggests the parent", async () => {
+    const { env } = scratch("projects-dir");
+    const inner = join(tmpDir, "claude", "projects");
+    const r = await run(["claude-dir", "set", inner], env);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain("no projects/ directory");
+    expect(r.stderr).toContain(`Did you mean '${join(tmpDir, "claude")}'?`);
+  });
+
+  test("an unavailable archive does not break reads, and unset forgets it", async () => {
+    const { dir, env } = scratch("archive-gone");
+    const repo = join(dir, "not-there");
+    expect((await run(["archive", "set", repo], env)).code).toBe(0);
+    for (const cmd of [["index"], ["stats"], ["projects"], ["index", "--check"]]) {
+      const r = await run(cmd, env);
+      expect(r.code, cmd.join(" ")).toBe(0);
+      expect(r.stderr, cmd.join(" ")).toContain("archive unset");
+    }
+    const unset = await run(["archive", "unset"], env);
+    expect(unset.code).toBe(0);
+    expect(unset.stdout).toContain(repo);
+    expect((await run(["archive", "show"], env)).stdout).toContain("(not configured)");
+    expect((await run(["stats"], env)).stderr).toBe("");
+  });
+
+  test("a setting that cannot be saved is an error", async () => {
+    const { dir, env } = scratch("unsaved");
+    mkdirSync(join(dir, "state", "prefs.json"));
+    for (const cmd of [
+      ["cost-basis", "subscription"],
+      ["archive", "index", "on"],
+    ]) {
+      const r = await run(cmd, env);
+      expect(r.code, cmd.join(" ")).toBe(1);
+      expect(r.stderr, cmd.join(" ")).toContain("Could not save the setting");
+      expect(r.stdout, cmd.join(" ")).toBe("");
+    }
+  });
+});

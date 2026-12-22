@@ -32,7 +32,7 @@ import {
   type SessionInfo,
   TAIL_WINDOW_BYTES,
 } from "../../src/core/discover.ts";
-import { archiveSkippedWarning } from "../../src/core/index-refresh.ts";
+import { reindexWarnings } from "../../src/core/index-refresh.ts";
 import { inspectIndexStatus } from "../../src/core/index-status.ts";
 import { type ReindexResult, reindex } from "../../src/core/indexer.ts";
 import {
@@ -504,12 +504,10 @@ const OTHER2 = "33333333-3333-4333-8333-333333333333";
 describe("archive-during-index refusals are reported by every indexing surface", () => {
   const skipped = { archiveSkipped: "no identity: run `archive machine adopt`" } as ReindexResult;
 
-  test("1a: archiveSkippedWarning is silent unless the archive step was refused", () => {
-    expect(archiveSkippedWarning(undefined)).toBeUndefined();
-    expect(archiveSkippedWarning({} as ReindexResult)).toBeUndefined();
-    expect(archiveSkippedWarning(skipped)).toBe(
-      "warning: no identity: run `archive machine adopt`",
-    );
+  test("1a: reindexWarnings is silent unless the archive step was refused", () => {
+    expect(reindexWarnings(undefined)).toEqual([]);
+    expect(reindexWarnings({} as ReindexResult)).toEqual([]);
+    expect(reindexWarnings(skipped)).toEqual(["warning: no identity: run `archive machine adopt`"]);
   });
 
   test("1b: the TUI startup report prints the refusal", () => {

@@ -1,7 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { Hono } from "hono";
+import { unavailableArchiveWarning } from "../core/archive.ts";
 import { openDb } from "../core/db.ts";
-import { archiveSkippedWarning, refreshIndexIfNeeded } from "../core/index-refresh.ts";
+import {
+  INDEX_WAIT_MESSAGE,
+  refreshIndexIfNeeded,
+  reindexWarnings,
+} from "../core/index-refresh.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
 import { INDEX_AGE_WARNING_MS } from "../core/index-status-types.ts";
 import type { PricingTable } from "../core/pricing.ts";
@@ -89,6 +94,7 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
     onProgress: (done, total) => {
       process.stderr.write(`\rIndexing ${done}/${total}...`);
     },
+    onWait: () => console.error(INDEX_WAIT_MESSAGE),
   });
   if (refreshed) {
     if (refreshed.total > 0) process.stderr.write("\n");
@@ -96,8 +102,7 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
       `Indexed ${refreshed.indexed}, skipped ${refreshed.skipped}, ` +
         `deleted ${refreshed.deleted} (${refreshed.total} sessions).`,
     );
-    const archiveWarning = archiveSkippedWarning(refreshed);
-    if (archiveWarning) console.error(archiveWarning);
+    for (const line of reindexWarnings(refreshed)) console.error(line);
   }
   if (isIndexEmpty(db)) {
     console.error("No Claude Code sessions were found; nothing to serve.");
@@ -112,6 +117,9 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
     db.close();
     console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
+  }
+  if (indexStatus.archiveUnavailable && !refreshed) {
+    console.error(`warning: ${unavailableArchiveWarning(indexStatus.archiveUnavailable)}`);
   }
   if (indexStatus.stale) {
     console.error(
