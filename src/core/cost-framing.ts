@@ -47,3 +47,57 @@ export function unpricedNote(
 export function costNoun(basis: CostBasis): string {
   return basis === "subscription" ? "API-equivalent value" : "spend";
 }
+
+/**
+ * The money words the portfolio findings (and the Insights surfaces around
+ * them) use, per basis. On a flat plan nobody paid per token and a cheaper
+ * model saves no money, so no phrase here may say otherwise; the numbers beside
+ * them are the same. The rules take the basis as data and pick their words here,
+ * which keeps every wording decision in this file.
+ */
+export interface CostWords {
+  /** What dollars measure: "a few sessions carry most of the …". */
+  spend: string;
+  /** The same as an adjective-noun for a total: "of total …". */
+  totalSpend: string;
+  /** After a dollar figure: "$12.00 …". */
+  writtenToCache: string;
+  cacheWriteSpend: string;
+  /** Title of the what-if finding. */
+  downshiftTitle: string;
+  downshiftEvidence: (model: string, best: string, actual: string) => string;
+  /** What to do about it. */
+  downshiftAction: string;
+  /** After "a floor every session …". */
+  taxFloor: string;
+}
+
+const API_WORDS: CostWords = {
+  spend: "spend",
+  totalSpend: "total spend",
+  writtenToCache: "paid to write cache",
+  cacheWriteSpend: "cache-write spend",
+  downshiftTitle: "The same tokens priced on one cheaper model save real money",
+  downshiftEvidence: (model, best, actual) =>
+    `Routing every repriced token to ${model} would have cost ${best} instead of ${actual}`,
+  downshiftAction: "Try the cheaper model on routine work and compare.",
+  taxFloor: "pays before you type",
+};
+
+const SUBSCRIPTION_WORDS: CostWords = {
+  spend: "usage",
+  totalSpend: "total API-equivalent value",
+  writtenToCache: "of cache writes at API rates",
+  cacheWriteSpend: "in cache writes at API rates",
+  downshiftTitle: "The same tokens have a much lower API-equivalent value on another model",
+  downshiftEvidence: (model, best, actual) =>
+    `At API rates every repriced token on ${model} comes to ${best} instead of ${actual}`,
+  downshiftAction:
+    "On a flat plan this only shows how heavy the usage is at API rates. " +
+    "Try the lighter model on routine work and compare.",
+  taxFloor: "starts from before you type",
+};
+
+export function costWords(basis: CostBasis): CostWords {
+  return basis === "subscription" ? SUBSCRIPTION_WORDS : API_WORDS;
+}

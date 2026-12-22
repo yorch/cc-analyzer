@@ -21,6 +21,7 @@ import {
   pctEstimated,
   type SessionRankRow,
   type SessionSearchResult,
+  type SessionWithProject,
   type StatsResponse,
   unpricedNote,
   type WeeklyDigest,
@@ -52,6 +53,7 @@ import { ReadOnlyNote, useReadOnly } from "../ReadOnlyNote.tsx";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { Seg } from "../Seg.tsx";
+import { SessionCopies } from "../SessionCopies.tsx";
 import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { sessionRefFromInput } from "../session-ref.ts";
@@ -691,7 +693,35 @@ function Distribution({ dist }: { dist: CostDistribution }) {
 
 function SessionIdSearch() {
   const [input, setInput] = useState("");
+  const [copies, setCopies] = useState<SessionWithProject[]>([]);
+  const [busy, setBusy] = useState(false);
+  // Only the newest lookup may navigate, and none after the page is left.
+  const lookup = useRef<AbortController | null>(null);
+  useEffect(() => () => lookup.current?.abort(), []);
   const ref = sessionRefFromInput(input);
+  const change = (next: string) => {
+    lookup.current?.abort();
+    setBusy(false);
+    setCopies([]);
+    setInput(next);
+  };
+  // The server is asked first, because only it can tell a path that names one
+  // file from an id that several copies share. An id it does not know, or a
+  // lookup that fails, goes to the session page, which says what is wrong.
+  const open = async () => {
+    lookup.current?.abort();
+    const controller = new AbortController();
+    lookup.current = controller;
+    setBusy(true);
+    const found = await api
+      .resolveSession(input, controller.signal)
+      .then((r) => r.sessions)
+      .catch(() => []);
+    if (controller.signal.aborted) return;
+    setBusy(false);
+    if (found.length > 1) setCopies(found);
+    else window.location.hash = (found[0] && link.sessionRow(found[0])) ?? link.session(ref);
+  };
 
   return (
     <section aria-labelledby="session-id-search-title">
@@ -703,21 +733,27 @@ function SessionIdSearch() {
         className="session-id-form"
         onSubmit={(event) => {
           event.preventDefault();
-          // Straight to the session page: it loads the session once, and says so
-          // when the id is unknown. Looking it up here first parsed it twice.
-          if (ref) window.location.hash = link.session(ref);
+          if (ref) void open();
         }}
       >
         <SearchField
           label="Session ID or file path"
           placeholder="e.g., 01a03650-f38d-7d62-8890-78a99b65b93a or /path/to/session.jsonl"
           value={input}
-          onChange={setInput}
+          onChange={change}
         />
-        <button type="submit" disabled={!ref}>
+        <button type="submit" disabled={!ref || busy}>
           Open
         </button>
       </form>
+      <div aria-live="polite">
+        {copies.length > 0 && (
+          <>
+            <p>{plural(copies.length, "session")} have this id. Choose the one to open:</p>
+            <SessionCopies rows={copies} />
+          </>
+        )}
+      </div>
     </section>
   );
 }

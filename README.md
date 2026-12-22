@@ -626,9 +626,13 @@ severity.
 These are deliberately named heuristics with conservative, documented thresholds
 — **not a score**: every finding shows the observed numbers as evidence and
 suggests a concrete next action (e.g. "batch related work so the 5-minute cache
-TTL amortizes", "trim that project's CLAUDE.md"). The same findings open the web
-app's Insights page (via `/api/insights`) and appear as a compact list in the
-TUI insights view; the full rule table with thresholds lives in the wiki's
+TTL amortizes", "trim that project's CLAUDE.md"). Each finding also lists the
+sessions behind it, worst first, with the value the rule looked at and a
+`cc-analyzer analyze …` command to open each one. The same findings open the web
+app's Insights page (via `/api/insights`), where they link to the full ranked
+session list, and appear in the TUI insights view (`→` lists them, `↵` shows
+their sessions). With `cost-basis subscription` they speak of usage and
+API-equivalent value, never of money saved. The full rule table with thresholds lives in the wiki's
 Analytics & Insights page.
 
 ### Weekly digest
@@ -694,8 +698,8 @@ The views:
   again (after an idle gap, or because the prompt kept changing), plus writes
   nothing read back. Each row has a verdict that counts both, not only the
   read:write ratio, drilling into the leakiest sessions. Its header opens with
-  the top **portfolio insight** findings (severity glyph + title; full evidence
-  in `cc-analyzer insights`), plus the portfolio **context tax** (median/p90
+  the top **portfolio insight** findings (`→` lists all of them with their
+  evidence, `↵` the sessions behind one, `↵` again opens a session), plus the portfolio **context tax** (median/p90
   tokens spent before you type) and the cheapest single model your token mix
   could have run on.
 - **Trends** — a four-panel time-series dashboard (`tab` / `1`·`2`·`3`·`4`): a
@@ -808,10 +812,14 @@ The UI's pages:
   cache-waste and portfolio-finding counts folded in from the same signals as
   Insights. Each drills into Overview, Sessions, Trends, and Files views.
 - **Insights** — opens with the ranked **portfolio insight** findings (warnings
-  first, each with evidence, a next action, and a project link when the signal is
-  project-scoped), then the same cache-efficiency hit-list as the TUI, plus
+  first, each with evidence, a next action, the sessions behind it, and a project
+  link when the signal is project-scoped), then the same cache-efficiency hit-list as the TUI, plus
   **context tax** per project and the **what-if model repricing** table, each
   carrying its caveat inline.
+- **Sessions** — every session ranked by one signal: cost, retries, failing test
+  streak, redundant reads, corrections, interruptions, compactions, cache waste,
+  first-call tokens, subagent cost, tool errors, estimated or unpriced cost, or
+  unread lines. Insights, Tools, and project pages link here, already filtered.
 - **Trends** — 30-day, peak-spend, and error-rate headlines plus burn (opens at
   the finest day/week/month granularity that still fits the chart's width, so a
   long portfolio history doesn't cram hundreds of daily points into it; the
@@ -857,8 +865,9 @@ The per-session view offers:
   expanded API call shows the **tokens its steps added to the context**
   (`+47.0k ctx`), so "this `Read` filled the window" is readable rather than
   inferred. It is an attribution heuristic over token counts, never a derived
-  dollar figure. The color-coded **transcript** reader is windowed
-  ("show more") and carries a **priced turn divider** at each boundary
+  dollar figure. The color-coded **transcript** reader shows a page at
+  a time (a jump lands on the turn's first words, with "show earlier" and "show
+  more" around it) and carries a **priced turn divider** at each boundary
   (`turn #12 · $1.42 · 18% of session`), so a chart, a ranked table, and the
   words are one trail rather than three separate views.
 - **Charts** — context-window fill per API call (compaction markers annotated

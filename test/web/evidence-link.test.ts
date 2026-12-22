@@ -1,0 +1,35 @@
+import { describe, expect, test } from "bun:test";
+import { SECTION_LABEL } from "../../src/core/session-signals.ts";
+import { evidenceHref, SCOPE_PARAMS, signalHref, signalUrl } from "../../web/src/evidence-link.ts";
+import { resolveHashParam } from "../../web/src/hash-param.ts";
+
+describe("evidence links", () => {
+  test("a scoped target survives the trip through the hash", () => {
+    const scope = {
+      projectId: "alias~a&b=c?d",
+      tool: "mcp__x__y z",
+      version: "2.1.9",
+      idle: "75%+ idle",
+      from: "2026-01-05",
+      to: "2026-02-01",
+    };
+    const href = evidenceHref({ kind: "sessions", signal: "retries", ...scope, top: [] });
+    expect(href.startsWith("#/sessions?by=retries&")).toBe(true);
+    for (const [field, param] of Object.entries(SCOPE_PARAMS)) {
+      expect(resolveHashParam<string>(href, param, "")).toBe(scope[field as keyof typeof scope]);
+    }
+    expect(new URL(signalUrl("retries", scope), "http://x").searchParams.get("idle")).toBe(
+      "75%+ idle",
+    );
+  });
+
+  test("an unscoped list carries no empty params", () => {
+    expect(signalHref("cost", { projectId: undefined, tool: "" })).toBe("#/sessions?by=cost");
+  });
+
+  test("every section has a page", () => {
+    for (const section of Object.keys(SECTION_LABEL) as (keyof typeof SECTION_LABEL)[]) {
+      expect(evidenceHref({ kind: "section", section })).toMatch(/^#\/(insights|trends|tools)\?/);
+    }
+  });
+});

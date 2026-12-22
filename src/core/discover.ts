@@ -735,6 +735,15 @@ export async function findSessionById(
   id: string,
   roots: ClaudeRoot[] = claudeRoots(),
 ): Promise<SessionInfo | undefined> {
+  return (await findSessionsById(id, roots))[0];
+}
+
+/** Every copy `findSessionById` chose from, its choice first, so a caller can
+ *  name the others. */
+export async function findSessionsById(
+  id: string,
+  roots: ClaudeRoot[] = claudeRoots(),
+): Promise<SessionInfo[]> {
   const projects = await listProjectsRaw(roots);
   const { sessions } = await sessionsOf(projects, roots);
   const archiveRoots = new Set(roots.filter((r) => r.source === "archive").map((r) => r.path));
@@ -747,5 +756,5 @@ export async function findSessionById(
         Number(archiveRoots.has(a.root)) - Number(archiveRoots.has(b.root)) ||
         order(b)[0] - order(a)[0] ||
         order(b)[1] - order(a)[1],
-    )[0];
+    );
 }

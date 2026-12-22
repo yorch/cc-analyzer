@@ -202,6 +202,34 @@ describe("buildSessionDiagnostics · repeated-file-reads", () => {
   });
 });
 
+test("dollar findings read the same on a flat plan: none speaks of money paid", () => {
+  const write = (id: string, minutes: number) =>
+    assistant(id, minutes, { output_tokens: 1, cache_creation_input_tokens: 900_000 });
+  const found = buildSessionDiagnostics(
+    analyzeSession(
+      [
+        prompt("u1", 0),
+        write("a1", 0),
+        prompt("u2", 1),
+        ...[1, 2, 3, 4, 5, 20].map((m) => write(`b${m}`, m)),
+        prompt("u3", 21),
+      ],
+      pricing,
+    ),
+  );
+  expect(found.map((d) => d.code)).toEqual(
+    expect.arrayContaining([
+      "idle-cache-rewrite",
+      "sustained-cache-rewrite",
+      "turn-cost-concentration",
+    ]),
+  );
+  for (const d of found)
+    expect(`${d.title} ${d.evidence} ${d.action}`).not.toMatch(
+      /\b(sav(e|es|ed|ings?)|pa(y|ys|id|ying)|spen[dt]|spending|bill(ed|s)?|cheaper|real money)\b/i,
+    );
+});
+
 describe("correction-loop", () => {
   /** A session with `total` real prompts, the last `corrections` of which open
    * with a correction marker. Prompts are minutes apart to keep turns cheap. */

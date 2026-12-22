@@ -10,6 +10,7 @@ export type Route =
   | { name: "trends" }
   | { name: "tools" }
   | { name: "projects" }
+  | { name: "sessions" }
   | { name: "project"; id: string }
   | { name: "session"; id: string }
   | { name: "notFound"; path: string };
@@ -35,6 +36,7 @@ function parse(hash: string): Route {
   if (path === "/trends") return { name: "trends" };
   if (path === "/tools") return { name: "tools" };
   if (path === "/projects") return { name: "projects" };
+  if (path === "/sessions") return { name: "sessions" };
   const project = path.match(/^\/project\/(.+)$/);
   if (project) return { name: "project", id: decode(project[1] as string) };
   const session = path.match(/^\/session\/(.+)$/);
@@ -122,6 +124,7 @@ export const link = {
   trends: () => "#/trends",
   tools: () => "#/tools",
   projects: () => "#/projects",
+  sessions: () => "#/sessions",
   project: (id: string) => `#/project/${encodeURIComponent(id)}`,
   session: (id: string) => `#/session/${encodeURIComponent(id)}`,
   /** Link for an API session row, or undefined when nothing identifies it. */

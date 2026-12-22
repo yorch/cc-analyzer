@@ -1118,7 +1118,7 @@ export interface IdleCacheBucket {
   sessions: number;
   /** Aggregate cache read:write token ratio for the bucket. */
   ratio: number;
-  /** Share of the bucket's cache-write $ that was never read back. */
+  /** Share of the bucket's cache-write $ that was wasted. */
   wasteShare: number;
 }
 

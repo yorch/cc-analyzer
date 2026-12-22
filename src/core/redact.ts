@@ -427,7 +427,12 @@ export function redactDigest(digest: WeeklyDigest, signals: PortfolioSignals): W
   const redacted = scrubDigest(period, "", names) as Omit<WeeklyDigest, "insights">;
   return {
     ...redacted,
-    insights: buildPortfolioDiagnostics(scrubDigest(signals, "", names) as PortfolioSignals),
+    // What a finding points at (sessions, project ids) leads nowhere outside this
+    // computer, and could only name things.
+    insights: buildPortfolioDiagnostics(
+      scrubDigest(signals, "", names) as PortfolioSignals,
+      digest.costBasis,
+    ).map(({ evidenceTargets: _targets, ...finding }) => finding),
     redacted: true,
   };
 }

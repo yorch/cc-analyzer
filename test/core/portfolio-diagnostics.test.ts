@@ -4,6 +4,7 @@ import {
   PORTFOLIO_DIAGNOSTIC_CODES,
   type PortfolioSignals,
 } from "../../src/core/portfolio-diagnostics.ts";
+import { SESSION_SIGNALS } from "../../src/core/session-signals.ts";
 import type { SetupAudit, SetupAuditFinding } from "../../src/core/setup-audit.ts";
 import type {
   CompactionProjectRow,
@@ -903,5 +904,105 @@ describe("cache-leaky cache lifetime", () => {
     expect(action(1, 0)).toContain("expires after 5 minutes.");
     expect(action(0, 1)).toContain("expires after 1 hour.");
     expect(action(1, 1)).toContain("5 minutes (1 hour for 1-hour writes)");
+  });
+});
+
+/* ——— Every rule: wording per cost basis, and a way to the evidence ——————— */
+
+/** Portfolios that between them make every rule fire (heavy and idle subagents
+ *  are one rule with two sentences, so it needs two). */
+const everyRule: PortfolioSignals[] = [
+  signals({
+    summary: {
+      sessions: 60,
+      cacheWriteTokens: 1_000_000,
+      cacheReadTokens: 500_000,
+      estimatedShare: 0.4,
+      unpriced: [{ model: "claude-new-6", tokens: 1_000_000 }],
+    },
+    cacheSummary: { writeCost: 60, waste: 30 },
+    cacheProjects: [cacheProject({ waste: 30, writeCost: 40, ratio: 0.5 })],
+    idleBuckets: idleBuckets([{}, {}, {}, { wasteShare: 0.6 }]),
+    compactionsByProject: [compactionProject({ sessionsWithCompaction: 12, share: 0.6 })],
+    taxByProject: [taxProject({ medianTokens: 60_000 })],
+    whatIfSummary: { bestCost: 40, bestDelta: -60 },
+    retries: { total: 500, sessions: 40, byTool: [{ tool: "Bash", retries: 400, sessions: 30 }] },
+    errorWeekly: [...flatWeeks(5, 500, 5), ...flatWeeks(5, 500, 15, 5)],
+    distribution: { topDecileShare: 0.7, sessions: 60 },
+    audit: auditWith([{}]),
+    sidechain: { cost: 60, share: 0.6 },
+    parseCoverage: (() => {
+      const row = {
+        version: "2.4.0",
+        sessions: 40,
+        lines: 200_000,
+        parseErrors: 5_000,
+        unknownEvents: 5_000,
+        unparsedShare: 0.05,
+      };
+      return { summary: row as ParseCoverageSummary, byVersion: [row] };
+    })(),
+    tests: { runs: 100, failures: 50, sessions: 30, failureRate: 0.5 },
+    thrash: {
+      testThrashSessions: 20,
+      worstTestFailStreak: 9,
+      redundantReads: 900,
+      rereadSessions: 30,
+    },
+    corrections: {
+      sessions: 20,
+      correctionTurns: 100,
+      interruptionTurns: 40,
+      turns: 400,
+      correctionShare: 0.25,
+      interruptionShare: 0.1,
+    },
+  }),
+  signals({ summary: { sessions: 60 }, sidechain: { cost: 0, calls: 0, share: 0 } }),
+];
+
+describe("every rule", () => {
+  test("the fixtures make all of them fire", () => {
+    expect(new Set(everyRule.flatMap(codes))).toEqual(new Set(PORTFOLIO_DIAGNOSTIC_CODES));
+  });
+
+  test("under a subscription no wording speaks of money paid or saved", () => {
+    const banned =
+      /\b(sav(e|es|ed|ing|ings)|real money|pays?|paid|paying|premium|spen[dt]|spending|bill(ed|s)?|cheaper|would have cost)\b/i;
+    for (const s of everyRule) {
+      for (const d of buildPortfolioDiagnostics(s, "subscription")) {
+        for (const text of [d.title, d.evidence, d.action]) {
+          expect(text).not.toMatch(banned);
+        }
+      }
+    }
+  });
+
+  test("the basis changes words only: same findings, same order, same numbers", () => {
+    const numbers = (d: { evidence: string }) => d.evidence.match(/\$?[\d,.]*\d[%×]?/g);
+    for (const s of everyRule) {
+      const api = buildPortfolioDiagnostics(s, "api");
+      const sub = buildPortfolioDiagnostics(s, "subscription");
+      expect(sub.map((d) => d.code)).toEqual(api.map((d) => d.code));
+      expect(sub.map(numbers)).toEqual(api.map(numbers));
+      expect(sub.map((d) => d.evidenceTargets)).toEqual(api.map((d) => d.evidenceTargets));
+    }
+  });
+
+  test("each points at its evidence, scoped to its own project", () => {
+    for (const d of everyRule.flatMap((s) => buildPortfolioDiagnostics(s))) {
+      const targets = d.evidenceTargets ?? [];
+      expect(`${d.code}: ${targets.length > 0}`).toBe(`${d.code}: true`);
+      for (const t of targets) {
+        if (t.kind === "sessions") expect(SESSION_SIGNALS).toContain(t.signal);
+      }
+      const first = targets[0];
+      if (d.projectId && first?.kind === "sessions") expect(first.projectId).toBe(d.projectId);
+    }
+    const rising = everyRule
+      .flatMap((s) => buildPortfolioDiagnostics(s))
+      .find((d) => d.code === "error-rate-rising");
+    // The four weeks the rule compared, first Monday to last Sunday.
+    expect(rising?.evidenceTargets?.[1]).toMatchObject({ from: "2026-02-16", to: "2026-03-15" });
   });
 });

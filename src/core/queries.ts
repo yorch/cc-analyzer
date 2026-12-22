@@ -369,3 +369,36 @@ export function sessionRowById(db: Database, id: string): SessionRefRow | undefi
     .get(baseA, baseB, baseA, baseB) as SessionRefRow | undefined;
   return named ?? exact ?? undefined;
 }
+
+/**
+ * Paths of every indexed session a typed id or path can mean, newest first. One
+ * for an indexed path or a tagged ref; for a bare id or file name, every row
+ * whose file has that name, or failing that every row with that `session_id`
+ * (so the continuations of a session are not offered as copies of it). What `sessionRowById` chose from. It must pick one row for a link to open;
+ * this lets a surface say that there were others instead of picking silently.
+ * Input is matched against indexed values only, never read as a file.
+ */
+export function sessionMatches(db: Database, input: string): string[] {
+  const select = "SELECT path FROM sessions";
+  const isIndexed = (path: string) => db.query(`${select} WHERE path = ?`).get(path) !== null;
+  if (isIndexed(input)) return [input];
+  // A subagent transcript belongs to the session whose directory it sits in.
+  const parent = input.match(/^(.+)[\\/]subagents[\\/][^\\/]+$/)?.[1];
+  if (parent && isIndexed(`${parent}.jsonl`)) return [`${parent}.jsonl`];
+  const id = sessionBasename(parent ?? input);
+  if (!id) return [];
+  if (/~[0-9a-f]{8}$/.test(id)) {
+    const path = sessionRowById(db, id)?.path;
+    if (path) return [path];
+  }
+  const like = escapeLike(id);
+  const rows = db
+    .query(
+      `${select} WHERE session_id = ? OR path LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\'
+      ORDER BY mtime_ms DESC, path`,
+    )
+    .all(id, `%/${like}.jsonl`, `%\\\\${like}.jsonl`) as { path: string }[];
+  const paths = rows.map((r) => r.path);
+  const named = paths.filter((p) => sessionBasename(p).toLowerCase() === id.toLowerCase());
+  return named.length > 0 ? named : paths;
+}

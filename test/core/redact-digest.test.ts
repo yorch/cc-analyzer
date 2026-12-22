@@ -154,6 +154,10 @@ test("no private name survives in any rendering, whichever rules fire", () => {
     expect(text).not.toContain(".claude");
   }
 
+  // Findings point at sessions, projects and tools of this computer: not in a copy.
+  expect(raw.insights.every((f) => (f.evidenceTargets?.length ?? 0) > 0)).toBe(true);
+  expect(safe.insights.some((f) => "evidenceTargets" in f)).toBe(false);
+
   // Same findings, same numbers: only the names differ.
   expect(safe.insights.map((f) => [f.code, f.severity, f.title])).toEqual(
     raw.insights.map((f) => [f.code, f.severity, f.title]),
@@ -181,6 +185,17 @@ test("a name reads the same everywhere in one digest", () => {
   const md = buildDigestMarkdown(d);
   expect(md).toContain("| Project 1 | $12.00 | 1 | +$12.00 (new) | Root 1 |");
   expect(md).toContain("| skill-1 | 2 | 2 | $3.00 |");
+});
+
+test("the findings keep the digest's cost basis", () => {
+  const db = seeded();
+  const signals = everyRule(db);
+  for (const costBasis of ["api", "subscription"] as const) {
+    const digest = buildWeeklyDigest(db, pricing, { ...OPTS, costBasis });
+    expect(redactDigest(digest, signals).insights.map((f) => f.title)).toEqual(
+      buildPortfolioDiagnostics(signals, costBasis).map((f) => f.title),
+    );
+  }
 });
 
 test("a string field added later is redacted by default, and the input is untouched", () => {

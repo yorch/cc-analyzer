@@ -162,7 +162,7 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
   ) {
     const where = run.turnIndex === undefined ? "" : `, starting in turn ${run.turnIndex + 1},`;
     const written =
-      run.writeCost > 0 ? ` These calls paid ${formatUSD(run.writeCost)} for cache writes.` : "";
+      run.writeCost > 0 ? ` Their cache writes came to ${formatUSD(run.writeCost)}.` : "";
     const rest =
       cold > run.calls
         ? ` The whole session had ${cold} such calls${coldCost > 0 ? ` (about ${formatUSD(coldCost)} extra)` : ""}.`
@@ -269,10 +269,10 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
       diagnostics.push({
         code: "turn-cost-concentration",
         severity: "info",
-        title: "Most spend landed in one turn",
+        title: "One turn holds most of the cost",
         evidence: `Turn ${expensive.index + 1} accounted for ${pct(share)} of session cost.`,
         action:
-          "Inspect that turn before optimizing the whole workflow; its model, context, or subagents dominate spend.",
+          "Inspect that turn before optimizing the whole workflow; its model, context, or subagents account for most of it.",
         turnIndex: expensive.index,
       });
     }

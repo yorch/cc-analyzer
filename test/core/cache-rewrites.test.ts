@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { analyzeSession, analyzeSessionStream } from "../../src/core/analyze.ts";
+import { openDb } from "../../src/core/db.ts";
 import type { SessionEvent } from "../../src/core/events.ts";
+import { reindex } from "../../src/core/indexer.ts";
 import type { PricingTable } from "../../src/core/pricing.ts";
 import { buildSessionDiagnostics } from "../../src/core/session-diagnostics.ts";
+import { sessionsBySignal } from "../../src/core/session-signal-query.ts";
+import { cacheSummary, cacheWasteByProject } from "../../src/core/stats.ts";
 import { assistantEvent, clock, promptEvent } from "../helpers/events.ts";
 
 // $1 input, $1.25 / $2 write, $0.10 read, $5 output per million.
@@ -160,6 +167,40 @@ describe("cache rewrites · accounting", () => {
     expect(s.usageByHour).toEqual(a.usageByHour);
   });
 
+  test("the ranked list, the project, the portfolio and the session page name one figure", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cc-waste-"));
+    const dir = join(root, "projects", "-w-app");
+    mkdirSync(dir, { recursive: true });
+    const sessions = {
+      // An idle gap, a changed prompt, writes nothing read, and nothing wrong.
+      idle: [call(0, 0, 100 * K), call(30, 0, 100 * K), call(31, 100 * K, 10 * K)],
+      cold: [0, 1, 2, 3].map((m) => call(m, 0, 60 * K)),
+      unread: [call(0, 0, 80 * K)],
+      fine: [call(0, 0, 50 * K), call(1, 50 * K, 0)],
+    };
+    const page = new Map<string, number>();
+    for (const [name, calls] of Object.entries(sessions)) {
+      const events = [promptEvent(`u-${name}`, at(0), "go"), ...calls];
+      writeFileSync(join(dir, `${name}.jsonl`), events.map((e) => JSON.stringify(e)).join("\n"));
+      const { rewriteCost, unreadCost } = analyzeSession(events, pricing).cacheWaste;
+      if (rewriteCost + unreadCost > 0) page.set(`${name}.jsonl`, rewriteCost + unreadCost);
+    }
+    expect([...page.keys()]).toEqual(["idle.jsonl", "cold.jsonl", "unread.jsonl"]);
+    const db = openDb(":memory:");
+    try {
+      await reindex(db, { pricing, roots: [{ path: root, slug: "w", source: "default" }] });
+      const list = sessionsBySignal(db, "cache-waste");
+      expect(list.rows).toHaveLength(page.size);
+      for (const row of list.rows)
+        expect(row.value).toBeCloseTo(page.get(row.path.slice(dir.length + 1)) ?? -1, 9);
+      expect(list.total).toBeCloseTo(cacheSummary(db).waste, 9);
+      expect(list.total).toBeCloseTo(cacheWasteByProject(db)[0]?.waste ?? -1, 9);
+    } finally {
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("a call another file counts is followed but not charged", () => {
     const events = [
       call(0, 0, 100 * K, { id: "a" }),
@@ -190,7 +231,7 @@ describe("sustained-cache-rewrite", () => {
     expect(d?.turnIndex).toBe(1);
     expect(d?.evidence).toBe(
       "4 calls in a row, starting in turn 2, re-wrote 400,000 already cached tokens, about $0.46 " +
-        "more than reading them back. These calls paid $0.50 for cache writes.",
+        "more than reading them back. Their cache writes came to $0.50.",
     );
   });
 

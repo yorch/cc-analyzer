@@ -89,6 +89,7 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
       ["tab / shift-tab", "cycle sort / flip direction"],
       ["↑/↓ · PgUp/PgDn", "move · updates the preview"],
       ["↵", "open (drill in)"],
+      ["→ (insights)", "browse the findings and the sessions behind each"],
     ],
   },
   {

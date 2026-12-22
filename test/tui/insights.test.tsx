@@ -203,4 +203,56 @@ describe("InsightsView", () => {
     unmount();
     priced.close();
   });
+
+  test("→ lists the findings, ↵ their sessions, ↵ opens one, esc steps back", async () => {
+    const noisy = openDb(":memory:");
+    for (let i = 0; i < 30; i++) {
+      insertSession(noisy, {
+        path: `/r/projects/p/s${i}.jsonl`,
+        title: `session ${i}`,
+        cost_total: i < 3 ? 100 : 1,
+        turns: 10,
+        correction_turns: i === 7 ? 9 : 2,
+      });
+    }
+    const opened: string[] = [];
+    let backs = 0;
+    const { stdin, lastFrame, unmount } = render(
+      <InsightsView
+        db={noisy}
+        pricing={samplePricing}
+        costBasis="subscription"
+        columns={120}
+        pageSize={24}
+        isActive
+        onOpenSession={(path) => opened.push(path)}
+        onBack={() => {
+          backs++;
+        }}
+      />,
+    );
+    // No cache activity here, so the findings open from the empty screen too.
+    await waitForFrame(lastFrame, "No cache activity");
+    await writeUntil(stdin, "\u001b[C", lastFrame, "↵ the sessions behind this");
+    expect(lastFrame()).toContain("most of the usage"); // worded for a flat plan
+    await writeUntil(stdin, "correct", lastFrame, "/ correct");
+    stdin.write("\r");
+    await waitForFrame(lastFrame, "opened by correcting the turn before");
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("67 of 300 turns (22%)");
+    expect(frame).toContain("English-only"); // the mandatory caveat
+    expect(frame).toMatch(/❯\s+9 session 7/);
+    stdin.write("\r");
+    await waitFor(() => opened.length > 0);
+    expect(opened).toEqual(["/r/projects/p/s7.jsonl"]);
+    stdin.write("\u001b");
+    await waitForFrame(lastFrame, "/ correct"); // back on the finding, filter kept
+    stdin.write("\u001b");
+    await waitForFrame(lastFrame, "type to filter");
+    stdin.write("\u001b");
+    await waitForFrame(lastFrame, "No cache activity");
+    expect(backs).toBe(0);
+    unmount();
+    noisy.close();
+  });
 });

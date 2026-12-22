@@ -102,6 +102,7 @@ export function App({ db, pricing, indexStatus }: Props) {
     const timer = setTimeout(() => {
       const diagnostics = buildPortfolioDiagnostics(
         assemblePortfolioSignals(db, pricing, { audit: false }),
+        costBasis,
       );
       const byProject = new Map<string, PortfolioDiagnostic[]>();
       for (const d of diagnostics) {
@@ -111,7 +112,7 @@ export function App({ db, pricing, indexStatus }: Props) {
       setFindingsByProject(byProject);
     }, 0);
     return () => clearTimeout(timer);
-  }, [db, pricing]);
+  }, [db, pricing, costBasis]);
   // Root-qualified labels for the drill breadcrumb — bare projectDisplayName
   // would render two same-path projects from different roots identically.
   const { label: projectLabel } = useMemo(
@@ -310,7 +311,7 @@ export function App({ db, pricing, indexStatus }: Props) {
         ? "tab/1·2·3·4 panel · m metric · g granularity · esc menu · / search"
         : view === "tools"
           ? "tab/1·2·3·4 panel · s sort · ↑↓ scroll · esc menu · / search"
-          : `type filter · tab sort · ↑↓ move · ↵ open · esc ${
+          : `type filter · tab sort · ↑↓ move · ↵ open${view === "insights" && !insightsDrilled ? " · → findings" : ""} · esc ${
               drill || insightsDrilled ? "back" : "menu"
             } · / search`;
 
@@ -362,6 +363,7 @@ export function App({ db, pricing, indexStatus }: Props) {
       <InsightsView
         db={db}
         pricing={pricing}
+        costBasis={costBasis}
         columns={columns}
         pageSize={listPageSize}
         isActive={bodyActive}

@@ -42,8 +42,12 @@ import {
   knownProjectLabels,
   listIndexedProjects,
   resolveIndexedProject,
+  sessionMatches,
+  sessionRefs,
+  sessionRowById,
 } from "../../src/core/queries.ts";
 import { redactAnalysis } from "../../src/core/redact.ts";
+import { sessionsBySignal } from "../../src/core/session-signal-query.ts";
 import { portfolioSummary, projectTrends, spendByDay } from "../../src/core/stats.ts";
 import { ATTRIBUTION_NOTE } from "../../src/core/stats-types.ts";
 import { singleLine } from "../../src/core/terminal-text.ts";
@@ -323,6 +327,34 @@ describe("sessions left only in this computer's archive stay in their project", 
     await index();
     expect(resolveIndexedProject(db, theirs)).toEqual({ status: "unknown" });
   });
+});
+
+test("the sessions behind a finding follow a project across this archive and another computer's", async () => {
+  for (const name of ["a", "b"]) put(name);
+  await archiveSessions([root]);
+  pullDesk(["d"], {}, root.slug);
+  cleanUp("a");
+  await index();
+  const [mine, theirs] = projects();
+  const all = sessionsBySignal(db, "cost");
+  const [own, other] = [mine, theirs].map((p) =>
+    sessionsBySignal(db, "cost", { projectId: p?.id }),
+  );
+  expect([all.scanned, own?.scanned, other?.scanned]).toEqual([3, 2, 1]);
+  expect((own?.total ?? 0) + (other?.total ?? 0)).toBeCloseTo(all.total, 9);
+  // The archived half carries its project's directory, not the archive's.
+  expect(own?.project?.claudeDir).toBe(root.path);
+  expect(new Set(own?.rows.map((r) => r.claudeDir))).toEqual(new Set([root.path]));
+  expect(other?.project).toMatchObject({ claudeDir: theirs?.dir, rootName: "desk" });
+  // One session continued on both computers: each file is offered by its own name.
+  pullDesk(["b"], {}, root.slug);
+  const desk = join(repo, "machines", DESK, "roots", root.slug, "projects", PROJECT, "b.jsonl");
+  writeFileSync(desk, readFileSync(desk, "utf8").replaceAll("msg_b_", "msg_x_"));
+  await index();
+  const copies = sessionMatches(db, "b");
+  expect(copies).toHaveLength(2);
+  const refOf = sessionRefs(db);
+  for (const path of copies) expect(sessionRowById(db, refOf(path))?.path).toBe(path);
 });
 
 describe("archived projects can be looked up", () => {

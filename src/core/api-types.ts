@@ -6,6 +6,7 @@
 import type { CostBasis } from "./cost-framing.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
 import type { ReadOnlyReason } from "./read-only.ts";
+import type { SignalReport, SignalSession } from "./session-signals.ts";
 import type {
   AnalyticsRollup,
   CacheSummary,
@@ -87,8 +88,22 @@ export interface InsightsResponse {
   projects: ProjectCacheRow[];
   ttl: CacheTtlSplit;
   idleBuckets: IdleCacheBucket[];
-  /** Ranked portfolio findings from the bun-free rules engine, warnings first. */
+  /** Ranked portfolio findings from the bun-free rules engine, warnings first,
+   *  each with the first few sessions behind it. Worded for `costBasis`. */
   diagnostics: PortfolioDiagnostic[];
+  costBasis: CostBasis;
+}
+
+/** `/api/session-signals`: the sessions ranked by one signal. */
+export interface SessionSignalsResponse extends Omit<SignalReport, "rows"> {
+  rows: (SignalSession & { ref: string })[];
+  costBasis: CostBasis;
+}
+
+/** `/api/sessions/resolve`: every indexed session a typed id or path can mean.
+ *  One is a match to open; several are copies to choose from. */
+export interface SessionResolveResponse {
+  sessions: (SessionWithProject & { ref: string })[];
 }
 export interface TrendsResponse {
   daily: DayRow[];
