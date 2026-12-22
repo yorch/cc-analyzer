@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { Hono } from "hono";
+import { type ClaudeRoot, claudeRoots } from "../core/claude-roots.ts";
 import { openDb } from "../core/db.ts";
 import { archiveSkippedWarning, refreshIndexIfNeeded } from "../core/index-refresh.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
@@ -76,6 +77,16 @@ export function createApp(
   return app;
 }
 
+/** Why there is nothing to serve, in terms the reader can act on: where we
+ *  looked, and how to look somewhere else. */
+export function noSessionsMessage(roots: readonly Pick<ClaudeRoot, "path">[]): string {
+  return [
+    "No Claude Code sessions were found; nothing to serve. Searched:",
+    ...roots.map((r) => `  ${r.path}`),
+    "If your sessions live somewhere else, run: cc-analyzer claude-dir set <path>",
+  ].join("\n");
+}
+
 /**
  * Start the local web server (JSON API + embedded SPA). Blocks until killed.
  * Returns a non-zero exit code when it cannot start (e.g. empty index).
@@ -100,7 +111,7 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
     if (archiveWarning) console.error(archiveWarning);
   }
   if (isIndexEmpty(db)) {
-    console.error("No Claude Code sessions were found; nothing to serve.");
+    console.error(noSessionsMessage(claudeRoots()));
     db.close();
     return 1;
   }
