@@ -284,7 +284,7 @@ sidechains — a clear majority, not a bare one, since the four token categories
 already split the bill four ways), `cache-churn` (≥50% cache write: a healthy
 turn writes the prefix once and reads it back, so a write-dominated bill means
 the prefix kept changing, and the message counts the actual rewrites — so it
-also needs at least two cache-writing calls, since one write is the healthy shape),
+also needs one, by `ApiCall.cacheRewrite`; writing new content is the healthy shape),
 `generation` (≥35% output: output is the priciest category per token but
 normally a thin slice), and `long-context` (≥50% cache read **and** ≥6 calls —
 cache-read dominance alone is the healthy shape and says nothing; it is the
@@ -294,7 +294,7 @@ cache churn it also is, and a turn with no dominant component returns
 `undefined` rather than a "mixed" bucket — inventing a label for the ordinary
 majority would bury the turns that have something to say. Its two inputs are
 the `TurnPoint` fields `costSidechain` (the same bill split by *who* spent it
-rather than by token type) and `cacheWriteCalls`. Render sites: web Turns rows
+rather than by token type) and `cacheRewrites`. Render sites: web Turns rows
 and the per-turn bar tooltip, the CLI turns-table `shape` column (with a legend
 line carrying the evidence sentences a fixed-width column cannot), and the TUI
 turns detail pane. The
@@ -513,12 +513,32 @@ easy to regress: `error-rate-rising` **zero-fills gap weeks** (a quiet week is a
 real week of zero calls, so "last 4 weeks" never spans a longer period) and
 drops the newest week **only when it is the current one** — `PortfolioSignals.today`
 (falling back to `audit.today`, then to dropping the newest) says which. And the
-per-session `idle-cache-rewrite` fires on a gap longer than the *previous call's
-own* cache TTL (5 minutes, or 1 hour when it wrote with the 1h TTL) **and** only
-when the call's cache write outweighs its cache read (a healthy post-gap call
-reads the old prefix); `repeated-file-reads` is triggered by per-chain redundant
+per-session `idle-cache-rewrite` and `sustained-cache-rewrite` read
+`SessionAnalysis.cacheWaste`, the figures the index stores, so a session page and
+Insights cannot disagree (see *Cache waste is per call* below); `repeated-file-reads` is triggered by per-chain redundant
 reads (`rereadFiles`), never by session-wide counts alone, which are evidence
 only. Turn depth counts main-chain calls refused by `claimUsage` too.
+
+**Cache waste is per call, and spend is dated per call.** A session-wide read:write
+ratio cannot see a rewrite, because later reads hide it. `cache-rewrites.ts`
+(bun-free) keeps, per chain and per model + speed, what the last call left cached
+(`read + written`, exact on real transcripts); a call that reads less and writes it
+again is a *rewrite*, costing the write minus a read, *idle* when the gap outlasted
+the TTL it was written with. A chain's first write, new tokens, the write after a
+compaction (or `microcompact_boundary`), a first write on another model and a rewound
+prompt are not rewrites; keep it that way, or healthy sessions raise alarms. Waste =
+rewrites + the *other* writes nothing read back, never both for one token.
+`cacheVerdict()` takes the row, not the ratio, so nothing with a rewrite per session
+reads "efficient". `CACHE_WASTE_NOTE` calls it an estimate; keep it so.
+The analyzer also splits usage by local hour and model (`usageByHour`), after the
+claim check, into `session_usage` (schema v25). **Every** series or period figure for
+spend, tokens, cache, models or session counts reads it through `USAGE` in `stats.ts`,
+never `sessions.day`: its sums equal the row's totals (undated calls take the event
+before them, then the session's first dated one, then the file's mtime). A session
+counts as active on every day it has a row, plus its start day; use
+`COUNT(DISTINCT path)`, `DayRow.repeat` and `seriesTotal()` so a wider bucket counts it
+once. Activity (turns, tools, corrections, skills, active time) stays on the start day,
+and `ATTRIBUTION_NOTE` prints wherever the two meet.
 
 **The weekly digest is the one period-scoped surface.** Same two-layer split as
 the insights engine: bun-free `digest.ts` (shapes, period math on the shared
@@ -526,16 +546,14 @@ the insights engine: bun-free `digest.ts` (shapes, period math on the shared
 `digest-signals.ts` (`buildWeeklyDigest(db, pricing, { week?, today?, audit? })`).
 The default period is the **last complete ISO week** — a half-finished current
 week would always read as a decline — and `--week YYYY-MM-DD` / `?week=` picks
-the week containing any day (`isDayString` guards both). Period metrics are
-**session-day-scoped**: every query filters `day BETWEEN start AND end`, so a
-session counts wholly toward the period it *started* in and one running past
-midnight is not split; that sentence ships in the rendered footer, not just the
-docs. The digest owns **no query of its own** beyond its headline totals: the
+the week containing any day (`isDayString` guards both). Spend, tokens, cache,
+models, projects and session counts are dated by API call, activity by the session's
+start day; `ATTRIBUTION_NOTE` ships in the rendered footer, not just the docs. The digest owns **no query of its own** beyond its headline totals: the
 period-scoped rollups it needs already exist and take an optional `DayRange`
 (`analyticsRollup(db, projectId?, period?)` — the same single scan;
 `cacheSummary(db, period?)` — so `DigestCache` is literally `CacheSummary`;
 `spendByProject(db, limit, period?)` — the same project ranking `stats` shows),
-the model mix folds through the exported `addModelTotalsRow`, and the headline's
+the model mix is `modelTotals(db, projectId?, period?)`, and the headline's
 token sums reuse the exported `IO_TOKENS` / `CACHE_TOKENS` expressions. So a
 digest number and an analytics number for the same span cannot disagree. Each
 takes two calls per period (current + prior) by choice: a CASE-bucketed
@@ -580,7 +598,7 @@ verbatim wherever their numbers appear.
 JSON-blob series are built on the same row-fold helpers `analyticsRollup` uses
 (so portfolio and project surfaces cannot disagree). `projectTrends()` bundles the six chart series — hot files
 stay on `/api/projects/:id/files` — for `/api/projects/:id/trends`, folding the
-three JSON-blob series (model mix, tools, turn depth) in one pass over the
+two JSON-blob series (tools, turn depth) in one pass over the
 project's rows while the SQL aggregates stay in SQLite. The web project page
 renders it via the shared chart components in `web/src/trend-charts.tsx` (also
 used by the Trends page); the TUI project preview renders
