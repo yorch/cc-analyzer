@@ -34,7 +34,7 @@ import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
 import { cells, truncate, truncateLabel, wrapText } from "../text.ts";
 import { gutter, palette, role, selection, VERDICT_COLOR } from "../theme.ts";
 import { type SortField, useSort } from "../useSort.ts";
-import { FindingsView } from "./FindingsView.tsx";
+import { type FindingsStep, FindingsView } from "./FindingsView.tsx";
 
 const PROJECT_SORT: SortField<ProjectCacheRow>[] = [
   { key: "waste", label: "waste", value: (r) => r.waste },
@@ -71,9 +71,12 @@ interface Props {
   onOpenSession: (path: string) => void;
   /** Called on esc from the top-level project list (focus the rail). */
   onBack: () => void;
-  /** Reports whether a project is drilled into, so esc can be labeled right. */
-  onDrill?: (drilled: boolean) => void;
+  /** Reports what is open, so the App can name the keys that work there. */
+  onLevel?: (level: InsightsLevel) => void;
 }
+
+/** The hit-list itself, a project's sessions, or a step of the findings. */
+export type InsightsLevel = "projects" | "drilled" | `finding-${FindingsStep}`;
 
 /**
  * Cache-efficiency hit-list: projects ranked by wasted cache-write $,
@@ -110,7 +113,7 @@ function InsightsBody({
   isActive,
   onOpenSession,
   onBack,
-  onDrill,
+  onLevel,
   signals,
 }: Props & { signals: ReturnType<typeof assemblePortfolioSignals> }) {
   // The portfolio signals carry every number this screen shows (cache summary,
@@ -131,12 +134,14 @@ function InsightsBody({
     [signals, costBasis],
   );
   const [browsing, setBrowsing] = useState(false);
+  const [findingsStep, setFindingsStep] = useState<FindingsStep>("list");
   const [drilled, setDrilled] = useState<ProjectCacheRow | null>(null);
   const isDrilled = drilled !== null || browsing;
+  const level = browsing ? (`finding-${findingsStep}` as const) : drilled ? "drilled" : "projects";
   useEffect(() => {
-    onDrill?.(isDrilled);
-    return () => onDrill?.(false);
-  }, [isDrilled, onDrill]);
+    onLevel?.(level);
+    return () => onLevel?.("projects");
+  }, [level, onLevel]);
   const sessions = useMemo(
     () => (drilled ? cacheWasteBySession(db, drilled.projectId) : []),
     [db, drilled],
@@ -181,7 +186,8 @@ function InsightsBody({
   const listRows = pageSize - 1 - taxRows;
   const showWhatIf =
     whatIfShown(whatIf.summary) && listRows - findingRows - 1 - caveatLines.length >= MIN_LIST_ROWS;
-  const showFindings = listRows - findingRows >= MIN_LIST_ROWS;
+  // They are the whole portfolio's, and → opens them only from the project list.
+  const showFindings = !drilled && listRows - findingRows >= MIN_LIST_ROWS;
   const listSize = Math.max(
     1,
     listRows - (showWhatIf ? 1 + caveatLines.length : 0) - (showFindings ? findingRows : 0),
@@ -233,6 +239,7 @@ function InsightsBody({
       pageSize={pageSize}
       isActive={isActive}
       onOpenSession={onOpenSession}
+      onStep={setFindingsStep}
       onBack={() => setBrowsing(false)}
     />
   );
