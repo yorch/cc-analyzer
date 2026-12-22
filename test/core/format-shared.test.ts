@@ -6,6 +6,7 @@ import {
   formatSignedCount,
   formatSignedUSD,
   formatUSD,
+  pctEstimated,
 } from "../../src/core/format-shared.ts";
 
 describe("formatCount rounding buckets", () => {
@@ -89,4 +90,10 @@ describe("formatUSD tiny negatives", () => {
     expect(formatSignedUSD(-1e-7)).toBe("+$0.0000");
     expect(formatUSD(-0.0042)).toBe("-$0.0042");
   });
+});
+
+test("a small estimated share never reads as none", () => {
+  expect(pctEstimated(0)).toBe("0%");
+  expect(pctEstimated(0.002)).toBe("<1%");
+  expect(pctEstimated(0.25)).toBe("25%");
 });

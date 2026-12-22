@@ -17,6 +17,7 @@ import {
   type ModelRow,
   type MonthRow,
   type ProjectRow,
+  pctEstimated,
   type SessionRankRow,
   type SessionSearchResult,
   type StatsResponse,
@@ -136,9 +137,7 @@ export function Dashboard() {
   const maxMonth = Math.max(1, ...byMonth.map((m) => m.cost));
   const totalIo = summary.inputTokens + summary.outputTokens;
   const totalCache = summary.cacheWriteTokens + summary.cacheReadTokens;
-  // "0%" is reserved for none at all, and only a real share is highlighted.
   const share = summary.estimatedShare;
-  const pct = share > 0 && share < 0.01 ? "<1" : (share * 100).toFixed(0);
   const range =
     summary.firstDay && summary.lastDay ? `${summary.firstDay} → ${summary.lastDay}` : "—";
   const projectRows = pq ? projectSort.sorted : projectSort.sorted.slice(0, 15);
@@ -157,7 +156,7 @@ export function Dashboard() {
           <div className="hero-label">Est. {costNoun(data.costBasis)} (API rates)</div>
           <div className="hero-figure">{usd(summary.cost)}</div>
           <div className="hero-sub">
-            <span className={share > 0 ? "est" : undefined}>{pct}% estimated</span> ·{" "}
+            <span className={share > 0 ? "est" : undefined}>{pctEstimated(share)} estimated</span> ·{" "}
             {tokens(totalIo, totalCache)} tokens
           </div>
           <div className="hero-sub">

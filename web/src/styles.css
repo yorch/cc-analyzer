@@ -2368,7 +2368,9 @@ label:has(> input[type="checkbox"]) {
   min-height: 24px;
 }
 
-main:focus {
+/* Focus lands on <main> after navigation so a screen reader starts there; the id
+   outweighs the shared [tabindex]:focus-visible ring, which would frame the page. */
+#main-content:focus {
   outline: none;
 }
 

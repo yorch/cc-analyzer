@@ -77,6 +77,11 @@ export const pctFloor = (value: number, digits = 0): string => {
   return `${(Math.floor(value * 100 * scale + 1e-9) / scale).toFixed(digits)}%`;
 };
 
+/** The estimated part of a cost. "0%" is a claim that every dollar was priced
+ *  exactly, so a small share reads "<1%". */
+export const pctEstimated = (share: number): string =>
+  share > 0 && share < 0.01 ? "<1%" : pct(share);
+
 /** errors/calls as a whole-percent string; "0%" when there were no calls. */
 export const errorRate = (errors: number, calls: number): string =>
   calls > 0 ? pct(errors / calls) : "0%";

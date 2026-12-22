@@ -1,5 +1,11 @@
 import { Box } from "ink";
-import { formatCount, formatDuration, formatTokens, formatUSD } from "../../cli/format.ts";
+import {
+  formatCount,
+  formatDuration,
+  formatTokens,
+  formatUSD,
+  pctEstimated,
+} from "../../cli/format.ts";
 import type { CostBasis } from "../../core/cost-framing.ts";
 import { costFramingNote, unpricedNote } from "../../core/cost-framing.ts";
 import type {
@@ -80,7 +86,7 @@ export function PortfolioLede({
   const cache = summary.cacheWriteTokens + summary.cacheReadTokens;
   const range =
     summary.firstDay && summary.lastDay ? `${summary.firstDay} → ${summary.lastDay}` : "—";
-  const est = (summary.estimatedShare * 100).toFixed(0);
+  const est = pctEstimated(summary.estimatedShare);
   // ascending by month → L=old, R=new
   const spark = sparkline(
     months.map((m) => m.cost),
@@ -96,7 +102,7 @@ export function PortfolioLede({
       </Text>
       {!compact && (
         <Text color={role.muted} wrap="truncate-end">
-          {range} · {est}% estimated
+          {range} · {est} estimated
           {spark ? (
             <Text>
               {" · "}

@@ -63,6 +63,7 @@ import {
   formatTokens,
   formatUSD,
   pct,
+  pctEstimated,
   pctFloor,
   table,
   truncate,
@@ -890,7 +891,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   const lines: string[] = [];
   const s = v.summary;
   const range = s.firstDay && s.lastDay ? `${s.firstDay} → ${s.lastDay}` : "-";
-  const estimatedSharePct = pct(s.estimatedShare);
+  const estimatedSharePct = pctEstimated(s.estimatedShare);
   const estPct = s.estimatedShare > 0 ? ` (${estimatedSharePct} estimated)` : "";
 
   const d = v.duration;
