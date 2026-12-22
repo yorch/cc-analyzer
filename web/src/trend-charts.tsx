@@ -25,6 +25,7 @@ import {
   type Granularity,
   MIN_PX_PER_POINT,
   metricValue,
+  seriesAverage,
   seriesTotal,
   weekOf,
 } from "./api.ts";
@@ -535,7 +536,7 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
   const labels = useMemo(() => series.map((p) => p.label), [series]);
   const total = seriesTotal(daily, metric);
   const peakIdx = values.reduce((b, v, i) => (v > (values[b] ?? -1) ? i : b), 0);
-  const avg = values.length ? total / values.length : 0;
+  const avg = seriesAverage(values, metric);
   return (
     // The ref rides the panel wrapper, not the chart itself: the SVG lives
     // inside LineChart, and the wrapper is the same width the chart paints at.
@@ -566,7 +567,8 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
         <>
           <p className="muted">
             {fmt(metric, total)} total · peak {fmt(metric, values[peakIdx] ?? 0)} (
-            {series[peakIdx]?.label}) · {fmt(metric, avg)}/{granularity} avg
+            {series[peakIdx]?.label}) · {metric === "sessions" ? count(avg) : fmt(metric, avg)}/
+            {granularity} avg
           </p>
           <LineChart
             values={values}
