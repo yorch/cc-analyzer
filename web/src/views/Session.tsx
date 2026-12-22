@@ -110,6 +110,7 @@ export function Session({ id }: { id: string }) {
     return (
       <ErrorNotice
         error={analysis.error}
+        cause={analysis.errorCause}
         retry={analysis.retry}
         label="Couldn’t load this session."
       />

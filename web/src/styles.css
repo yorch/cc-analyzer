@@ -245,6 +245,7 @@ main {
   text-transform: uppercase;
 }
 .masthead-nav a {
+  padding-block: 3px;
   color: var(--muted);
 }
 .masthead-nav a:hover,
@@ -256,6 +257,13 @@ main {
   letter-spacing: 0.32em;
   text-transform: uppercase;
   color: var(--faint);
+}
+/* The tag is the one masthead item with nothing to do: it goes first when the
+   nav and the theme control need the room. */
+@media (max-width: 1000px) {
+  .masthead-tag {
+    display: none;
+  }
 }
 .index-notice {
   display: grid;
@@ -382,10 +390,17 @@ code {
   text-wrap: balance;
 }
 
+/* The facts beside the title can hold a full path. */
+.top > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .crumbs {
   font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  /* Not uppercased: a crumb can be a case-sensitive path. */
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
   color: var(--muted);
   margin: 4px 0 18px;
 }
@@ -538,6 +553,12 @@ section > h2::before {
   margin-top: 5px;
   font-variant-numeric: tabular-nums;
 }
+/* A name rather than a number: smaller, and wrapped instead of clipped. */
+.card .value-text {
+  font-size: 18px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
 .card .sub {
   color: var(--muted);
   font-size: 11px;
@@ -574,8 +595,26 @@ th {
   position: sticky;
   top: 0;
 }
+/* The column that names the row (project, session, file). It comes first, may
+   wrap so it never pushes the numbers out of view, and on a phone it stays in
+   place while they scroll (see the 760px block). */
+td.ident {
+  min-width: 24ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cell-sub {
+  display: block;
+  max-width: 44ch;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sort-button {
   width: 100%;
+  min-height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -604,10 +643,40 @@ tbody tr {
 tbody tr:last-child td {
   border-bottom: none;
 }
+@media (max-width: 760px) {
+  /* The first column names the row; keep it on screen while the rest scrolls. */
+  /* These headers become flex boxes below: keep the arrow off the word and a
+     number's header over its numbers. */
+  .sort-button {
+    gap: 5px;
+  }
+  th.num .sort-button {
+    justify-content: flex-end;
+  }
+  .tablewrap th:first-child,
+  .tablewrap td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    border-right: 1px solid var(--border);
+  }
+  .tablewrap td:first-child {
+    background: var(--panel);
+  }
+  .tablewrap td.ident {
+    min-width: 42vw;
+    max-width: 46vw;
+  }
+  .tablewrap .skillrow.sel > td:first-child {
+    background: color-mix(in srgb, var(--signal) 12%, var(--panel));
+  }
+}
 tbody tr:hover {
   background: var(--panel-2);
 }
 tbody tr:hover td:first-child {
+  /* Opaque, for the phone layout where this cell is sticky. */
+  background: var(--panel-2);
   box-shadow: inset 2px 0 0 var(--signal);
 }
 td.num,
@@ -720,13 +789,16 @@ th.num {
   background: transparent;
   color: var(--muted);
   border: none;
+  min-height: 24px;
   padding: 2px 8px;
   font: inherit;
   font-size: 11px;
   cursor: pointer;
 }
+/* --signal-text, not --signal: the label is small text on this fill, and the
+   light theme's brand amber is too pale behind it. */
 .seg button.active {
-  background: var(--signal);
+  background: var(--signal-text);
   color: var(--bg);
 }
 .seg button:hover:not(.active) {
@@ -734,10 +806,12 @@ th.num {
 }
 /* masthead color-theme control: glyph buttons, aligned right of the nav */
 .theme-toggle {
+  flex: none;
   margin: 0;
   align-self: center;
 }
 .theme-toggle button {
+  min-width: 26px;
   padding: 3px 7px;
   font-size: 12px;
   line-height: 1;
@@ -1047,9 +1121,9 @@ p.muted {
 }
 .search::placeholder {
   color: var(--faint);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  font-size: 11px;
+  /* Not uppercased: examples include ids and case-sensitive paths. */
+  letter-spacing: 0.02em;
+  font-size: 12px;
 }
 .search:focus-visible {
   border-color: var(--signal);
@@ -1378,6 +1452,7 @@ p.muted {
   overflow-y: auto;
 }
 .loadmore button,
+.session-id-form button,
 .digest-actions button {
   background: none;
   color: var(--ink);
@@ -1394,6 +1469,7 @@ p.muted {
     color 0.15s;
 }
 .loadmore button:hover,
+.session-id-form button:hover,
 .digest-actions button:hover {
   border-color: var(--signal);
   color: var(--signal-text);
@@ -1406,6 +1482,11 @@ p.muted {
   color: var(--faint);
   cursor: progress;
 }
+.session-id-form button[disabled] {
+  color: var(--faint);
+  cursor: default;
+}
+.session-id-form button[disabled]:hover,
 .digest-actions button[disabled]:hover {
   border-color: var(--border-strong);
   color: var(--faint);
@@ -1450,6 +1531,10 @@ p.muted {
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+.error-notice .notice-help {
+  flex-basis: 100%;
+  margin: 0;
 }
 .empty-notice {
   color: var(--muted);
@@ -1530,6 +1615,7 @@ p.muted {
 }
 .chart-data summary {
   width: max-content;
+  padding-block: 4px;
   cursor: pointer;
   font-size: 11px;
   letter-spacing: 0.1em;
@@ -1580,6 +1666,18 @@ p.muted {
 
 .diagnostic-warning {
   border-left-color: var(--red);
+}
+/* The severity in words, so it does not rest on the border color alone. */
+.diagnostic-severity {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--teal-text);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.diagnostic-warning .diagnostic-severity {
+  color: var(--red);
 }
 
 .diagnostic h3,
@@ -1656,11 +1754,15 @@ p.muted {
   }
   .masthead-nav {
     order: 3;
+    gap: 10px;
     width: 100%;
     overflow-x: auto;
     padding-block: 4px;
     scrollbar-width: thin;
-    mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+    /* Fades the trailing edge only: a leading fade dimmed the first item even
+       with nothing scrolled past it. The padding clears the last item. */
+    padding-inline-end: 16px;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent);
   }
   .masthead-tag,
   .masthead-rule {
@@ -1686,12 +1788,14 @@ p.muted {
   }
   .view-nav,
   .tabs {
-    mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+    padding-inline-end: 16px;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent);
   }
   .view-nav button,
   .tabs button,
   .seg button,
   .sort-button,
+  .session-id-form button,
   button.legend-item.interactive,
   .row-button,
   .turnhead,
@@ -1734,7 +1838,8 @@ p.muted {
 }
 .hist-row {
   display: grid;
-  grid-template-columns: 90px 1fr 48px;
+  /* --hist-label is the longest label's width, set by Histogram. */
+  grid-template-columns: min(var(--hist-label, 90px), 42%) 1fr 48px;
   align-items: center;
   gap: 10px;
 }
@@ -1742,6 +1847,9 @@ p.muted {
   color: var(--muted);
   font-size: 12px;
   text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .hist-count {
   color: var(--muted);
@@ -1939,6 +2047,7 @@ p.muted {
 /* Legend items that toggle band emphasis are real buttons; strip the chrome so
    they read as legend text, keeping only the pointer affordance. */
 button.legend-item.interactive {
+  min-height: 24px;
   background: none;
   border: none;
   padding: 0;
@@ -2097,6 +2206,7 @@ button.legend-item.interactive {
   color: var(--ink);
 }
 .idle-panel summary {
+  padding-block: 2px;
   cursor: pointer;
   color: var(--muted);
   font-size: 13px;
@@ -2168,6 +2278,15 @@ button.legend-item.interactive {
 }
 .session-id-form + .notice {
   margin-top: 8px;
+}
+
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--signal);
+}
+label:has(> input[type="checkbox"]) {
+  min-height: 24px;
 }
 
 main:focus {

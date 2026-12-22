@@ -21,10 +21,12 @@ import {
   type WhatIfRepricing,
 } from "../api.ts";
 import { DiagnosticList } from "../DiagnosticList.tsx";
-import { count, shortPath, usd } from "../format.ts";
+import { count, plural, shortPath, usd } from "../format.ts";
+import { PathText } from "../PathText.tsx";
 import { findingLabeller, projectMatches, rootLabeller } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
+import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
@@ -78,13 +80,18 @@ export function Insights() {
       <header className="top">
         <h1>Insights</h1>
         <span className="muted">
-          {usd(s.writeCost)} written · {usd(s.waste)} un-amortized · {wastePct}% of spend
+          {usd(s.writeCost)} spent writing cache · {usd(s.waste)} of it never paid back by reuse (
+          {wastePct}% of total spend)
         </span>
       </header>
       {framingNote && <p className="muted">{framingNote}</p>}
       <p className="muted">{INDEXED_COST_CAVEAT}</p>
 
-      <PortfolioInsights diagnostics={data.diagnostics} known={known} />
+      <PortfolioInsights
+        diagnostics={data.diagnostics}
+        known={known}
+        hasActivity={s.totalCost > 0}
+      />
 
       <h2 className="section-h">Cache efficiency</h2>
       <p className="muted">
@@ -116,18 +123,23 @@ export function Insights() {
         <table>
           <thead>
             <tr>
+              <SortTh label="Project" col="project" sort={sort} />
               <SortTh label="Waste" col="waste" sort={sort} className="num" />
               <SortTh label="R:W" col="ratio" sort={sort} className="num" />
               <th>Verdict</th>
               <SortTh label="Cache-write" col="write" sort={sort} className="num" />
               <SortTh label="Cache-read" col="read" sort={sort} className="num" />
               <SortTh label="Sessions" col="sessions" sort={sort} className="num" />
-              <SortTh label="Project" col="project" sort={sort} />
             </tr>
           </thead>
           <tbody>
             {rows.map((p) => (
               <tr key={p.projectId}>
+                <td className="ident">
+                  <a href={link.insightsProject(p.projectId)}>
+                    <PathText path={projectLabel(p)} />
+                  </a>
+                </td>
                 <td className="num">{usd(p.waste)}</td>
                 <td className="num">{p.ratio.toFixed(1)}×</td>
                 <td>
@@ -136,15 +148,18 @@ export function Insights() {
                 <td className="num">{usd(p.writeCost)}</td>
                 <td className="num">{usd(p.readCost)}</td>
                 <td className="num">{p.sessions}</td>
-                <td>
-                  <a href={link.insightsProject(p.projectId)}>{projectLabel(p)}</a>
-                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {rows.length === 0 && <EmptyNotice>No cache-active projects match this filter.</EmptyNotice>}
+      {rows.length === 0 && (
+        <EmptyNotice>
+          {q
+            ? "No cache-active projects match this filter."
+            : "No project has written to the prompt cache yet."}
+        </EmptyNotice>
+      )}
 
       <CostOptimization />
     </>
@@ -157,9 +172,12 @@ export function Insights() {
 function PortfolioInsights({
   diagnostics,
   known,
+  hasActivity,
 }: {
   diagnostics: PortfolioDiagnostic[];
   known: IndexedProject[] | null;
+  /** Without any spend the rules had nothing to judge, so silence is not health. */
+  hasActivity: boolean;
 }) {
   const findingLabel = findingLabeller(diagnostics, known);
   return (
@@ -172,8 +190,9 @@ function PortfolioInsights({
       </p>
       {diagnostics.length === 0 ? (
         <p className="muted">
-          No findings — the portfolio looks healthy by every rule (
-          {PORTFOLIO_DIAGNOSTIC_CODES.length} rules checked).
+          {hasActivity
+            ? `No findings — the portfolio looks healthy by every rule (${PORTFOLIO_DIAGNOSTIC_CODES.length} rules checked).`
+            : "Nothing to judge yet: no indexed session has any API spend."}
         </p>
       ) : (
         <DiagnosticList
@@ -219,7 +238,7 @@ function ContextTaxPanel({ tax, known }: { tax: ContextTax; known: IndexedProjec
         CLAUDE.md, and every MCP tool schema, loaded before your first word. Portfolio median{" "}
         <strong>{count(Math.round(tax.summary.medianTokens))}</strong> · p90{" "}
         <strong>{count(Math.round(tax.summary.p90Tokens))}</strong> tokens across{" "}
-        {count(tax.summary.sessions)} {tax.summary.sessions === 1 ? "session" : "sessions"}.
+        {plural(tax.summary.sessions, "session")}.
       </p>
       <p className="muted">
         A heuristic baseline, not a measurement: a continuation session (resumed from a compaction
@@ -230,23 +249,25 @@ function ContextTaxPanel({ tax, known }: { tax: ContextTax; known: IndexedProjec
         <table>
           <thead>
             <tr>
+              <th>Project</th>
               <th className="num">Median</th>
               <th className="num">p90</th>
               <th className="num">Average</th>
               <th className="num">Sessions</th>
-              <th>Project</th>
             </tr>
           </thead>
           <tbody>
             {tax.byProject.map((p) => (
               <tr key={p.projectId}>
+                <td className="ident">
+                  <a href={link.project(p.projectId)}>
+                    <PathText path={projectLabel(p)} />
+                  </a>
+                </td>
                 <td className="num">{count(Math.round(p.medianTokens))}</td>
                 <td className="num">{count(Math.round(p.p90Tokens))}</td>
                 <td className="num">{count(Math.round(p.avgTokens))}</td>
                 <td className="num">{p.sessions}</td>
-                <td>
-                  <a href={link.project(p.projectId)}>{projectLabel(p)}</a>
-                </td>
               </tr>
             ))}
           </tbody>
@@ -419,8 +440,8 @@ export function InsightsProject({ id }: { id: string }) {
       <header className="top">
         <h1>{shortPath(projectPath)}</h1>
         <span className="muted">
-          {rows.length}
-          {q ? `/${all.length}` : ""} sessions with cache activity, ranked by waste
+          {q ? `${rows.length} of ${plural(all.length, "session")}` : plural(all.length, "session")}{" "}
+          with cache activity, ranked by waste
         </span>
       </header>
       <div className="cards compact-cards">
@@ -449,17 +470,20 @@ export function InsightsProject({ id }: { id: string }) {
         <table>
           <thead>
             <tr>
+              <SortTh label="Session" col="title" sort={sort} />
               <SortTh label="Waste" col="waste" sort={sort} className="num" />
               <SortTh label="R:W" col="ratio" sort={sort} className="num" />
               <th>Verdict</th>
               <SortTh label="Cache-write" col="write" sort={sort} className="num" />
               <SortTh label="Cache-read" col="read" sort={sort} className="num" />
-              <SortTh label="Session" col="title" sort={sort} />
             </tr>
           </thead>
           <tbody>
             {rows.map((s) => (
-              <tr key={s.sessionId ?? `${s.title}-${s.waste}`}>
+              <tr key={link.sessionRow(s) ?? `${s.title}-${s.waste}`}>
+                <td className="ident">
+                  <SessionLink row={s} />
+                </td>
                 <td className="num">{usd(s.waste)}</td>
                 <td className="num">{s.ratio.toFixed(1)}×</td>
                 <td>
@@ -467,19 +491,18 @@ export function InsightsProject({ id }: { id: string }) {
                 </td>
                 <td className="num">{usd(s.writeCost)}</td>
                 <td className="num">{usd(s.readCost)}</td>
-                <td>
-                  {s.sessionId ? (
-                    <a href={link.session(s.sessionId)}>{s.title ?? s.sessionId}</a>
-                  ) : (
-                    (s.title ?? "(untitled)")
-                  )}
-                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {rows.length === 0 && <EmptyNotice>No cache-active sessions match this filter.</EmptyNotice>}
+      {rows.length === 0 && (
+        <EmptyNotice>
+          {q
+            ? "No cache-active sessions match this filter."
+            : "No session in this project has written to the prompt cache."}
+        </EmptyNotice>
+      )}
     </>
   );
 }

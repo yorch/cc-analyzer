@@ -65,3 +65,23 @@ export function shortPath(p: string | null | undefined, fallback = "?"): string 
   const parts = p.split("/").filter(Boolean);
   return parts.length <= 2 ? p : `…/${parts.slice(-2).join("/")}`;
 }
+
+/** "1 session", "12 sessions", "1.2K sessions". */
+export const plural = (n: number, one: string, many = `${one}s`): string =>
+  `${count(n)} ${n === 1 ? one : many}`;
+
+/** Abbreviate each path to its last two segments, or as many as it takes to
+ *  tell it from every other path in the list ("…/web/src/api.ts" beside
+ *  "…/server/src/api.ts", never two rows reading "…/src/api.ts"). */
+export function distinctTails(paths: readonly string[]): string[] {
+  const split = paths.map((p) => p.split("/").filter(Boolean));
+  return paths.map((path, i) => {
+    const parts = split[i] as string[];
+    for (let n = 2; n < parts.length; n++) {
+      const tail = parts.slice(-n).join("/");
+      const clash = split.some((o, j) => paths[j] !== path && o.slice(-n).join("/") === tail);
+      if (!clash) return `…/${tail}`;
+    }
+    return path;
+  });
+}

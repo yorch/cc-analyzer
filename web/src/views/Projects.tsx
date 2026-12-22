@@ -4,11 +4,13 @@ import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   api,
   cacheVerdict,
+  errorText,
   type IndexedProject,
   type PortfolioDiagnostic,
   type ProjectCacheRow,
 } from "../api.ts";
-import { count, relTime, tokens, usd } from "../format.ts";
+import { count, distinctTails, plural, relTime, tokens, usd } from "../format.ts";
+import { PathText } from "../PathText.tsx";
 import { projectMatches, rootText } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
@@ -59,7 +61,7 @@ export function Projects() {
   // depend on the two fetches, not on the search query — without this, every
   // keystroke in the filter box below rebuilt both Maps, re-ran labelProjects
   // over the full list, and re-derived every row from scratch.
-  const { rows, projectLabel, multiRoot } = useMemo(() => {
+  const { rows, projectLabel, multiRoot, rootName } = useMemo(() => {
     const cacheByProject = new Map((insightsProjects ?? []).map((p) => [p.projectId, p]));
     const findingsByProject = new Map<string, PortfolioDiagnostic[]>();
     for (const d of insightsDiagnostics ?? []) {
@@ -80,7 +82,11 @@ export function Projects() {
       cache: cacheByProject.get(project.projectId),
       findings: findingsByProject.get(project.projectId) ?? [],
     }));
-    return { rows: built, projectLabel: label, multiRoot: multi };
+    // The end of a root path is what tells two apart, so shorten from the front.
+    const roots = [...new Set(all.map((p) => p.claudeDir))];
+    const tails = new Map(distinctTails(roots).map((tail, i) => [roots[i], tail]));
+    const name = (dir: string) => rootText(dir && (tails.get(dir) ?? dir));
+    return { rows: built, projectLabel: label, multiRoot: multi, rootName: name };
   }, [all, insightsProjects, insightsDiagnostics]);
   // Same matching rule as the Dashboard/Insights/Tools filters: the displayed
   // label (with its [root] tag), the path and the alias — not the raw id.
@@ -101,7 +107,7 @@ export function Projects() {
   if (projects.error)
     return (
       <ErrorNotice
-        error={String(projects.error)}
+        error={errorText(projects.error)}
         retry={projects.retry}
         label="Couldn’t load the project list."
       />
@@ -112,8 +118,9 @@ export function Projects() {
       <header className="top">
         <h1>Projects</h1>
         <span className="muted">
-          {sorted.length}
-          {q ? `/${rows.length}` : ""} projects
+          {q
+            ? `${sorted.length} of ${plural(rows.length, "project")}`
+            : plural(rows.length, "project")}
         </span>
       </header>
 
@@ -126,8 +133,8 @@ export function Projects() {
 
       {insights.error && (
         <p className="muted">
-          Cache-waste and finding columns are unavailable right now ({String(insights.error)}) — the
-          rest of the list is unaffected.
+          Cache-waste and finding columns are unavailable right now ({insights.error}) — the rest of
+          the list is unaffected.
         </p>
       )}
 
@@ -135,18 +142,28 @@ export function Projects() {
         <table>
           <thead>
             <tr>
+              <SortTh label="Project" col="project" sort={sort} />
               <SortTh label="Cost" col="cost" sort={sort} className="num" />
               <SortTh label="Tokens" col="tokens" sort={sort} className="num" />
               <SortTh label="Sessions" col="sessions" sort={sort} className="num" />
               <SortTh label="Last activity" col="activity" sort={sort} />
               <SortTh label="Cache waste" col="waste" sort={sort} className="num" />
               <SortTh label="Findings" col="findings" sort={sort} className="num" />
-              <SortTh label="Project" col="project" sort={sort} />
             </tr>
           </thead>
           <tbody>
             {sorted.map((r) => (
               <tr key={r.project.projectId}>
+                <td className="ident">
+                  <a href={link.project(r.project.projectId)}>
+                    <PathText path={projectLabel(r.project)} />
+                  </a>
+                  {multiRoot && (
+                    <span className="cell-sub" title={rootText(r.project.claudeDir)}>
+                      {rootName(r.project.claudeDir)}
+                    </span>
+                  )}
+                </td>
                 <td className="num">{usd(r.project.cost)}</td>
                 <td className="num">{tokens(r.project.ioTokens, r.project.cacheTokens)}</td>
                 <td className="num">{r.project.sessions}</td>
@@ -172,16 +189,16 @@ export function Projects() {
                     <span className="muted">—</span>
                   )}
                 </td>
-                <td>
-                  <a href={link.project(r.project.projectId)}>{projectLabel(r.project)}</a>
-                  {multiRoot && <span className="muted"> · {rootText(r.project.claudeDir)}</span>}
-                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {sorted.length === 0 && <EmptyNotice>No projects match this filter.</EmptyNotice>}
+      {sorted.length === 0 && (
+        <EmptyNotice>
+          {q ? "No projects match this filter." : "No projects indexed yet."}
+        </EmptyNotice>
+      )}
     </>
   );
 }

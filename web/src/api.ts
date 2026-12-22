@@ -38,6 +38,7 @@ import type {
   WhatIfRepricing,
 } from "../../src/core/stats-types.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
+import { ApiError } from "./api-error.ts";
 
 export type {
   ApiCall,
@@ -84,6 +85,7 @@ export * from "../../src/core/setup-audit.ts";
 export * from "../../src/core/stats-types.ts";
 export type { StepKind, TurnStep } from "../../src/core/steps.ts";
 export type { TranscriptItem } from "../../src/core/transcript.ts";
+export { ApiError, errorText } from "./api-error.ts";
 
 /** Back-compat alias: the insights views call the cache summary a "row". */
 export type CacheSummaryRow = CacheSummary;
@@ -110,6 +112,8 @@ export interface IndexedProject extends TokenSplit {
   compactions: number;
 }
 export interface IndexedSession extends TokenSplit {
+  /** Unique, link-safe reference (see `sessionRefOf`). */
+  ref?: string;
   sessionId: string | null;
   path: string;
   title: string | null;
@@ -124,6 +128,13 @@ export interface IndexedSession extends TokenSplit {
 
 export interface SessionWithProject extends IndexedSession {
   projectPath: string | null;
+}
+
+/** One page of search hits plus how many sessions matched in all. `total` is
+ *  undefined when the server doesn't say and the page came back full. */
+export interface SessionSearchResult {
+  rows: SessionWithProject[];
+  total: number | undefined;
 }
 
 export interface InsightsResponse {
@@ -188,29 +199,6 @@ export type SessionResponse = SessionAnalysis & {
   projectId?: string;
   insights?: SessionInsightsPayload;
 };
-
-/** Thrown by `get`/`putJson` on a non-2xx response. Carries the parsed JSON
- *  error body (when there is one) alongside the status, so a call site that
- *  cares about a *specific* error shape — e.g. the ambiguous-project-id `409`
- *  built by `projectParam` in `src/web/api.ts` — can inspect it instead of
- *  pattern-matching `error.message`. `message` stays `"<status> <url>"` and
- *  `name` deliberately stays the inherited `"Error"` (not `"ApiError"`) —
- *  every pre-existing `useAsync` caller renders `String(err)` verbatim via
- *  `Error.prototype.toString`, which prefixes the *name*; overriding it would
- *  have silently changed "Error: 404 …" to "ApiError: 404 …" everywhere a
- *  failed fetch is shown, not just the two call sites that read `.body`. */
-export class ApiError extends Error {
-  readonly status: number;
-  readonly url: string;
-  readonly body: unknown;
-
-  constructor(status: number, url: string, body: unknown) {
-    super(`${status} ${url}`);
-    this.status = status;
-    this.url = url;
-    this.body = body;
-  }
-}
 
 async function errorBody(res: Response): Promise<unknown> {
   try {
@@ -295,6 +283,9 @@ export function ambiguousProjectCandidates(err: unknown): string[] | null {
   return Array.isArray(body?.candidates) ? body.candidates : null;
 }
 
+/** Rows the dashboard search asks for; past it, the page says so. */
+const SEARCH_LIMIT = 100;
+
 export const api = {
   indexStatus: (signal?: AbortSignal) => get<IndexStatus>("/api/index-status", signal),
   stats: (signal?: AbortSignal) => get<StatsResponse>("/api/stats", signal),
@@ -327,8 +318,16 @@ export const api = {
     get<SessionResponse>(`/api/sessions/${encodeURIComponent(id)}`, signal),
   transcript: (id: string, signal?: AbortSignal) =>
     get<TranscriptItem[]>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal),
-  searchSessions: (q: string) =>
-    get<SessionWithProject[]>(`/api/sessions/search?q=${encodeURIComponent(q)}`),
+  searchSessions: async (q: string): Promise<SessionSearchResult> => {
+    const url = `/api/sessions/search?q=${encodeURIComponent(q)}&limit=${SEARCH_LIMIT}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
+    const rows = (await res.json()) as SessionWithProject[];
+    const header = res.headers.get("x-total-count");
+    const total = header === null ? undefined : Number(header);
+    if (total !== undefined && Number.isInteger(total)) return { rows, total };
+    return { rows, total: rows.length < SEARCH_LIMIT ? rows.length : undefined };
+  },
   insights: (signal?: AbortSignal) => get<InsightsResponse>("/api/insights", signal),
   insightsSessions: (projectId: string, signal?: AbortSignal) =>
     get<SessionCacheRow[]>(`/api/insights/${encodeURIComponent(projectId)}/sessions`, signal),
@@ -349,8 +348,8 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then((r) => {
-          if (!r.ok) throw new ApiError(r.status, url, undefined);
+        fetch(url).then(async (r) => {
+          if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
           return r.blob();
         }),
     };
@@ -360,12 +359,11 @@ export const api = {
     const params = new URLSearchParams({ format: "md" });
     if (opts.redact) params.set("redact", "1");
     if (opts.transcript) params.set("transcript", "1");
-    return fetch(`/api/sessions/${encodeURIComponent(id)}/report?${params.toString()}`).then(
-      (r) => {
-        if (!r.ok) throw new ApiError(r.status, `/api/sessions/${id}/report`, undefined);
-        return r.text();
-      },
-    );
+    const url = `/api/sessions/${encodeURIComponent(id)}/report?${params.toString()}`;
+    return fetch(url).then(async (r) => {
+      if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
+      return r.text();
+    });
   },
   /** Bulk export: portfolio / project / session × json / csv / md / html (mixable), with redact/split privacy.
    *  Mirrors the CLI `export` — always streams a zip.
@@ -392,8 +390,8 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then((r) => {
-          if (!r.ok) throw new ApiError(r.status, url, undefined);
+        fetch(url).then(async (r) => {
+          if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
           return r.blob();
         }),
     };
