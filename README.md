@@ -695,7 +695,8 @@ The views:
   invocations with error count and rate (`s` sorts); **skills** in more depth
   (invocations, sessions, distinct projects, error rate, turn- and
   session-scoped cost, plus an adoption strip of first/last-used + a weekly
-  sparkline for the selected skill); **subagents** by how many sessions used
+  sparkline for the selected skill; on a short terminal `G` jumps to the note on
+  what the cost columns mean); **subagents** by how many sessions used
   each; and a **reliability** panel (test runs and failures, tool-call churn,
   edit-test thrash and redundant re-reads with the most re-read files, correction
   and interruption turns, and parse coverage with an update prompt when the
