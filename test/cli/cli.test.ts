@@ -560,7 +560,7 @@ describe("CLI dispatch & exit codes", () => {
     const r = await run(["index", "--check"]);
     expect(r.code).toBe(0);
     // Two fixture sessions × 10 lines, one unknown event type each.
-    expect(r.stdout).toContain("Parse coverage: 90.0% of 20 indexed lines fully parsed");
+    expect(r.stdout).toContain("Parse coverage: 90.00% of 20 indexed lines fully parsed");
     expect(r.stdout).toContain("(0 unreadable, 2 unknown events)");
   });
 

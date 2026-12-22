@@ -52,6 +52,7 @@ import {
   THRASH_STREAK_MIN,
   WHATIF_CAVEAT,
 } from "../core/stats-types.ts";
+import { terminalSafe } from "../core/terminal-text.ts";
 import {
   errorRate,
   formatCount,
@@ -62,6 +63,7 @@ import {
   formatTokens,
   formatUSD,
   pct,
+  pctFloor,
   table,
   truncate,
 } from "./format.ts";
@@ -178,11 +180,13 @@ const CONTEXT_GROWTH_ROW_CAP = 10;
 
 /** Render a full single-session analysis as a text report. */
 export function renderSessionSummary(
-  a: SessionAnalysis,
+  raw: SessionAnalysis,
   // `whatIf` is computed by the caller (it needs the pricing table, which the
   // renderer deliberately never sees) — absent, the section is skipped.
   options: RenderOptions & { whatIf?: WhatIfRepricing } = {},
 ): string {
+  // Transcript text: no control code in it may reach the terminal.
+  const a = terminalSafe(raw);
   const lines: string[] = [];
   const est = a.totals.cost.estimated ? " (estimated)" : "";
 
@@ -310,7 +314,7 @@ export function renderSessionSummary(
   }
 
   // Session-scoped what-if: this session's token mix at other models' rates.
-  const whatIf = options.whatIf;
+  const whatIf = terminalSafe(options.whatIf);
   if (whatIf && whatIf.rows.length > 0 && whatIf.summary.bestModel) {
     const s = whatIf.summary;
     lines.push(`\n${section("What-if repricing", options)}`);
@@ -542,7 +546,8 @@ export function renderSessionSummary(
  * warnings first. The audit compares live config against historical sessions,
  * so the caveat line is part of the report, not decoration.
  */
-export function renderSetupAudit(audit: SetupAudit, options: RenderOptions = {}): string {
+export function renderSetupAudit(raw: SetupAudit, options: RenderOptions = {}): string {
+  const audit = terminalSafe(raw);
   const lines: string[] = [];
   const c = audit.counts;
   const inv = audit.inventory;
@@ -621,10 +626,12 @@ export function renderSetupAudit(audit: SetupAudit, options: RenderOptions = {})
  * the portfolio-wide sibling of the per-session "Actionable diagnostics".
  */
 export function renderPortfolioInsights(
-  diagnostics: PortfolioDiagnostic[],
+  raw: PortfolioDiagnostic[],
   options: RenderOptions = {},
-  known: readonly KnownLabel[] = [],
+  knownRaw: readonly KnownLabel[] = [],
 ): string {
+  const diagnostics = terminalSafe(raw);
+  const known = terminalSafe(knownRaw);
   const lines: string[] = [];
   const ruleCount = PORTFOLIO_DIAGNOSTIC_CODES.length;
 
@@ -673,7 +680,8 @@ export function renderPortfolioInsights(
  * markdown from `buildDigestMarkdown` instead; both read the same digest object,
  * so the two renderings cannot disagree about a number.
  */
-export function renderWeeklyDigest(d: WeeklyDigest, options: RenderOptions = {}): string {
+export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {}): string {
+  const d = terminalSafe(raw);
   const lines: string[] = [];
   const h = d.headline;
   const change = formatDigestDelta;
@@ -847,7 +855,7 @@ export function renderWeeklyDigest(d: WeeklyDigest, options: RenderOptions = {})
  */
 export function renderParseCoverageLine(c: ParseCoverageSummary): string {
   if (c.lines === 0) return "Parse coverage: no indexed lines yet.";
-  const clean = pct(1 - c.unparsedShare, 1);
+  const clean = pctFloor(1 - c.unparsedShare, 2);
   const tail =
     c.unparsedShare >= PARSE_COVERAGE_MAX_UNPARSED_SHARE
       ? " — run `cc-analyzer update`; the session format may have moved ahead of this parser."
@@ -874,7 +882,9 @@ export interface PortfolioView extends PortfolioStats {
 }
 
 /** Render portfolio-wide or project-scoped analytics as a text report. */
-export function renderStats(v: PortfolioView, options: RenderOptions = {}): string {
+export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}): string {
+  const v = terminalSafe(raw);
+  const options = terminalSafe(rawOptions);
   const lines: string[] = [];
   const s = v.summary;
   const range = s.firstDay && s.lastDay ? `${s.firstDay} → ${s.lastDay}` : "-";
