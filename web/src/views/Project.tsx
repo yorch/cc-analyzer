@@ -8,17 +8,20 @@ import {
 import {
   api,
   type CostDistribution,
+  errorText,
   type HotFileRow,
   type IndexedSession,
   type ToolUsageRow,
   type TurnDepthStats,
 } from "../api.ts";
 import { ExportPanel } from "../ExportPanel.tsx";
-import { count, relTime, tokens, usd } from "../format.ts";
+import { plural, relTime, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
+import { PathText } from "../PathText.tsx";
 import { rootText } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
+import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { BurnPanel, ModelMix, ScatterPanel } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
@@ -104,7 +107,7 @@ export function Project({ id }: { id: string }) {
           Non-blocking: surfaced with a retry rather than hidden. */}
       {projects.error && (
         <ErrorNotice
-          error={String(projects.error)}
+          error={errorText(projects.error)}
           retry={projects.retry}
           label="Couldn’t load full project details (name, cost, tokens)."
         />
@@ -112,11 +115,13 @@ export function Project({ id }: { id: string }) {
       <header className="top">
         <h1>{projectDisplayName(project?.projectPath, id, project?.projectAlias)}</h1>
         <span className="muted">
-          {sessions.length}
-          {q ? `/${allSessions.length}` : ""} sessions{project ? ` · ${usd(project.cost)}` : ""}
+          {q
+            ? `${sessions.length} of ${plural(allSessions.length, "session")}`
+            : plural(allSessions.length, "session")}
+          {project ? ` · ${usd(project.cost)}` : ""}
           {project ? ` · ${tokens(project.ioTokens, project.cacheTokens)} tokens` : ""}
           {project && project.compactions > 0
-            ? ` · ${count(project.compactions)} compaction${project.compactions === 1 ? "" : "s"}`
+            ? ` · ${plural(project.compactions, "compaction")}`
             : ""}
           {multiRoot && project ? ` · ${rootText(project.claudeDir)}` : ""}
         </span>
@@ -180,7 +185,7 @@ export function Project({ id }: { id: string }) {
         <ViewPanel id="project" view={view}>
           <SearchField
             label="Filter Sessions"
-            placeholder="Filter sessions by title…"
+            placeholder="Filter sessions by title or id…"
             value={query}
             onChange={setQuery}
           />
@@ -188,17 +193,20 @@ export function Project({ id }: { id: string }) {
             <table>
               <thead>
                 <tr>
+                  <SortTh label="Title" col="title" sort={sort} />
                   <SortTh label="Cost" col="cost" sort={sort} className="num" />
                   <SortTh label="Tokens" col="tokens" sort={sort} className="num" />
                   <SortTh label="Turns" col="turns" sort={sort} className="num" />
                   <SortTh label="Tools" col="tools" sort={sort} className="num" />
                   <SortTh label="Modified" col="modified" sort={sort} />
-                  <SortTh label="Title" col="title" sort={sort} />
                 </tr>
               </thead>
               <tbody>
                 {sessions.map((s) => (
                   <tr key={s.path}>
+                    <td className="ident">
+                      <SessionLink row={s} />
+                    </td>
                     <td className="num">
                       {usd(s.cost)}
                       {s.costEstimated && (
@@ -212,19 +220,16 @@ export function Project({ id }: { id: string }) {
                     <td className="num">{s.turns}</td>
                     <td className="num">{s.toolCalls}</td>
                     <td className="muted">{relTime(s.mtimeMs)}</td>
-                    <td>
-                      {s.sessionId ? (
-                        <a href={link.session(s.sessionId)}>{s.title ?? s.sessionId}</a>
-                      ) : (
-                        (s.title ?? "(untitled)")
-                      )}
-                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          {sessions.length === 0 && <EmptyNotice>No sessions match this filter.</EmptyNotice>}
+          {sessions.length === 0 && (
+            <EmptyNotice>
+              {q ? "No sessions match this filter." : "No sessions in this project."}
+            </EmptyNotice>
+          )}
         </ViewPanel>
       )}
 
@@ -293,7 +298,7 @@ function CostDist({ d }: { d: CostDistribution }) {
   return (
     <>
       <p className="muted">
-        {count(d.sessions)} sessions · median {usd(d.p50)} · p90 {usd(d.p90)} · max {usd(d.max)}
+        {plural(d.sessions, "session")} · median {usd(d.p50)} · p90 {usd(d.p90)} · max {usd(d.max)}
         {d.topDecileShare !== null &&
           ` · top 10% of sessions carry ${(d.topDecileShare * 100).toFixed(0)}% of spend`}
       </p>
@@ -307,7 +312,7 @@ function DepthDist({ depth }: { depth: TurnDepthStats }) {
   return (
     <>
       <p className="muted">
-        {count(depth.turns)} turns · avg {depth.avgDepth.toFixed(1)} calls/turn · deepest{" "}
+        {plural(depth.turns, "turn")} · avg {depth.avgDepth.toFixed(1)} calls/turn · deepest{" "}
         {depth.maxDepth}
       </p>
       <Histogram rows={depth.buckets.map((b) => ({ label: `${b.label} calls`, count: b.turns }))} />
@@ -351,17 +356,19 @@ function HotFiles({ rows, projectPath }: { rows: HotFileRow[]; projectPath: stri
         <table>
           <thead>
             <tr>
+              <SortTh label="File" col="file" sort={sort} />
               <SortTh label="Sessions" col="sessions" sort={sort} className="num" />
               <SortTh label="Last Touched" col="day" sort={sort} />
-              <SortTh label="File" col="file" sort={sort} />
             </tr>
           </thead>
           <tbody>
             {sort.sorted.map((f) => (
               <tr key={f.file}>
+                <td className="mono ident">
+                  <PathText path={rel(f.file)} />
+                </td>
                 <td className="num">{f.sessions}</td>
                 <td className="muted">{f.lastDay ?? "—"}</td>
-                <td className="mono">{rel(f.file)}</td>
               </tr>
             ))}
           </tbody>

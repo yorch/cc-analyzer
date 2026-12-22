@@ -93,3 +93,14 @@ export const findingLabeller = (
   const labelled = labelProjects(scoped, name, (d) => d.claudeDir ?? "", toKnown(known, fullBase));
   return (d: F): string => (d.claudeDir !== undefined ? labelled.label(d) : name(d));
 };
+
+/** Shape a session row for the labellers above. A search hit carries no project
+ *  id or root of its own, but its transcript path is
+ *  `<root>/projects/<encoded dir>/<file>`, which names the root exactly. */
+export const sessionProjectRow = (row: {
+  path: string;
+  projectPath: string | null;
+}): LabelledProjectRow => {
+  const m = row.path.match(/^(.*)[\\/]projects[\\/]([^\\/]+)[\\/][^\\/]+$/);
+  return { projectPath: row.projectPath, projectId: m?.[2] ?? "", claudeDir: m?.[1] ?? "" };
+};
