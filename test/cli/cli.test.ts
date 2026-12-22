@@ -107,6 +107,15 @@ describe("CLI dispatch & exit codes", () => {
     expect(r.stderr).toContain("invalid --port");
   });
 
+  test("serve checks every --allow-host value before starting", async () => {
+    const missing = await run(["serve", "--allow-host=ok.example", "--allow-host"]);
+    expect(missing.code).toBe(2);
+    expect(missing.stderr).toContain("--allow-host needs a value");
+    const invalid = await run(["serve", "--allow-host", "ok.example", "--allow-host=http://a/b"]);
+    expect(invalid.code).toBe(2);
+    expect(invalid.stderr).toContain("invalid --allow-host 'http://a/b'");
+  });
+
   test("analyze --json emits clean JSON on stdout", async () => {
     const r = await run([
       "analyze",

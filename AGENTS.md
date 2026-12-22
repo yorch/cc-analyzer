@@ -31,6 +31,7 @@ bun run typecheck:web        # tsc for the web SPA (web/tsconfig.json)
 bun run dev:web              # Vite dev server for the SPA
 bun run build:web            # Vite build → web/dist/index.html
 bun run build                # build:web, disposable embed, compile → dist/cc-analyzer
+bun run smoke                # run the built binary: version, index, stats, serve
 ```
 
 There are **two separate typecheck commands** because there are two tsconfigs with
@@ -360,7 +361,7 @@ everywhere. `sessionCostRank(db, id)` in `stats.ts` places one session's cost
 among the indexed sessions: the percentile is the share costing **strictly
 less** (NULL costs read as $0), so a tied-cheapest session is p0, never p100;
 portfolio + same-project cohorts fold in ONE table scan; ids resolve through
-`sessionRowById` in `queries.ts` — the same rule `sessionPathById` uses, so
+`sessionRowById` in `queries.ts` — the same rule the web routes use, so
 the session route and its rank can never resolve different rows — and
 un-indexed sessions return undefined. Cohort sizes ride along and render
 sites hide the rank below `MIN_RANK_COHORT` (stats-types) sessions — "p50 of
@@ -958,12 +959,34 @@ sends the same CSP header. Shareable `export` bundles carry **aggregates only**
 answer `403`; on a loopback bind the write routes additionally require
 `Content-Type: application/json` (`415`) and, when an `Origin` header is sent, a
 same-origin one (`403`) — a cross-site form post can do neither. Every response
-carries `X-Content-Type-Options: nosniff`.
+carries `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
+The **Host check runs on every bind address** (`hostChecker()` in
+`src/web/loopback.ts`), because DNS rebinding works against a LAN bind too:
+loopback names always pass; a non-loopback bind also accepts IP literals (rebinding
+needs a DNS name), the `--host` value and the machine's hostname with its `.local`
+form; `--allow-host=<name>` (repeatable) adds names. A request that arrives under
+an allowed non-loopback name is read-only even on a loopback bind, since it came
+through a proxy. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
+another page cannot trigger an export. The SPA document's CSP (`spaCsp()` in
+`server.ts`) allows inline scripts **by hash of the served HTML**, computed after
+telemetry injection; a new outside connection from the SPA needs a `connect-src`
+entry there. API errors are always JSON `{ error }` with a sentence the SPA can
+show as is (`api.onError` covers thrown ones).
+
+**Session links use `ref`, not `sessionId`.** A continuation file repeats its
+parent's `session_id`, so several indexed rows can share one. Every web list row
+(and `/api/sessions/:id` itself) carries `ref` from `sessionRefs()` in
+`queries.ts`: the transcript's file basename, plus `~<path hash>` only when copies
+share a basename. `sessionRowById()` is the one resolver: exact indexed path, then
+tagged ref, then basename, then `session_id` (so old links keep working); the web
+layer also resolves a pasted path by its basename. It only returns indexed rows,
+never reads a path from input. `/api/sessions/search` stays a bare array and
+reports the uncapped match count in `X-Total-Count`.
 
 **CLI argument handling is strict.** `--help`/`-h` after a subcommand prints help
 and never runs the command; `KNOWN_FLAGS` makes an unknown `--flag` exit 2; flags
-that take a value (`--out`, `--week`, `--model`, `--port`, `--host`, `--project`,
-`--session`) accept both `--flag=v` and `--flag v` (`serve --port 4317`), and a
+that take a value (`--out`, `--week`, `--model`, `--port`, `--host`, `--allow-host`,
+`--project`, `--session`) accept both `--flag=v` and `--flag v` (`serve --port 4317`), and a
 valueless/flag-shaped value is a usage error (exit 2); an unknown command prints
 to stderr and exits 2; `doctor` exits 0 healthy, 1 warning/damaged, 2 usage;
 `FORCE_COLOR` is honored alongside `NO_COLOR`.
@@ -1009,12 +1032,15 @@ pending and it returns immediately.
 `claude` CLI for a natural-language retrospective, and it is the single
 carve-out in an otherwise read-only tool. Three invariants keep the read-only
 promise and make it work for the tool's actual audience: it points Claude at
-the session `.jsonl` **read-only** (`--allowedTools Read`, scoped with
-`--add-dir <session dir>`, plus `--disallowedTools` over `DISALLOWED_TOOLS` —
-`Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,mcp__*` — so a hostile
-transcript cannot talk the child into acting; the model flag is the single token
-`--model=<x>`, and the prompt fences the transcript-authored title/project path
-as untrusted single-line data) and **never `--resume`s** — resume would append turns
+the session `.jsonl` **read-only** (`--tools Read` leaves the child no other
+built-in tool, where `--allowedTools` alone only pre-approves one; scoped with
+`--add-dir <session dir>`, with `--strict-mcp-config` and `--disallowedTools` over
+`DISALLOWED_TOOLS` — `Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,mcp__*` — as
+the backstop, so a hostile transcript cannot talk the child into acting; a Claude
+Code too old for these flags yields `CLAUDE_TOO_OLD_MESSAGE`, never an unrestricted
+retry; the model flag is the single token `--model=<x>`, and the prompt fences the
+transcript-authored title/project path as untrusted single-line data with `<`/`>`
+stripped, and reduces model ids to id characters) and **never `--resume`s** — resume would append turns
 to the user's real session file; it does **not** pass `--bare`, because bare
 mode ignores OAuth/keychain and demands `ANTHROPIC_API_KEY`, while cc-analyzer
 explicitly serves flat-plan (Pro/Max) subscription users, so plain `claude -p`
@@ -1076,9 +1102,11 @@ prints the PowerShell installer one-liner instead of self-updating; running
 from source refuses. `update-check.ts` prints a passive, once-a-day cached "update
 available" notice — gated off in CI, non-TTY, `--json`, and via
 `CC_ANALYZER_NO_UPDATE_CHECK`; it never affects exit codes. The install scripts
-in `site/public/install.{sh,ps1}` verify the same way, except they still skip
-gracefully for releases that predate the manifest (the self-updater no longer
-does — it requires the manifest).
+in `site/public/install.{sh,ps1}` verify the same way and **fail closed** too: any
+fetch failure or a manifest without the asset installs nothing. The only exemption
+is a pinned version older than v0.3.0 (the first release with a manifest) whose
+manifest is a real 404. `test/site/install.test.ts` runs both scripts against a
+stubbed network (the PowerShell half needs `pwsh`, which GitHub's runners have).
 
 ## Build & the generated SPA
 
@@ -1158,8 +1186,9 @@ interrupted.
 
 ## Release
 
-CI (`.github/workflows/ci.yml`) runs lint, both typechecks, tests, and a full build on
-every push/PR, plus a `docs` job that builds the docs site (`bun run docs:build`, no
+CI (`.github/workflows/ci.yml`) runs lint, both typechecks, tests, a full build, and a
+smoke run of the built binary (`scripts/smoke-binary.ts`; the release workflow repeats it
+on the linux-x64 asset) on every push/PR, plus a `docs` job that builds the docs site (`bun run docs:build`, no
 deploy) so a broken docs link fails the PR rather than the post-merge deploy. A pull
 request that changes this publishable root package must also
 carry a non-empty Changeset (`bun run changeset`); CI compares it to the base branch
@@ -1177,7 +1206,8 @@ write), and create one `vX.Y.Z` GitHub release with auto-generated notes. Never 
 a release tag manually. Release jobs are serialized and idempotent: an existing
 release's tag must resolve to the publishing commit and it must contain the five
 expected binaries plus `SHA256SUMS`, or the workflow fails without replacing public
-assets. Protect `main` with required pull requests and reviewers; the workflow also
+assets. Every action is
+pinned to a full commit SHA; Dependabot moves the pins and both Bun lockfiles. Protect `main` with required pull requests and reviewers; the workflow also
 refuses to publish unless the commit is associated with a merged `changeset-release/*`
 version PR, preventing a direct version push from bypassing approval.
 

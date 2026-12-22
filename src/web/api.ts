@@ -100,8 +100,8 @@ export interface ApiDeps {
 }
 
 const WRITES_DISABLED_MESSAGE =
-  "This route is disabled while the server is bound to a non-loopback host; " +
-  "restart `cc-analyzer serve` on 127.0.0.1 to use it.";
+  "This action is disabled when the web UI is reached over the network; " +
+  "run `cc-analyzer serve` on 127.0.0.1 and open it on localhost to use it.";
 
 /** Build the JSON API (routes under `/api`). Pure over its db + pricing inputs. */
 export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {}): Hono {
@@ -115,12 +115,35 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     c.header("X-Content-Type-Options", "nosniff");
   });
 
+  // Browsers say where a request came from. Another site cannot read these
+  // responses, but it could still make the server do the work (a bulk export, a
+  // full session parse), so refuse it. The header is absent outside browsers.
+  api.use("/api/*", async (c, next) => {
+    const site = c.req.header("sec-fetch-site");
+    if (site === "cross-site" || site === "same-site") {
+      return c.json({ error: "cross-site request refused" }, 403);
+    }
+    return next();
+  });
+
+  // The SPA shows `error` as is; without this a thrown error is plain text.
+  api.onError((err, c) =>
+    c.json({ error: err instanceof Error && err.message ? err.message : "internal error" }, 500),
+  );
+
+  /** `allowWrites` covers the bind address; a request that names a non-loopback
+   *  host (an `--allow-host` proxy in front of a loopback bind) is also remote. */
+  const writesAllowed = (c: Context): boolean => {
+    const host = c.req.header("host");
+    return allowWrites && (host === undefined || isLoopbackHost(host));
+  };
+
   /** Gate for routes with side effects: refuse on a network-exposed server, and
    *  (for state-changing requests) require a JSON content type and a
    *  same-origin Origin when one is sent — a cross-site form post can do
    *  neither. Requests with no Origin (curl, scripts) are allowed. */
   const guardWrite = (c: Context): Response | undefined => {
-    if (!allowWrites) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
+    if (!writesAllowed(c)) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) {
       return c.json({ error: "Content-Type must be application/json" }, 415);
     }
@@ -235,8 +258,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // state dir (see prefs.ts), so the tool's read-only guarantee over Claude
   // data is untouched. It's safe as a plain, unauthenticated write because the
   // server binds to loopback by default (runServe in server.ts) and is meant
-  // for a single local user; the DNS-rebinding Host-header guard in
-  // createApp still applies on top when loopback-only.
+  // for a single local user; the Host-header guard in createApp applies on top.
   const prefsPayload = () => ({ costBasis: getCostBasis(), analysisModel: getAnalysisModel() });
   api.get("/api/prefs", (c) => c.json(prefsPayload()));
   // PUT is the primary write verb (replacing the whole prefs resource); POST
@@ -253,18 +275,18 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json({ error: "invalid JSON body" }, 400);
     }
     const b = (body ?? {}) as { costBasis?: unknown; analysisModel?: unknown };
-    if (b.costBasis !== undefined) {
-      if (b.costBasis !== "api" && b.costBasis !== "subscription") {
-        return c.json({ error: 'costBasis must be "api" or "subscription"' }, 400);
-      }
-      setCostBasis(b.costBasis satisfies CostBasis);
+    // Validate everything before writing anything, so a 400 never half-saves.
+    if (b.costBasis !== undefined && b.costBasis !== "api" && b.costBasis !== "subscription") {
+      return c.json({ error: 'costBasis must be "api" or "subscription"' }, 400);
     }
-    if (b.analysisModel !== undefined) {
-      if (typeof b.analysisModel !== "string" || !isValidModel(b.analysisModel)) {
-        return c.json({ error: "analysisModel must be a valid model id" }, 400);
-      }
-      setAnalysisModel(b.analysisModel);
+    if (
+      b.analysisModel !== undefined &&
+      (typeof b.analysisModel !== "string" || !isValidModel(b.analysisModel))
+    ) {
+      return c.json({ error: "analysisModel must be a valid model id" }, 400);
     }
+    if (b.costBasis !== undefined) setCostBasis(b.costBasis satisfies CostBasis);
+    if (b.analysisModel !== undefined) setAnalysisModel(b.analysisModel);
     return c.json(prefsPayload());
   });
 
@@ -614,7 +636,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // then zips and streams as attachment. Mirrors the CLI `export` so the two
   // can't drift; the zip step uses the `zip` CLI available on macOS/Linux.
   api.get("/api/export", async (c) => {
-    if (!allowWrites) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
+    if (!writesAllowed(c)) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
     // Single-flight guard to avoid parallel large exports OOMing via /tmp + heap.
     if (isExporting) return c.json({ error: "export already in progress, try again shortly" }, 429);
     const formatRaw = c.req.query("format");
@@ -766,7 +788,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // stream its retrospective back to the SPA as NDJSON (one AnalysisEvent per
   // line). This is the tool's one *subprocess* side effect, and it stays
   // read-only over ~/.claude: it points Claude at the session file with
-  // `--allowedTools Read` and never `--resume`s (which would append turns to the
+  // `--tools Read` and never `--resume`s (which would append turns to the
   // real session). Safe as an unauthenticated local write because `serve` binds
   // to loopback (server.ts) for a single user and the DNS-rebinding guard
   // applies. The run is the user's own Claude Code session under their normal
