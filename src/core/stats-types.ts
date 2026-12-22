@@ -102,6 +102,19 @@ export function fillDailyGaps(daily: DayRow[]): DayRow[] {
   );
 }
 
+/** `fillDailyGaps` for monthly rows (`spendByMonth`, ascending `YYYY-MM`). */
+export function fillMonthGaps(rows: MonthRow[]): MonthRow[] {
+  const byMonth = new Map(rows.map((r) => [r.month, r]));
+  const last = rows[rows.length - 1]?.month ?? "";
+  const out: MonthRow[] = [];
+  for (let month = rows[0]?.month; month !== undefined && month <= last; ) {
+    out.push(byMonth.get(month) ?? { month, cost: 0, sessions: 0, ioTokens: 0, cacheTokens: 0 });
+    // 31 days after the 1st is always in the next month.
+    month = shiftDay(`${month}-01`, 31).slice(0, 7);
+  }
+  return out;
+}
+
 /**
  * Regroup the daily series into day / week / month buckets, summing each metric.
  * Quiet periods are kept as zero buckets (`fillDailyGaps`), so the points are

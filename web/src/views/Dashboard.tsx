@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   api,
@@ -9,6 +9,7 @@ import {
   costFramingNote,
   costNoun,
   errorText,
+  fillMonthGaps,
   formatDigestDelta,
   formatUSD,
   INDEXED_COST_CAVEAT,
@@ -396,11 +397,13 @@ export function Dashboard() {
  * Monthly spend as bars. `rows` arrives in ascending `month` order (the
  * `spendByMonth` query's `ORDER BY month`) — the ramp this chart exists to
  * show only reads correctly chronologically, never re-sorted by the table
- * below. A discrete per-month total is a bar-chart quantity, not a line: with
+ * below. Months without sessions are drawn as empty slots, so the bars stay
+ * evenly spaced in time. A discrete per-month total is a bar-chart quantity, not a line: with
  * ~14 points a bar per month stays individually readable, which is why this
  * doesn't reuse the continuous `LineChart`.
  */
-function MonthBarChart({ rows }: { rows: MonthRow[] }) {
+function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
+  const rows = useMemo(() => fillMonthGaps(monthsWithSessions), [monthsWithSessions]);
   const n = rows.length;
   const { ref, scale, H } = useChartFrame(160);
   const max = maxOf(

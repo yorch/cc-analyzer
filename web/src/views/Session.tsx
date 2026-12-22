@@ -11,6 +11,8 @@ import {
   type ContextGrowthEntry,
   type CostRankCohort,
   cumulativeShares,
+  errorRate,
+  errorText,
   formatSignedUSD,
   groupSidechainBursts,
   MIN_RANK_COHORT,
@@ -163,7 +165,7 @@ export function Session({ id }: { id: string }) {
           own. Non-blocking: surfaced with a retry rather than hidden. */}
       {projects.error && (
         <ErrorNotice
-          error={String(projects.error)}
+          error={errorText(projects.error)}
           retry={projects.retry}
           label="Couldn’t load the project link."
         />
@@ -471,13 +473,12 @@ function Summary({
                   .sort((x, y) => y[1] - x[1])
                   .map(([tool, n]) => {
                     const errs = a.toolErrors[tool] ?? 0;
-                    const pct = n > 0 ? Math.round((errs / n) * 100) : 0;
                     return (
                       <tr key={tool}>
                         <td>{tool}</td>
                         <td className="num">{n}</td>
                         <td className="num">{errs}</td>
-                        <td className="num">{pct}%</td>
+                        <td className="num">{errorRate(errs, n)}</td>
                       </tr>
                     );
                   })}
@@ -507,7 +508,6 @@ function Summary({
                   .map(([skill, uses]) => {
                     const attr = a.skillTurnCosts[skill];
                     const errs = a.skillErrors[skill] ?? 0;
-                    const errPct = uses > 0 ? Math.round((errs / uses) * 100) : 0;
                     return (
                       <tr key={skill}>
                         <td>{skill}</td>
@@ -515,7 +515,7 @@ function Summary({
                         <td className="num">{attr?.turns ?? 0}</td>
                         <td className="num">{usd(attr?.cost ?? 0)}</td>
                         <td className="num">{errs}</td>
-                        <td className="num">{errPct}%</td>
+                        <td className="num">{errorRate(errs, uses)}</td>
                       </tr>
                     );
                   })}

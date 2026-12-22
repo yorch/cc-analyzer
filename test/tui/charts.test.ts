@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DayRow, HeatCell } from "../../src/core/stats.ts";
+import { fillMonthGaps } from "../../src/core/stats-types.ts";
 import {
   brailleChart,
   bucketSeries,
@@ -256,4 +257,22 @@ describe("brailleChart · ceiling", () => {
     expect(half[0]).toBe(BLANK);
     expect(half[1]).not.toBe(BLANK);
   });
+});
+
+test("fillMonthGaps draws a quiet month as zero, across a year end", () => {
+  const row = (month: string, cost: number) => ({
+    month,
+    cost,
+    sessions: 1,
+    ioTokens: 0,
+    cacheTokens: 0,
+  });
+  const filled = fillMonthGaps([row("2025-11", 3), row("2026-02", 5)]);
+  expect(filled.map((m) => [m.month, m.cost])).toEqual([
+    ["2025-11", 3],
+    ["2025-12", 0],
+    ["2026-01", 0],
+    ["2026-02", 5],
+  ]);
+  expect(fillMonthGaps([])).toEqual([]);
 });

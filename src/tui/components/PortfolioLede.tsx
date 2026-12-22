@@ -9,7 +9,7 @@ import type {
   PortfolioSummary,
   StreakSummary,
 } from "../../core/stats.ts";
-import { INDEXED_COST_CAVEAT } from "../../core/stats-types.ts";
+import { fillMonthGaps, INDEXED_COST_CAVEAT } from "../../core/stats-types.ts";
 import { sparkline } from "../charts.ts";
 import { wrapText } from "../text.ts";
 import { palette, role } from "../theme.ts";
@@ -73,7 +73,8 @@ export function PortfolioLede({
   compact,
   ...props
 }: LedeProps & { width: number; compact: boolean }) {
-  const { summary, months } = props;
+  const { summary } = props;
+  const months = fillMonthGaps(props.months);
   const { vitals, notes } = ledeLines(props, width);
   const io = summary.inputTokens + summary.outputTokens;
   const cache = summary.cacheWriteTokens + summary.cacheReadTokens;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api.ts";
+import { api, errorText } from "./api.ts";
 import { copyText } from "./clipboard.ts";
 import {
   type ExportChoice,
@@ -12,8 +12,6 @@ import {
   reportFormat,
   ZIP_FORMATS,
 } from "./export-options.ts";
-
-const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);

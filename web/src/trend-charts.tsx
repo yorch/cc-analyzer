@@ -45,6 +45,7 @@ import { maxOf } from "./extent.ts";
 import { count, duration, usd } from "./format.ts";
 import { link, useHashParam } from "./router.ts";
 import { Seg } from "./Seg.tsx";
+import { SessionLink } from "./SessionLink.tsx";
 
 export type { BurnMetric, Granularity };
 export { areaPath, linePath };
@@ -900,25 +901,15 @@ export const Scatter = memo(function Scatter({
   const dots = useMemo(
     () =>
       usable.map((p) =>
-        p.sessionId ? (
+        link.sessionRow(p) ? (
           // Pointer-only: hundreds of unnamed links inside a role="img" would
           // block the keyboard from everything after the chart. The data table
           // below lists the same links by title.
-          <a
-            key={`${p.sessionId}-${p.durationMs}-${p.cost}`}
-            href={link.session(p.sessionId)}
-            tabIndex={-1}
-          >
+          <a key={p.path} href={link.sessionRow(p)} tabIndex={-1}>
             <ScatterDot cx={x(p)} cy={y(p)} linked density={dotOpacity} />
           </a>
         ) : (
-          <ScatterDot
-            key={`?-${p.durationMs}-${p.cost}`}
-            cx={x(p)}
-            cy={y(p)}
-            linked={false}
-            density={dotOpacity}
-          />
+          <ScatterDot key={p.path} cx={x(p)} cy={y(p)} linked={false} density={dotOpacity} />
         ),
       ),
     [usable, xAxis, H, dotOpacity],
@@ -940,7 +931,9 @@ export const Scatter = memo(function Scatter({
           {/* biome-ignore lint/a11y/noAriaHiddenOnFocusable: the links are tabIndex -1, pointer-only */}
           <g aria-hidden="true">
             {dots}
-            {hp && <ScatterDot cx={x(hp)} cy={y(hp)} active linked={!!hp.sessionId} density={1} />}
+            {hp && (
+              <ScatterDot cx={x(hp)} cy={y(hp)} active linked={!!link.sessionRow(hp)} density={1} />
+            )}
           </g>
           {/* After the dots, so a label's backdrop sits on top — see YAxis's doc. */}
           <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} scale={scale} />
@@ -981,15 +974,9 @@ export const Scatter = memo(function Scatter({
               </thead>
               <tbody>
                 {usable.map((point) => (
-                  <tr
-                    key={`${point.sessionId ?? point.title ?? "session"}-${point.durationMs}-${point.cost}`}
-                  >
+                  <tr key={point.path}>
                     <td>
-                      {point.sessionId ? (
-                        <a href={link.session(point.sessionId)}>{point.title ?? point.sessionId}</a>
-                      ) : (
-                        (point.title ?? "(untitled)")
-                      )}
+                      <SessionLink row={point} />
                     </td>
                     <td className="num">{usd(point.cost)}</td>
                     <td className="num">{duration(point.durationMs)}</td>

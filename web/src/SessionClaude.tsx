@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api.ts";
+import { api, errorText } from "./api.ts";
 import { copyText } from "./clipboard.ts";
 import { usd } from "./format.ts";
 import { useAsync } from "./useAsync.ts";
@@ -68,7 +68,7 @@ export function useClaudeRun(id: string): ClaudeRun {
             "The analysis stream ended without a result. The run may have been interrupted.";
         }
       } catch (err) {
-        failure = err instanceof Error ? err.message : String(err);
+        failure = errorText(err);
       }
       // Stopped, superseded by another run, or the page is gone.
       if (ctl.signal.aborted) return;
