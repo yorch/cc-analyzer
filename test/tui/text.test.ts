@@ -68,6 +68,27 @@ describe("wrapText", () => {
   });
 });
 
+describe("wrapText on one long word", () => {
+  test("keeps wide and joined characters whole", () => {
+    const text = "a👨‍👩‍👧b日本e\u0301語🎉".repeat(40);
+    for (const width of [2, 3, 7, 20]) {
+      const lines = wrapText(text, width);
+      expect(lines.join("")).toBe(text);
+      for (const line of lines) {
+        expect(cells(line)).toBeLessThanOrEqual(width);
+        expect(line).not.toMatch(/^[\u200d\u0301]|\u200d$/);
+      }
+    }
+  });
+
+  test("takes time in proportion to its length", () => {
+    const word = "QUJD".repeat(128 * 1024); // was minutes at 512 KB, is a fraction of a second
+    const from = performance.now();
+    expect(wrapText(word, 78)).toHaveLength(Math.ceil(word.length / 78));
+    expect(performance.now() - from).toBeLessThan(3000);
+  });
+});
+
 describe("fitHints", () => {
   const hints = "type filter · tab sort · ↵ open · esc back · / search";
 
