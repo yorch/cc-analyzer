@@ -529,6 +529,44 @@ describe("App: 80x24 and smaller", () => {
   });
 });
 
+describe("App: 62x15", () => {
+  test("the heatmap and the calendar scroll to every weekday and the legend", async () => {
+    const t = start(62, 15);
+    await goTo(t, "5", "burn ·");
+    for (const [key, shows] of [
+      ["2", "heatmap ·"],
+      ["3", "calendar ·"],
+    ] as const) {
+      await writeUntil(t.stdin, key, t.lastFrame, shows);
+      await waitForFrame(t.lastFrame, "1–6 / 11");
+      await settle();
+      const top = t.lastFrame();
+      for (const day of ["Mon", "Tue", "Wed", "Thu"])
+        expect(top).toMatch(new RegExp(`^ ${day}\\b`, "m"));
+      expectFits(t, 62, 15);
+      t.stdin.write("G");
+      await waitForFrame(t.lastFrame, "6–11 / 11");
+      for (const seen of [" Fri", " Sat", " Sun", "busiest", "cc-analyzer v", "? help"])
+        expect(t.lastFrame()).toContain(seen);
+      expectFits(t, 62, 15);
+    }
+    t.unmount();
+  });
+
+  test("the export tab scrolls instead of printing rows over each other", async () => {
+    const t = start(62, 15);
+    await openById(t, "efront-0");
+    t.stdin.write("e");
+    await waitForFrame(t.lastFrame, "1–5 / 10");
+    expect(t.lastFrame()).toContain("Export session");
+    await settle();
+    t.stdin.write("G");
+    await waitForFrame(t.lastFrame, "press w to write");
+    expectFits(t, 62, 15);
+    t.unmount();
+  });
+});
+
 describe("App: sessions with nothing usual to show", () => {
   test("a damaged session says lines were skipped", async () => {
     const t = start();

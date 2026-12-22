@@ -313,17 +313,19 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
           />
         )}
         {mode === "export" && (
-          <ExportView
-            key={`${session.path}-${mode}`}
-            analysis={analysis}
-            events={data.events}
-            coverage={data.coverage}
-            errors={data.errors}
-            pricing={pricing}
-            path={session.path}
-            sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
-            isActive={isActive}
-          />
+          <ScrollView height={bodyRows} isActive={isActive}>
+            <ExportView
+              key={`${session.path}-${mode}`}
+              analysis={analysis}
+              events={data.events}
+              coverage={data.coverage}
+              errors={data.errors}
+              pricing={pricing}
+              path={session.path}
+              sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
+              isActive={isActive}
+            />
+          </ScrollView>
         )}
       </Box>
       <KeyBar

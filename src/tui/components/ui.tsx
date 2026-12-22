@@ -97,6 +97,7 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
       ["tab / 1 / 2 / 3 / 4", "burn / heatmap / calendar / models panel"],
       ["m", "cycle metric (burn / heatmap / calendar)"],
       ["g", "cycle granularity (burn)"],
+      ["↑/↓ · j/k", "scroll a panel taller than the terminal"],
     ],
   },
   {
@@ -105,6 +106,7 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
       ["tab / 1 / 2 / 3 / 4", "tools / skills / subagents / reliability panel"],
       ["s", "cycle sort (tools / skills only)"],
       ["↑/↓ · j/k", "move (skills: pick one for its detail) · scroll reliability"],
+      ["g / G", "jump to top / bottom"],
     ],
   },
   {
