@@ -802,7 +802,8 @@ The price is that a raw id is neither showable nor typeable, so
 `project-labels.ts` (bun-free) owns both directions and every surface goes
 through it: `projectDisplayName(path, id)` for output — the path when the index
 has one, else the slug-stripped decode, so no `<slug>~<name>` ever reaches a
-person — and `resolveProjectRef(ref, knownIds)` for input, where a full id
+person — and `resolveProjectRef(ref, knownIds, knownPaths)` for input, where an
+absolute path is encoded first (`knownPaths` reaches alias groups), a full id
 matches exactly, a bare name resolves when exactly one root holds that project,
 and several roots make it **ambiguous rather than silently picked**. Both the
 filesystem side (`findProject()` in `discover.ts`, behind `cc-analyzer
@@ -948,7 +949,14 @@ emptied and skill names anonymized), so a string field added to `SessionAnalysis
 later is redacted by default — a canary test fails if a fixture string survives.
 `buildSessionJsonPayload()` and `capTranscript()`/`redactTranscript()` (600 items
 × 2000 chars) feed the CLI, TUI, web export, and the Markdown/HTML builders
-identically. The HTML report carries no `<script>` and a
+identically, through one composition: `sessionExporter()` in `session-export.ts`.
+A capped transcript always says so (`transcriptTotal`/`transcriptTruncated` in
+JSON). `exportBundle` refuses a used folder or `.zip`; `force` removes only
+`BUNDLE_ENTRIES`, and only from a folder whose manifest shows we wrote it. Export
+files are written through `writePrivateFile` (0600). Text from a transcript
+reaches a terminal only through `terminal-text.ts` (bun-free: `stripControl`,
+`singleLine`, `terminalSafe`, `terminalJson`), which the TUI shares; never print a
+title, path, tool name, or command raw. The HTML report carries no `<script>` and a
 `Content-Security-Policy` meta (`default-src 'none'`), and the web report route
 sends the same CSP header. Shareable `export` bundles carry **aggregates only**
 (no per-project rows, session titles, or shell commands). A valueless `--project`
@@ -961,9 +969,10 @@ same-origin one (`403`) — a cross-site form post can do neither. Every respons
 carries `X-Content-Type-Options: nosniff`.
 
 **CLI argument handling is strict.** `--help`/`-h` after a subcommand prints help
-and never runs the command; `KNOWN_FLAGS` makes an unknown `--flag` exit 2; flags
-that take a value (`--out`, `--week`, `--model`, `--port`, `--host`, `--project`,
-`--session`) accept both `--flag=v` and `--flag v` (`serve --port 4317`), and a
+and never runs the command; `argumentError()` checks every command against
+`KNOWN_FLAGS`, `VALUE_FLAGS` and `MAX_POSITIONALS`, so an unknown flag, a stray
+argument, or a value on a boolean flag exits 2 (register a new flag there); flags
+that take a value (`VALUE_FLAGS`) accept both `--flag=v` and `--flag v` (`serve --port 4317`), and a
 valueless/flag-shaped value is a usage error (exit 2); an unknown command prints
 to stderr and exits 2; `doctor` exits 0 healthy, 1 warning/damaged, 2 usage;
 `FORCE_COLOR` is honored alongside `NO_COLOR`.

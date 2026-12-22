@@ -173,7 +173,7 @@ bun run build                        # compile a single binary -> dist/cc-analyz
 ```bash
 cc-analyzer                          # launch the interactive TUI (builds an empty index)
 cc-analyzer projects                 # list all projects, by session count
-cc-analyzer sessions <projectId>     # list sessions in a project
+cc-analyzer sessions <project>       # list sessions in a project (its id or its path)
 cc-analyzer analyze <id|path>        # analyze one session (human-readable)
 cc-analyzer analyze <id|path> --json # analyze one session (machine-readable)
 cc-analyzer analyze <id|path> --md --out share.md --redact  # shareable Markdown/HTML/JSON (also --html/--json, --include-transcript)
@@ -289,7 +289,8 @@ rewriting. Archive commands never push to a remote and never modify Claude's
 source files.
 
 `<id>` is a session uuid (searched across all projects) or a path to a `.jsonl`
-file. `<projectId>` is the encoded directory name shown by `projects`.
+file. `<project>` is the id shown by `projects`, or the
+project's own path. `projects` and `sessions` take `--json` for scripts.
 
 ### Sharing a session
 

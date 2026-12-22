@@ -18,19 +18,25 @@ cc-analyzer analyze <session-id> --json --redact --out ./session.json
 ```
 
 Use `--include-transcript` only when the transcript is needed. Redacted output
-removes prompts and sensitive paths and caps the included transcript.
+removes prompts and sensitive paths. Every included transcript is capped at 600
+items, and the report says how many were left out.
 
 ## Portfolio or project export
 
 ```sh
 cc-analyzer export --format all --out ./export
-cc-analyzer export --project <project-id> --format json,csv --out ./project
+cc-analyzer export --project ~/code/my-app --format json,csv --out ./project
 cc-analyzer export --session <session-id> --format md --redact --out ./share
 cc-analyzer export --format all --split --out ./export
 ```
 
 `--split` creates private and shareable trees. Add `--zip` when you need an
 archive; ZIP export requires the system `zip` command.
+
+An export never mixes with older files. If the `--out` folder is not empty, or
+the `.zip` already exists, the command stops. Pass `--force` to replace an earlier
+export: cc-analyzer removes the files it wrote before and leaves your own files
+alone. Exported files are readable only by you.
 
 The local web dashboard exposes the same export builders. Its bulk endpoint is
 `GET /api/export`; a session report is
