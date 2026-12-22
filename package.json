@@ -22,6 +22,7 @@
     "build:web": "vite build --config web/vite.config.ts",
     "dev:web": "vite --config web/vite.config.ts",
     "build": "bun run build:web && bun run scripts/compile-with-spa.ts -- --compile --outfile dist/cc-analyzer src/cli/index.ts",
+    "smoke": "bun run scripts/smoke-binary.ts",
     "changeset": "changeset",
     "version-packages": "changeset version && bun install"
   },
