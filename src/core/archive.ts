@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import {
   copyFile,
   lstat,
@@ -133,16 +134,79 @@ const MAX_LISTED = 5;
 /** Raised when archiving would have to guess which archived computer this is. */
 export class ArchiveIdentityError extends Error {}
 
+/** How to begin an archive where one cannot go in the configured folder. */
+const START_ELSEWHERE =
+  "To start an archive in another, empty folder: `cc-analyzer archive set <path>`, then " +
+  "`cc-analyzer archive run`.";
+
+/**
+ * What is at the path of an unavailable archive, and what to do about it. Every
+ * message about one is built from this, so none can advise a command that the
+ * state it describes makes fail.
+ *
+ * - `gone`: nothing there, or an empty folder (an unmounted drive).
+ * - `strays`: other files only, such as the `.DS_Store` or `lost+found` of a
+ *   mount point. They are the user's, so no archive is ever started among them.
+ * - `incomplete`: a repository without the files it should hold.
+ */
+export function missingArchive(repo: string): {
+  kind: "gone" | "strays" | "incomplete";
+  what: string;
+  advice: string[];
+} {
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(repo).sort();
+  } catch {
+    // Not there, or not readable.
+  }
+  if (entries.includes(".git")) {
+    return {
+      kind: "incomplete",
+      what: `${repo} holds a Git repository, but the \`machines\` folder with its sessions is missing or cannot be read`,
+      advice: [
+        "If it is still being copied or checked out, wait until that is done.",
+        `Otherwise \`git -C "${repo}" status\` shows what is wrong, and ` +
+          `\`git -C "${repo}" checkout HEAD -- machines\` brings the folder back.`,
+      ],
+    };
+  }
+  if (entries.length > 0) {
+    const names = entries.slice(0, 3).map(singleLine).join(", ");
+    const more = entries.length > 3 ? ` and ${entries.length - 3} more` : "";
+    return {
+      kind: "strays",
+      what: `${repo} holds no archive, only other files (${names}${more})`,
+      advice: [
+        "If it is on a removable or network drive, that drive is probably not connected: reconnect it.",
+        START_ELSEWHERE,
+      ],
+    };
+  }
+  return {
+    kind: "gone",
+    what: repo,
+    advice: [
+      "If it is on a removable or network drive, reconnect it.",
+      archivePathWasUsed(repo)
+        ? "To start a new, empty archive there instead: `cc-analyzer archive run --new`."
+        : "If it does not exist yet, `cc-analyzer archive run` creates it.",
+    ],
+  };
+}
+
 /** Raised instead of starting a new repository where a used one is missing right now. */
 export class ArchiveMissingError extends Error {
   constructor(repo: string) {
+    const { kind, what, advice } = missingArchive(repo);
     super(
-      `the archive repository is not available: ${repo}\n` +
+      [
+        `the archive repository is not available: ${what}`,
         "It was used before, so nothing was written: a new, empty archive in its place would hide " +
-        "the sessions and aliases the real one holds.\n" +
-        "If it is on a removable or network drive, reconnect it and try again.\n" +
-        "If it is gone, or you want a new, empty archive there: cc-analyzer archive run --new\n" +
-        "To use another folder: cc-analyzer archive set <path>",
+          "the sessions and aliases the real one holds.",
+        ...advice,
+        ...(kind === "gone" ? ["To use another folder: `cc-analyzer archive set <path>`."] : []),
+      ].join("\n"),
     );
   }
 }
@@ -491,27 +555,51 @@ export async function usedArchiveIsMissing(repo: string): Promise<boolean> {
 
 /**
  * Create the repository on first use. One that was used before and is missing
- * now (an unplugged drive, an empty mount point) is refused unless `startNew`.
- * `path` is the configured one, the spelling its use is recorded under.
+ * now (an unplugged drive, an empty mount point) is refused unless `startNew`,
+ * which only ever fills an empty or absent folder. `path` is the configured one,
+ * the spelling its use is recorded under.
  */
 async function ensureRepository(path: string, startNew = false): Promise<void> {
-  if (!startNew && (await usedArchiveIsMissing(path))) throw new ArchiveMissingError(path);
+  if (await usedArchiveIsMissing(path)) {
+    if (!startNew || missingArchive(path).kind !== "gone") throw new ArchiveMissingError(path);
+  }
   // Private when new; a directory the user already made keeps its mode.
   await mkdir(path, { recursive: true, mode: 0o700 });
   // The archive must BE a repository root, never a directory inside some other
   // repository: committing there would write transcripts into that history.
-  const top = await git(path, ["rev-parse", "--show-toplevel"], false);
-  if (top) {
-    if ((await canonicalPath(top)) !== (await canonicalPath(path))) {
+  const { stdout, stderr } = await runGit(path, ["rev-parse", "--show-toplevel"]);
+  const top = stdout.trim();
+  if (top && (await canonicalPath(top)) === (await canonicalPath(path))) {
+    if (startNew) {
       throw new Error(
-        `Archive path is inside another Git repository (${top}); choose a dedicated directory: ${path}`,
+        `${path} already holds an archive repository, so there is nothing to start anew. ` +
+          "Run `cc-analyzer archive run` without --new.",
       );
     }
     return;
   }
   const entries = await readdir(path);
-  if (entries.length > 0)
-    throw new Error(`Archive path is not an empty directory or Git repository: ${path}`);
+  if (entries.includes(".git") || (await unavailableArchive(path)) === undefined) {
+    const why = entries.includes(".git")
+      ? stderr.trim() || "its .git folder is damaged"
+      : "its .git folder is missing";
+    throw new Error(
+      `the archive's Git repository cannot be used: ${path} (${why}).\n` +
+        "Nothing was written. Sessions archived in it are still read.\n" +
+        "Restore its .git folder from a backup or from a clone of the archive.\n" +
+        START_ELSEWHERE,
+    );
+  }
+  if (top) {
+    throw new Error(
+      `Archive path is inside another Git repository (${top}); choose a dedicated directory: ${path}`,
+    );
+  }
+  if (entries.length > 0) {
+    throw new Error(
+      `Archive path is not an empty directory or Git repository: ${path}\n${START_ELSEWHERE}`,
+    );
+  }
   // Git writes objects 0444 by default, which would expose the 0600 transcripts
   // to other users whenever the archive directory itself is traversable.
   await git(path, ["init", "--quiet", "--shared=0600"]);
@@ -845,12 +933,6 @@ async function archiveSessionsLocked(
       throw new Error(`Archive repository must not overlap a Claude data directory: ${repo}`);
     }
   }
-  if (startNew && !(await unavailableArchive(repo))) {
-    throw new Error(
-      `${repo} already holds files, so there is nothing to start anew. ` +
-        "Run `cc-analyzer archive run` without --new.",
-    );
-  }
   await ensureRepository(repo, startNew);
   const leftovers = await requireCleanRepository(repo, readStoredArchiveMachineId());
   let machine = await resolveArchiveMachine(repo);
@@ -1033,19 +1115,38 @@ export function archiveMachinesDir(repo: string): string {
   return join(repo, "machines");
 }
 
+/** Whether `dir` (a row's `claude_dir`) is a root some archive repository holds. */
+export function isArchivedRootDir(dir: string): boolean {
+  const [slug, roots, machine, machines] = dir.split(sep).reverse();
+  return (
+    Boolean(slug) &&
+    roots === "roots" &&
+    machines === "machines" &&
+    ARCHIVE_MACHINE_ID_PATTERN.test(machine ?? "")
+  );
+}
+
 /**
- * The configured archive repository when it cannot be read right now (missing,
- * unplugged, an empty mount point, or not listable), undefined when it can or
- * none is configured. Callers then keep the rows indexed from it and the
+ * The configured archive repository when it cannot be read right now, undefined
+ * when it can or none is configured. Only what an archive holds proves that it
+ * is there: a machine's directory, or a repository in which none was ever
+ * committed (a fresh one, a clone of an empty one). A `.DS_Store` on an
+ * unmounted drive's mount point does not, nor does a clone that is not checked
+ * out yet. A damaged `.git` is no reason to stop reading the files beside it;
+ * writing refuses it (`ensureRepository`). Callers then keep the rows indexed from it and the
  * aliases stored in it, as for an unreadable Claude root, instead of failing.
  */
 export async function unavailableArchive(repo = getArchivePath()): Promise<string | undefined> {
   if (!repo) return undefined;
   try {
     const entries = await readdir(repo);
-    if (entries.length === 0) return repo;
-    if (entries.includes("machines")) await readdir(archiveMachinesDir(repo));
-    return undefined;
+    const machines = entries.includes("machines") ? await readdir(archiveMachinesDir(repo)) : [];
+    if (machines.some((name) => ARCHIVE_MACHINE_ID_PATTERN.test(name))) return undefined;
+    if (!entries.includes(".git")) return repo;
+    if (machines.length > 0) return undefined;
+    // 1: a readable repository with no such path (or no commit at all).
+    const args = ["rev-parse", "--verify", "--quiet", "HEAD:machines"];
+    return (await runGit(repo, args)).code === 1 ? undefined : repo;
   } catch {
     return repo;
   }
@@ -1065,12 +1166,9 @@ export function unavailableArchiveWarning(repo: string, rowsKept?: boolean): str
         ? "Sessions and aliases already indexed from it are kept as they are. "
         : "The index holds nothing from it, so sessions and aliases that exist only there are " +
           "missing from the numbers until it is back. ";
+  const { what, advice } = missingArchive(repo);
   return (
-    `the archive repository is not available: ${repo}. ${effect}` +
-    "If it is on a removable or network drive, reconnect it. " +
-    (archivePathWasUsed(repo)
-      ? "To start a new, empty archive there instead: `cc-analyzer archive run --new`. "
-      : "If it does not exist yet, `cc-analyzer archive run` creates it. ") +
+    `the archive repository is not available: ${what}. ${effect}${advice.join(" ")} ` +
     "To stop using it: `cc-analyzer archive unset`."
   );
 }

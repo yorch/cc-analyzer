@@ -15,11 +15,11 @@ import {
   listArchiveRoots,
   listProjectAliases,
   looseArchiveDirectory,
+  missingArchive,
   resolveArchiveMachine,
   setProjectAlias,
   unavailableArchive,
   unavailableArchiveWarning,
-  usedArchiveIsMissing,
   warnIfUnresolvedMachine,
 } from "../core/archive.ts";
 import {
@@ -63,6 +63,7 @@ import { indexDbPath } from "../core/paths.ts";
 import { buildPortfolioDiagnostics } from "../core/portfolio-diagnostics.ts";
 import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
 import {
+  archivePathWasUsed,
   getAnalysisModel,
   getArchiveDuringIndex,
   getArchiveMachineLabel,
@@ -455,7 +456,9 @@ async function cmdArchive(
     }
     const path = expandPath(operand);
     setArchivePath(path);
-    if (await usedArchiveIsMissing(path)) {
+    const missing = await unavailableArchive(path);
+    // A folder that is not there yet is simply a new archive.
+    if (missing && (archivePathWasUsed(path) || missingArchive(path).kind !== "gone")) {
       console.log(`Archive repository set to ${path}.`);
       console.error(`warning: ${unavailableArchiveWarning(path)}`);
       return 0;
@@ -464,7 +467,7 @@ async function cmdArchive(
       `Archive repository set to ${path}. Run \`cc-analyzer archive run\` to archive sessions.`,
     );
     // It holds something already: from here on its absence is not "never created".
-    if (!(await unavailableArchive(path))) recordArchivePathUsed(path);
+    if (!missing) recordArchivePathUsed(path);
     return 0;
   }
   if (action === "unset") {

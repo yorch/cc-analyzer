@@ -294,8 +294,10 @@ If the archive is missing (an unplugged drive), reports and indexing keep workin
 the sessions and aliases already indexed from it, and say so (or say that they are missing
 until it is back, when an upgrade has just emptied the index). `archive run` and alias
 edits refuse and write nothing until it is back; `cc-analyzer archive run --new` starts an
-empty archive there on purpose. `cc-analyzer archive unset`
-stops using it; the next `index` then drops the sessions read only from it.
+empty archive there on purpose. A mount point that holds only stray files (`.DS_Store`,
+`lost+found`) counts as missing too. They are left alone, so to start over there choose
+another folder with `cc-analyzer archive set <path>`. `cc-analyzer archive unset`
+stops using it; the next `index` then drops the sessions read only from it, and says how many.
 
 Archives contain raw, potentially sensitive prompts and tool output. Git does
 not encrypt them: use a private remote only if you are comfortable storing the
@@ -349,7 +351,7 @@ CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, pro
   assistant API call and tool loop until the next prompt. Local commands
   (`/exit`), their output, and background-task notifications do not start one.
 - **Actionable diagnostics** with observed evidence and a suggested next step for
-  context pressure, large context jumps, cache rewrites after idle gaps,
+  context pressure, large context jumps, cache rewrites after idle gaps or model switches,
   post-compaction refills, concentrated per-turn spend, edit-test thrash
   (consecutive failing test runs without a pass), repeated re-reads of the
   same file (each re-read pays the file into context again), and correction

@@ -128,14 +128,160 @@ describe("cache rewrites · what counts", () => {
       isSidechain: true,
       message: { role: "user", content: "explore" },
     } as unknown as SessionEvent;
-    const first = [call(0, 0, 60 * K), root, call(1, 0, 30 * K, chain)];
+    const first = [call(0, 0, 60 * K), root, call(1, 0, 30 * K, { ...chain, id: "side-1" })];
     expect(waste(...first, call(2, 60 * K, 1 * K)).rewrites).toBe(0);
-    expect(waste(...first, call(2, 0, 30 * K, chain)).rewrites).toBe(1);
+    expect(waste(...first, call(2, 0, 30 * K, { chain: "side-1" })).rewrites).toBe(1);
   });
 
   test("an error stub without usage does not reset the prefix", () => {
     expect(waste(call(0, 0, 60 * K), call(1, 0, 0), call(2, 60 * K, 0)).rewrites).toBe(0);
     expect(waste(call(0, 0, 60 * K), call(1, 0, 0), call(2, 0, 60 * K)).rewrites).toBe(1);
+  });
+});
+
+describe("cache rewrites · a conversation that branches", () => {
+  /** An event placed after `parent`, as Claude Code links every record it writes. */
+  const after = (parent: string | null, event: SessionEvent): SessionEvent =>
+    ({ ...event, parentUuid: parent }) as SessionEvent;
+  const prompt = (id: string, parent: string | null) => after(parent, promptEvent(id, at(3), id));
+  /** Two calls that left 60k, then 100k, in the cache. */
+  const start = [
+    prompt("p1", null),
+    after("p1", call(0, 0, 60 * K, { id: "k1" })),
+    prompt("p2", "k1"),
+    after("p2", call(1, 60 * K, 40 * K, { id: "k2" })),
+  ];
+  const run = async (...events: SessionEvent[]) => {
+    const w = analyzeSession([...start, ...events], pricing).cacheWaste;
+    const stream = async function* () {
+      yield* [...start, ...events];
+    };
+    const indexed = await analyzeSessionStream(stream(), pricing, { detail: false });
+    expect(indexed.cacheWaste).toEqual(w);
+    return w;
+  };
+
+  test("new content after a rewind is new, however large", async () => {
+    for (const [write, id] of [
+      [50 * K, "k3"],
+      [300 * K, "k4"],
+    ] as const) {
+      const w = await run(prompt("p3", "k1"), after("p3", call(4, 60 * K, write, { id })));
+      expect(w.rewrites).toBe(0);
+    }
+    // The same numbers with no rewind lost 40k that were cached.
+    const w = await run(prompt("p3", "k2"), after("p3", call(4, 60 * K, 50 * K, { id: "k5" })));
+    expect(w.rewriteTokens).toBe(40 * K);
+  });
+
+  test("a rewind to the first prompt can count on nothing", async () => {
+    const w = await run(prompt("p3", null), after("p3", call(4, 0, 150 * K)));
+    expect(w.rewrites).toBe(0);
+  });
+
+  test("a rewind that also lost the shared part is charged for that part only", async () => {
+    const w = await run(prompt("p3", "k1"), after("p3", call(4, 0, 110 * K)));
+    expect(w.rewriteTokens).toBe(60 * K);
+  });
+
+  test("a branch is followed: its next cold call is compared with the branch", async () => {
+    const branch = [prompt("p3", "k1"), after("p3", call(4, 60 * K, 10 * K, { id: "k3" }))];
+    const w = await run(...branch, prompt("p4", "k3"), after("p4", call(5, 0, 75 * K)));
+    expect(w.rewriteTokens).toBe(70 * K);
+  });
+
+  test("the lines of one response and its parallel results are not branches", async () => {
+    const line = (id: string, parent: string) =>
+      after(
+        parent,
+        assistantEvent({ uuid: id, messageId: "msg_k3", timestamp: at(4), usage: undefined }),
+      );
+    const lines = [
+      prompt("p3", "k2"),
+      after("p3", call(4, 100 * K, 20 * K, { id: "k3" })),
+      line("k3b", "k3"),
+      line("k3c", "p3"), // a sibling line linked to the prompt instead
+    ];
+    for (const [i, parent] of ["k3", "k3b", "k3c"].entries()) {
+      const next = after(parent, promptEvent(`r${i}`, at(4), "result"));
+      const w = await run(...lines, next, after(`r${i}`, call(5, 0, 125 * K, { id: `z${i}` })));
+      expect(w.rewriteTokens).toBe(120 * K);
+    }
+  });
+
+  test("a link that leads nowhere is no evidence of a branch", async () => {
+    const lost = after("never-written", call(4, 0, 105 * K, { id: "k3" }));
+    expect((await run(lost)).rewriteTokens).toBe(100 * K);
+  });
+
+  test("links are remembered for a bounded number of events", async () => {
+    const filler = Array.from({ length: 20_001 }, (_, i) =>
+      after(i === 0 ? "k2" : `f${i - 1}`, system(`note-${i}`, 3)),
+    ).map((e, i) => ({ ...e, uuid: `f${i}` }) as SessionEvent);
+    const cold = (parent: string) => [
+      prompt("p3", parent),
+      after("p3", call(4, 60 * K, 50 * K, { id: `far-${parent}` })),
+    ];
+    // Recent links still work; an event older than that counts as unknown.
+    expect((await run(...filler, ...cold("f20000"))).rewriteTokens).toBe(40 * K);
+    expect((await run(...filler, ...cold("k1"))).rewriteTokens).toBe(40 * K);
+    expect((await run(...filler.slice(0, 19_000), ...cold("k1"))).rewrites).toBe(0);
+  });
+});
+
+describe("cache rewrites · why the cache was gone", () => {
+  const haiku = { model: "claude-haiku-4-5" };
+  const busy = [2, 4, 6, 8, 10].map((m, i) =>
+    call(m, i === 0 ? 0 : 50 * K, i === 0 ? 50 * K : 0, haiku),
+  );
+  const codes = (...events: SessionEvent[]) =>
+    buildSessionDiagnostics(analyzeSession([promptEvent("u1", at(0), "go"), ...events], pricing))
+      .filter((d) => d.code.endsWith("cache-rewrite"))
+      .map((d) => d.code);
+
+  test("back to a model after steady work on another: the switch, not an idle gap", () => {
+    const events = [call(0, 0, 80 * K), ...busy, call(12, 0, 85 * K)];
+    expect(waste(...events)).toMatchObject({
+      rewrites: 1,
+      idleRewrites: 0,
+      switchRewrites: 1,
+      switchRewriteTokens: 80 * K,
+    });
+    expect(codes(...events)).toEqual(["model-switch-cache-rewrite"]);
+    // Several of them are still no unexplained run.
+    const thrice = [call(24, 0, 85 * K), call(36, 0, 85 * K)].flatMap((back, i) => [
+      ...busy.map((_, j) => call(14 + 12 * i + 2 * j, 50 * K, 0, haiku)),
+      back,
+    ]);
+    expect(codes(...events, ...thrice)).toEqual(["model-switch-cache-rewrite"]);
+  });
+
+  test("a real pause is idle, whichever model ran before or after it", () => {
+    expect(codes(call(0, 0, 80 * K), call(1, 0, 50 * K, haiku), call(11, 0, 85 * K))).toEqual([
+      "idle-cache-rewrite",
+    ]);
+    expect(codes(call(0, 0, 80 * K), call(10, 0, 50 * K, haiku), call(11, 0, 85 * K))).toEqual([
+      "idle-cache-rewrite",
+    ]);
+  });
+
+  test("a pause before the prefix was written explains nothing", () => {
+    const events = [call(0, 0, 9 * K, haiku), call(10, 0, 80 * K), call(11, 0, 85 * K)];
+    expect(waste(...events)).toMatchObject({ rewrites: 1, idleRewrites: 0, switchRewrites: 0 });
+  });
+
+  test("another chain's work does not keep this one awake", () => {
+    const side = [2, 4, 6, 8].map((m) => call(m, 0, 20 * K, { chain: "s" }));
+    expect(codes(call(0, 0, 80 * K), ...side, call(10, 0, 85 * K))).toContain("idle-cache-rewrite");
+  });
+
+  test("work with caching off is work", () => {
+    const uncached = [3, 6, 9].map((m) =>
+      assistantEvent({ uuid: `raw${m}`, timestamp: at(m), usage: { input_tokens: 900 } }),
+    );
+    const w = waste(call(0, 0, 80 * K), ...uncached, call(12, 0, 85 * K));
+    // Neither a pause nor another model: no cause is claimed.
+    expect(w).toMatchObject({ rewrites: 1, idleRewrites: 0, switchRewrites: 0 });
   });
 });
 

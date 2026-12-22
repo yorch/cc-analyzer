@@ -201,6 +201,18 @@ export function seriesTotal(daily: DayRow[], metric: BurnMetric): number {
   );
 }
 
+/**
+ * Average height of a burn chart's bars. Not `seriesTotal` over the bucket count:
+ * a session active on four days is in four bars but once in the total. A small
+ * session average keeps one decimal, since 1.5 a day is neither 1 nor 2.
+ */
+export function seriesAverage(values: number[], metric: BurnMetric): number {
+  if (values.length === 0) return 0;
+  const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
+  if (metric !== "sessions") return mean;
+  return mean < 100 ? Math.round(mean * 10) / 10 : Math.round(mean);
+}
+
 export function metricValue(p: SeriesPoint, metric: BurnMetric): number {
   if (metric === "cost") return p.cost;
   if (metric === "sessions") return p.sessions;

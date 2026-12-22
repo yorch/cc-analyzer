@@ -92,7 +92,7 @@ Domain terms used throughout `cc-analyzer` and this wiki, grounded in the code t
 
 **Cache efficiency** — How well cache-write spend pays off. The Insights view ranks projects and sessions by **cache waste**: the estimated extra cost of cache rewrites (below) plus writes nothing read back ([src/core/stats.ts:L1-L60](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/stats.ts#L1-L60)).
 
-**Cache rewrite** — A call that wrote to the prompt cache what an earlier call of the same chain and model had already cached, after the cache expired (*idle*) or because the start of the prompt changed. A compaction, a model switch and new content are not rewrites ([src/core/cache-rewrites.ts](https://github.com/yorch/cc-analyzer/blob/main/src/core/cache-rewrites.ts)).
+**Cache rewrite** — A call that wrote to the prompt cache what an earlier call of the same chain and model had already cached, after the conversation paused for longer than the cache lives (*idle*), after another model was in use for that long, or because the start of the prompt changed. A compaction, the first call on another model, and new content, also after a rewind, are not rewrites ([src/core/cache-rewrites.ts](https://github.com/yorch/cc-analyzer/blob/main/src/core/cache-rewrites.ts)).
 
 **Estimated cost** — A cost flagged approximate because the price was borrowed from a related model (not an exact table entry), or a fast-mode multiplier is unknown, or could not be priced. Exempt: a call with zero tokens in every category (e.g. Claude Code's `<synthetic>` error stubs) is never flagged, since a $0 result is exact under any pricing table.
 

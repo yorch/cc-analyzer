@@ -27,7 +27,12 @@ import {
   spendByProject,
   streaks,
 } from "../../src/core/stats.ts";
-import { bucketSeries, fillDailyGaps, seriesTotal } from "../../src/core/stats-types.ts";
+import {
+  bucketSeries,
+  fillDailyGaps,
+  seriesAverage,
+  seriesTotal,
+} from "../../src/core/stats-types.ts";
 import { tempClaudeDir } from "../helpers/claude-dir.ts";
 import { assistantEvent, promptEvent } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
@@ -173,6 +178,16 @@ describe("spend by the day of the call", () => {
     expect(bucketSeries(filled, "month").map((m) => m.sessions)).toEqual([1, 2]);
     expect(seriesTotal(daily, "sessions")).toBe(2);
     expect(seriesTotal(filled, "cost")).toBeCloseTo(portfolioSummary(db).cost, 9);
+    // The average is that of the bars, not of the sessions: 2 + 1 over two weeks.
+    expect(seriesAverage([2, 1], "sessions")).toBe(1.5);
+  });
+
+  test("the burn average describes the bars", () => {
+    expect(seriesAverage([3, 3, 3, 3], "sessions")).toBe(3);
+    expect(seriesAverage([1, 0, 0], "sessions")).toBe(0.3);
+    expect(seriesAverage([100, 201], "sessions")).toBe(151);
+    expect(seriesAverage([1, 0.5], "cost")).toBe(0.75);
+    expect(seriesAverage([], "sessions")).toBe(0);
   });
 
   test("repeats a changed session and drops a deleted one with it", async () => {

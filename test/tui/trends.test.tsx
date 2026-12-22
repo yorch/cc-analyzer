@@ -42,6 +42,32 @@ describe("TrendsView", () => {
     unmount();
   });
 
+  test("the sessions average describes the bars, not the once-counted total", async () => {
+    const long = openDb(":memory:");
+    for (const path of ["a", "b", "c"]) {
+      insert(long, path, "2026-07-01", "2026-07-01T12:00:00.000Z", 4);
+      for (const day of ["2026-07-02", "2026-07-03", "2026-07-04"]) {
+        long
+          .query(
+            `INSERT INTO session_usage SELECT path, ?, hour, model, api_calls, input_tokens,
+               output_tokens, cache_write_5m, cache_write_1h, cache_read, cost_input, cost_output,
+               cost_cache_write, cost_cache_read, cost_total, sidechain_calls, sidechain_cost,
+               cache_waste FROM session_usage WHERE path = ? AND day = '2026-07-01'`,
+          )
+          .run(day, path);
+      }
+    }
+    const { stdin, lastFrame, unmount } = render(
+      <TrendsView db={long} columns={120} rows={30} isActive onBack={noop} />,
+    );
+    stdin.write("m"); // cost → tokens
+    await waitForFrame(lastFrame, "tokens");
+    stdin.write("m"); // tokens → sessions
+    await waitForFrame(lastFrame, "3 total");
+    expect(lastFrame()).toContain("3 total · peak 3 (2026-07-01) · 3/day avg");
+    unmount();
+  });
+
   test("g cycles granularity; 2 switches to the heatmap; m toggles its metric", async () => {
     const { stdin, lastFrame, unmount } = render(
       <TrendsView db={db} columns={120} rows={30} isActive onBack={noop} />,

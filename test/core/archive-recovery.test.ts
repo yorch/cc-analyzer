@@ -6,7 +6,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -308,6 +307,13 @@ describe("an unavailable archive", () => {
   for (const [how, leave] of [
     ["missing", () => {}],
     ["an empty mount point", () => mkdirSync(repo)],
+    [
+      "a mount point with a stray file",
+      () => {
+        mkdirSync(repo);
+        writeFileSync(join(repo, ".DS_Store"), "x");
+      },
+    ],
   ] as const) {
     test(`${how}: rows and aliases stay, indexing goes on, nothing is created`, async () => {
       put("kept");
@@ -339,7 +345,7 @@ describe("an unavailable archive", () => {
         expect(calls()).toBe(before + before / 2);
       }
       // No second repository was started where the real one is expected.
-      expect(existsSync(repo) ? readdirSync(repo) : []).toEqual([]);
+      expect(existsSync(join(repo, ".git"))).toBe(false);
 
       rmSync(repo, { recursive: true, force: true });
       renameSync(away(), repo);

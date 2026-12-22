@@ -11,7 +11,7 @@ import { buildContextSeries } from "./chart-series.ts";
 import { formatUSD, pct } from "./format-shared.ts";
 import { CORRECTION_CAVEAT, THRASH_REREAD_MIN, THRASH_STREAK_MIN } from "./stats-types.ts";
 
-/** Rewrites with no idle gap: three in a row are a pattern, where one or two can
+/** Rewrites no expired cache explains: three in a row are a pattern, where one or two can
  * be a changed tool list or system prompt. A session's scattered ones are named
  * only once they add up to a dollar and a twentieth of its cost. */
 const REWRITE_RUN_MIN = 3;
@@ -44,6 +44,7 @@ export type SessionDiagnosticCode =
   | "context-pressure"
   | "context-jump"
   | "idle-cache-rewrite"
+  | "model-switch-cache-rewrite"
   | "sustained-cache-rewrite"
   | "post-compaction-refill"
   | "turn-cost-concentration"
@@ -152,8 +153,22 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
     });
   }
 
-  const cold = waste.rewrites - waste.idleRewrites;
-  const coldCost = waste.rewriteCost - waste.idleRewriteCost;
+  if (waste.switchRewrites > 0) {
+    const n = waste.switchRewrites;
+    diagnostics.push({
+      code: "model-switch-cache-rewrite",
+      severity: n >= 2 ? "warning" : "info",
+      title: "Going back to an earlier model re-wrote its cache",
+      evidence: `${n} call${n === 1 ? "" : "s"} returned to a model (or speed) whose prompt cache had expired while another one was in use, and re-wrote ${waste.switchRewriteTokens.toLocaleString()} already cached tokens${extra(waste.switchRewriteCost)}.`,
+      action:
+        "Every model has its own cache. Stay on one through a long session, or give the other model's part to a subagent or a separate session.",
+      turnIndex: analysis.turns.find((t) => t.apiCalls.some((c) => c.cacheRewrite?.switched))
+        ?.index,
+    });
+  }
+
+  const cold = waste.rewrites - waste.idleRewrites - waste.switchRewrites;
+  const coldCost = waste.rewriteCost - waste.idleRewriteCost - waste.switchRewriteCost;
   const run = waste.worstRun;
   if (
     run &&
