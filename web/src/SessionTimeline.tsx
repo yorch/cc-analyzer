@@ -1,7 +1,15 @@
 import { type MouseEvent, memo, type PointerEvent, useMemo, useState } from "react";
 import { EmptyNotice } from "./AsyncNotice.tsx";
 import { pct, type SessionAnalysis, shareOf, type Turn } from "./api.ts";
-import { ChartTip, TipHead, TipRow, useEscape } from "./chart-hover.tsx";
+import {
+  ChartTip,
+  claimClick,
+  TipHead,
+  TipRow,
+  useEscape,
+  useOutsideClick,
+} from "./chart-hover.tsx";
+import { nextTip, type Tip, type TipEvent } from "./chart-pin.ts";
 import { maxOf, minOf } from "./extent.ts";
 import { duration, usd } from "./format.ts";
 import { type LaneDot, mergeLaneDots } from "./timeline-dots.ts";
@@ -86,6 +94,9 @@ interface TimelineHover {
   y: { top: number } | { bottom: number };
 }
 
+const sameTarget = (a: TimelineHover, b: TimelineHover) =>
+  a.lane === b.lane && a.dot?.x === b.dot?.x;
+
 /** Gantt: one lane per turn across the session's wall clock; dots are API
  * calls (teal = sidechain, red ring = a tool error inside the call). */
 export function SessionTimeline({ a }: { a: SessionAnalysis }) {
@@ -152,25 +163,26 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
     [shown, t0],
   );
   const values = useMemo(() => shown.map((t) => t.turn.cost.total), [shown]);
-  const [hover, setHover] = useState<TimelineHover | null>(null);
-  const [pinned, setPinned] = useState(false);
-  const clear = () => {
-    setHover(null);
-    setPinned(false);
-  };
+  const [hover, setHover] = useState<Tip<TimelineHover> | null>(null);
+  const pinned = hover?.pinned === true;
+  // The tooltip tracks the pointer, so a move within one point still updates.
+  const apply = (event: TipEvent<TimelineHover>) =>
+    setHover((prev) => nextTip(prev, event, sameTarget, true));
+  const clear = () => apply({ type: "dismiss" });
   useEscape(hover !== null, clear);
+  useOutsideClick(pinned, setHover, clear);
 
   if (timed.length === 0) return <EmptyNotice>No timed turns in this session.</EmptyNotice>;
 
   const heightPx = shown.length * LANE_PX + PAD_PX * 2;
   const H = heightPx * scale;
-  const locate = (e: MouseEvent<SVGSVGElement>) => {
+  const locate = (e: MouseEvent<SVGSVGElement>): TimelineHover | undefined => {
     const svg = e.currentTarget.getBoundingClientRect();
     const box = e.currentTarget.closest(".chart-wrap")?.getBoundingClientRect();
     if (!box || svg.width === 0) return;
     const i = Math.floor((e.clientY - svg.top - PAD_PX) / LANE_PX);
     const lane = lanes[i];
-    if (!lane) return setHover(null);
+    if (!lane) return;
     const px = (e.clientX - svg.left) * scale;
     let dot: LaneDot | null = null;
     for (const d of lane.dots) {
@@ -178,26 +190,26 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
       if (reach <= DOT_REACH_PX * scale && (!dot || reach < Math.abs(dot.x - px))) dot = d;
     }
     const top = e.clientY - box.top;
-    setHover({
+    return {
       lane: i,
       dot,
       left: e.clientX - box.left,
       boxWidth: box.width,
       y: top < box.height / 2 ? { top: top + LANE_PX } : { bottom: box.height - top + LANE_PX },
-    });
+    };
+  };
+  const move = (e: PointerEvent<SVGSVGElement>) => {
+    const at = locate(e);
+    apply(at ? { type: "move", at } : { type: "leave" });
   };
   const bind = {
-    onPointerMove: (e: PointerEvent<SVGSVGElement>) => {
-      if (!pinned) locate(e);
-    },
-    onPointerLeave: () => {
-      if (!pinned) setHover(null);
-    },
+    onPointerMove: move,
+    onPointerDown: move,
+    onPointerLeave: () => apply({ type: "leave" }),
     // Click (or tap) holds the tooltip, as on the other charts.
     onClick: (e: MouseEvent<SVGSVGElement>) => {
-      if (pinned) return clear();
-      locate(e);
-      setPinned(true);
+      claimClick(e, setHover);
+      apply({ type: "tap", at: locate(e) });
     },
   };
   const lane = hover ? lanes[hover.lane] : undefined;

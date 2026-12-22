@@ -1621,6 +1621,25 @@ p.muted {
   backdrop-filter: blur(12px);
   scrollbar-width: thin;
 }
+/* A focused control must not end up under the sticky section tabs (tab strip
+   plus its border: 51px, 62px with the phone-sized buttons), nor under a data
+   table's sticky header. On a short screen (a zoomed desktop) the tabs would
+   eat a fifth of the page, so they scroll away instead. Sideways clearance is
+   keep-focus-visible.ts. */
+html:has(.view-nav) {
+  scroll-padding-top: 72px;
+}
+.chart-data .tablewrap {
+  scroll-padding-top: 44px;
+}
+@media (max-height: 500px) {
+  .view-nav {
+    position: static;
+  }
+  html:has(.view-nav) {
+    scroll-padding-top: 0;
+  }
+}
 .view-nav button {
   flex: 0 0 auto;
   padding: 7px 12px;
@@ -2162,6 +2181,12 @@ button.legend-item.interactive {
   height: 2px;
   border-radius: 1px;
 }
+/* The one thing in a tooltip that can be pressed (a tapped scatter point). */
+.chart-tip a {
+  display: inline-block;
+  padding-block: 6px;
+  pointer-events: auto;
+}
 .chart-tip .tip-note {
   color: var(--muted);
   font-size: 10px;
@@ -2407,6 +2432,107 @@ label:has(> input[type="checkbox"]) {
    outweighs the shared [tabindex]:focus-visible ring, which would frame the page. */
 #main-content:focus {
   outline: none;
+}
+
+/* Windows contrast themes replace author colors, which erased every selected
+   state, swatch, bar and heat cell. Selection uses the system highlight pair;
+   `forced-color-adjust: none` is only where the color or shade is the data (or
+   where a system color needs it to survive). Charts are SVG, which keeps its
+   series colors; their axes and guides follow the system here. */
+@media (forced-colors: active) {
+  .seg button.active,
+  .tabs [role="tab"][aria-selected="true"],
+  .view-nav button.active,
+  .masthead-nav a.active,
+  .tablewrap .skillrow.sel > td,
+  .tablewrap .skillrow.sel > td:first-child {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  /* A transparent underline is painted here, which underlined every tab. */
+  .tabs button:not([aria-selected="true"]) {
+    border-color: Canvas;
+  }
+  .skillrow.sel > td * {
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline-color: CanvasText;
+  }
+
+  /* The shade of a cell is its value: one system color at the same opacity. */
+  .heat-cell,
+  .cal-swatch {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .heat-cell.empty,
+  .cal-swatch.empty {
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px GrayText;
+  }
+  .heat-cell:hover {
+    outline-color: Highlight;
+  }
+  .cal-cell {
+    fill: Canvas;
+    stroke: GrayText;
+  }
+  .cal-cell.on {
+    fill: CanvasText;
+    stroke: none;
+  }
+  .cal-cell:hover {
+    outline-color: Highlight;
+  }
+
+  /* Here the hue names the series. */
+  .legend-swatch,
+  .chart-tip .tip-key {
+    forced-color-adjust: none;
+  }
+
+  /* A bar's length is the value; no series color needed. */
+  .bar {
+    forced-color-adjust: none;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px GrayText;
+  }
+  .bar > span {
+    background: CanvasText;
+  }
+
+  .y-grid,
+  .ctx-limit,
+  .tl-turn {
+    stroke: GrayText;
+  }
+  .tl-turn {
+    fill: GrayText;
+  }
+  .y-tick-bg {
+    fill: Canvas;
+  }
+  .y-tick,
+  .cal-month,
+  .tl-label {
+    fill: CanvasText;
+  }
+  .chart-cross,
+  .chart-cross.pinned,
+  .dot.active,
+  .scatter .dot.unlinked {
+    stroke: CanvasText;
+  }
 }
 
 /* ---------------------------------------------------------------- utilities
