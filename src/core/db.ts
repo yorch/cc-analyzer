@@ -499,3 +499,13 @@ export function openDb(
     return replaceDamagedIndex(path, warn);
   }
 }
+
+/** A JSON column, or `fallback` when it is empty or damaged. */
+export function parseJson<T>(s: string | null | undefined, fallback: T): T {
+  if (!s) return fallback;
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return fallback;
+  }
+}

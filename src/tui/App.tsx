@@ -36,7 +36,7 @@ import { Text } from "./components/Text.tsx";
 import { HelpOverlay } from "./components/ui.tsx";
 import { isFilterTyping } from "./inputGuard.ts";
 import { keyIndex } from "./keys.ts";
-import { InsightsView } from "./screens/InsightsView.tsx";
+import { type InsightsLevel, InsightsView } from "./screens/InsightsView.tsx";
 import { ProjectsView } from "./screens/ProjectsView.tsx";
 import { SessionDetailScreen } from "./screens/SessionDetailScreen.tsx";
 import { SessionListView } from "./screens/SessionListView.tsx";
@@ -54,6 +54,20 @@ interface Props {
   pricing: PricingTable;
   indexStatus?: IndexStatus;
 }
+
+/** Keys of a filterable list. */
+const listHints = (inside: boolean) =>
+  `type filter · tab sort · ↑↓ move · ↵ open · esc ${inside ? "back" : "menu"} · / search`;
+
+const INSIGHTS_HINTS: Record<InsightsLevel, string> = {
+  // Last hints go first on a small terminal, and nothing else there says that the
+  // findings exist.
+  projects: `→ findings · ${listHints(false)}`,
+  drilled: listHints(true),
+  "finding-list": "type filter · ↑↓ move · ↵ open · esc back · / search",
+  "finding-text": "↑↓ scroll · esc back · / search",
+  "finding-sessions": listHints(true),
+};
 
 type View = "portfolio" | "projects" | "sessions" | "insights" | "trends" | "tools";
 const VIEW_KEYS: View[] = ["portfolio", "projects", "sessions", "insights", "trends", "tools"];
@@ -133,8 +147,8 @@ export function App({ db, pricing, indexStatus }: Props) {
   const [drillSessions, setDrillSessions] = useState<IndexedSession[]>([]);
   const [openSession, setOpenSession] = useState<IndexedSession | null>(null);
   const closeSession = useCallback(() => setOpenSession(null), []);
-  // The Insights view drills on its own; the App only needs to label esc.
-  const [insightsDrilled, setInsightsDrilled] = useState(false);
+  // The Insights view drills on its own; the App only needs to label its keys.
+  const [insightsLevel, setInsightsLevel] = useState<InsightsLevel>("projects");
   const { exit } = useApp();
   const [help, setHelp] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -311,9 +325,9 @@ export function App({ db, pricing, indexStatus }: Props) {
         ? "tab/1·2·3·4 panel · m metric · g granularity · esc menu · / search"
         : view === "tools"
           ? "tab/1·2·3·4 panel · s sort · ↑↓ scroll · esc menu · / search"
-          : `type filter · tab sort · ↑↓ move · ↵ open${view === "insights" && !insightsDrilled ? " · → findings" : ""} · esc ${
-              drill || insightsDrilled ? "back" : "menu"
-            } · / search`;
+          : view === "insights"
+            ? INSIGHTS_HINTS[insightsLevel]
+            : listHints(drill !== null);
 
   let body: React.ReactNode;
   if (view === "portfolio" || view === "projects") {
@@ -369,7 +383,7 @@ export function App({ db, pricing, indexStatus }: Props) {
         isActive={bodyActive}
         onOpenSession={openSessionAt}
         onBack={focusRail}
-        onDrill={setInsightsDrilled}
+        onLevel={setInsightsLevel}
       />
     );
   } else if (view === "trends") {

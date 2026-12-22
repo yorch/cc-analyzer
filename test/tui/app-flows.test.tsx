@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
@@ -8,6 +8,7 @@ import { App } from "../../src/tui/App.tsx";
 import { cells } from "../../src/tui/text.ts";
 import { tempClaudeDir } from "../helpers/claude-dir.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
+import { insertSession } from "../helpers/sessions.ts";
 import { renderTerminal } from "../helpers/terminal.ts";
 import { waitFor, waitForFrame, waitForFrameGone, writeUntil } from "../helpers/tui.ts";
 
@@ -625,5 +626,134 @@ describe("App: sessions with nothing usual to show", () => {
     t.stdin.write("q");
     await t.waitUntilExit();
     empty.close();
+  });
+});
+
+describe("App: the findings at small sizes", () => {
+  let leaky: Database;
+  let mcpConfig: string;
+  const PROJECT = "/home/dev/company/platform/one-long-project-name-that-ends-in-storefront";
+
+  beforeAll(() => {
+    // A server nobody used: a finding that only a section of the web app shows.
+    mcpConfig = join(claude.dir, ".claude.json");
+    writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { idle: { command: "idle" } } }));
+    leaky = openDb(":memory:");
+    for (let i = 0; i < 30; i++)
+      insertSession(leaky, {
+        path: `/r/projects/p/s${i}.jsonl`,
+        session_id: `s${i}`,
+        project_id: "p",
+        project_path: PROJECT,
+        project_alias: "Shopfront",
+        title: `session ${i}`,
+        cost_total: 20,
+        cost_cache_write: 15,
+        cost_cache_read: 0.1,
+        cache_waste: 14,
+        cache_write_5m: 2_000_000,
+        cache_read: 200_000,
+        turns: 10,
+        correction_turns: 3,
+        retries: 3,
+        retries_json: JSON.stringify({ Bash: 3 }),
+        tools_json: JSON.stringify({ Bash: 30 }),
+      });
+  });
+  afterAll(() => {
+    leaky.close();
+    rmSync(mcpConfig);
+  });
+
+  const open = (columns: number, rows: number): Term =>
+    renderTerminal(<App db={leaky} pricing={pricing} />, columns, rows);
+  /** The frame as one line of text, so a wrapped sentence can be looked for. */
+  const flat = (t: Term) => Bun.stripANSI(t.lastFrame()).replace(/\s+/g, " ");
+  const chrome = (t: Term, columns: number, rows: number) => {
+    expectFits(t, columns, rows);
+    expect(t.lastFrame()).toContain("◆ cc-analyzer");
+    expect(t.lastFrame()).toContain("? help");
+  };
+
+  for (const [columns, rows] of [
+    [80, 24],
+    [62, 15],
+  ] as const) {
+    test(`every line of a finding can be read (${columns}x${rows})`, async () => {
+      const t = open(columns, rows);
+      await goTo(t, "4", "→ findings");
+      await waitForFrame(t.lastFrame, "waste ↓");
+      chrome(t, columns, rows);
+      await writeUntil(t.stdin, RIGHT, t.lastFrame, (f) => !f.includes("→ findings"));
+      await settle();
+      chrome(t, columns, rows);
+      await writeUntil(t.stdin, "cache writes was", t.lastFrame, "/ cache writes was");
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "session");
+      await waitForFrame(t.lastFrame, "behind this");
+      await settle();
+      let seen = flat(t);
+      for (let i = 0; i < 40; i++) {
+        chrome(t, columns, rows);
+        t.stdin.write(DOWN);
+        await settle();
+        seen += ` ${flat(t)}`;
+      }
+      // Evidence, project and action, first to last word.
+      for (const part of [
+        "went to",
+        "Project: Shopfront",
+        "Next:",
+        "rewrite its cache.",
+        "Read:write",
+      ])
+        expect(seen).toContain(part);
+
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "Sessions with the most cache waste");
+      chrome(t, columns, rows);
+      expect(t.lastFrame()).toMatch(/❯\s+\$14\.00 session/);
+      await settle();
+      t.stdin.write(ESC);
+      await waitForFrame(t.lastFrame, "behind this");
+      await settle();
+      t.stdin.write(ESC);
+      await waitForFrame(t.lastFrame, "/ cache writes was");
+      t.unmount();
+    });
+  }
+
+  test("a finding without a session list says where to look", async () => {
+    const t = open(62, 15);
+    await goTo(t, "4", "→ findings");
+    await waitForFrame(t.lastFrame, "waste ↓");
+    await writeUntil(t.stdin, RIGHT, t.lastFrame, (f) => !f.includes("→ findings"));
+    await writeUntil(t.stdin, "setup audit", t.lastFrame, "/ setup audit");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "↑↓ scroll");
+    await settle();
+    t.stdin.write("G");
+    await waitFor(() => flat(t).includes('See "Setup audit" in cc-analyzer serve'));
+    t.unmount();
+  });
+
+  test("the findings are not offered where → does not open them", async () => {
+    const t = open(80, 24);
+    await goTo(t, "4", "opens them");
+    await settle();
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "esc back");
+    expect(t.lastFrame()).not.toContain("→");
+    t.unmount();
+  });
+
+  test("a finding is found by the project name it shows", async () => {
+    const t = open(80, 24);
+    await goTo(t, "4", "→ findings");
+    await waitForFrame(t.lastFrame, "waste ↓");
+    await writeUntil(t.stdin, RIGHT, t.lastFrame, (f) => !f.includes("→ findings"));
+    await writeUntil(t.stdin, "shopfront", t.lastFrame, "/ shopfront");
+    expect(selectedRow(t)).toContain("cache writes was");
+    t.unmount();
   });
 });

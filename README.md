@@ -312,11 +312,11 @@ project's own path. `projects` and `sessions` take `--json` for scripts.
 
 ### Sharing a session
 
-Every session can be exported as a **single-file, shareable artifact** — Markdown, standalone HTML (inline dark theme, print stylesheet) or JSON — built by the same bun-free `src/core/session-markdown.ts` so the CLI, web (`GET /api/sessions/:id/report?format=md&redact=1&transcript=1`) and TUI (`e` → `f`/`r`/`t` → `w` writes `./cc-analyzer-<id>.*`) are byte-identical. By default exports omit the transcript (opt-in with `--include-transcript`, capped at 600 items × 2000 chars, sampled charts at 300) and show file paths; add `--redact` to hide prompts, transcript bodies, title, project path and file lists for external sharing (sanitized filenames, `Content-Disposition: attachment` on the web). See the [Recipes & Use Cases](https://cc-analyzer.brnby.com/docs/10-recipes) for redacted team share, pre-standup thrash triage, post-mortem with transcript, what-if, and weekly digest recipes.
+Every session can be exported as a **single-file, shareable artifact** — Markdown, standalone HTML (inline dark theme, print stylesheet) or JSON — built by the same bun-free `src/core/session-markdown.ts` so the CLI, web (`GET /api/sessions/:id/report?format=md&redact=1&transcript=1`) and TUI (`e` → `f`/`r`/`t` → `w` writes `./cc-analyzer-<id>.*`) are byte-identical. By default exports omit the transcript (opt-in with `--include-transcript`, capped at 600 items × 2000 chars, sampled charts at 300) and show file paths; add `--redact` for external sharing: it hides prompts, transcript bodies, title, project path and file lists, numbers custom tools, MCP servers, skills, subagents and private model ids (`tool-1`, `model-1`), and keeps costs, counts, dates, session ids and the names of public models and built-in tools (sanitized filenames, `Content-Disposition: attachment` on the web). See the [Recipes & Use Cases](https://cc-analyzer.brnby.com/docs/10-recipes) for redacted team share, pre-standup thrash triage, post-mortem with transcript, what-if, and weekly digest recipes.
 
 ### Bulk export (portfolio / project / session)
 
-`cc-analyzer export` writes a **folder** (add `--zip` for `...zip`) covering all three scopes — portfolio (default), `--project <id>`, or `--session <id|path>` — in any mix of formats via `--format json,csv,md,html|all` (default `json`). It reuses the same bun-free builders as `analyze` (`session-markdown.ts`, `analyze.ts`) so the Web `GET /api/export?format=&project=&session=&redact=&split=&transcript=` and CLI are byte-identical. Output is `manifest.json` + `portfolio.json`/`project.json`/`session.json` + `sessions.json` + `sessions/<id>.json` + `markdown/<id>.md` + `html/<id>.html` + `csv/sessions.csv` + `csv/turns.csv` + `csv/models.csv`; the manifest lists the other files with their SHA-256. An existing export is replaced only with `--force`, which stops without changing anything when files it did not write are in the way. When several transcripts share one session id, the later files are named `<id>-2`, `<id>-3`, in the order of `sessions.json`. To pick one of them, pass its path or the `<id>~<tag>` reference the web UI shows; `analyze` and `doctor` accept both too. Privacy is `private` by default, `--redact` for shareable, or `--split` for both trees `private/` + `shareable/` (shareable hides prompts/transcript, title, project path, files). Add `--include-transcript` to embed the capped transcript (600×2000). Examples:
+`cc-analyzer export` writes a **folder** (add `--zip` for `...zip`) covering all three scopes — portfolio (default), `--project <id>`, or `--session <id|path>` — in any mix of formats via `--format json,csv,md,html|all` (default `json`). It reuses the same bun-free builders as `analyze` (`session-markdown.ts`, `analyze.ts`) so the Web `GET /api/export?format=&project=&session=&redact=&split=&transcript=` and CLI are byte-identical. Output is `manifest.json` + `portfolio.json`/`project.json`/`session.json` + `sessions.json` + `sessions/<id>.json` + `markdown/<id>.md` + `html/<id>.html` + `csv/sessions.csv` + `csv/turns.csv` + `csv/models.csv`; the manifest lists the other files with their SHA-256. An existing export is replaced only with `--force`, which stops without changing anything when files it did not write are in the way. When several transcripts share one session id, the later files are named `<id>-2`, `<id>-3`, in the order of `sessions.json`. To pick one of them, pass its path or the `<id>~<tag>` reference the web UI shows; `analyze` and `doctor` accept both too. Privacy is `private` by default, `--redact` for shareable, or `--split` for both trees `private/` + `shareable/` (shareable keeps the same things as `analyze --redact`; `model-1` is the same model in every file). Add `--include-transcript` to embed the capped transcript (600×2000). Examples:
 
 ```bash
 cc-analyzer export --format all --out ./export --split   # whole portfolio, both trees
@@ -657,8 +657,9 @@ choice.
 The digest includes project names and paths, skill names, and file and server
 names in the insights, and says so at the top. To send it to someone, add
 `--redact` (it works with all three forms): projects become `Project 1`,
-`Project 2` and so on, skills, MCP servers and files are replaced the same way,
-and spend, counts, dates and model names stay.
+`Project 2` and so on, skills, custom tools, MCP servers, files and private model
+ids are replaced the same way, and spend, counts, dates and public model names
+stay.
 
 The default period is the **last complete ISO week** (Monday–Sunday) — a
 half-finished current week would always read as a decline; `--week YYYY-MM-DD`
@@ -700,8 +701,9 @@ The views:
   again (after an idle gap, or because the prompt kept changing), plus writes
   nothing read back. Each row has a verdict that counts both, not only the
   read:write ratio, drilling into the leakiest sessions. Its header opens with
-  the top **portfolio insight** findings (`→` lists all of them with their
-  evidence, `↵` the sessions behind one, `↵` again opens a session), plus the portfolio **context tax** (median/p90
+  the top **portfolio insight** findings (`→` lists all of them, `↵` opens
+  one: its text, where the terminal is too small to show it beside the list, then the
+  sessions behind it, then a session), plus the portfolio **context tax** (median/p90
   tokens spent before you type) and the cheapest single model your token mix
   could have run on.
 - **Trends** — a four-panel time-series dashboard (`tab` / `1`·`2`·`3`·`4`): a
@@ -775,7 +777,7 @@ controls and says how to get full access. Everything else, transcripts and
 single-session reports included, can still be read by anyone who reaches it.
 
 To use the full app from another computer, forward the port over SSH and open
-`http://localhost:4317` there:
+`http://localhost:4317` there (with `--port`, use that number instead):
 
 ```bash
 ssh -L 4317:localhost:4317 <computer>
@@ -860,7 +862,8 @@ paint, so there is no flash of the wrong theme on load.
 The Dashboard, each project and each session have an **Export** button in the
 header: a ZIP bundle, or for a session also a single HTML, Markdown or JSON file.
 The default is **full** (it includes your prompts and paths); choose **Redacted**
-before sharing. The panel shows the equivalent CLI command.
+before sharing. The panel says what a redacted export keeps, and shows the
+equivalent CLI command.
 
 The per-session view offers:
 

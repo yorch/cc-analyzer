@@ -86,6 +86,10 @@ describe("our own marks", () => {
       "Run `cc-analyzer index` for \\*a\\|b\\*",
     );
   });
+  test("mdProse lets no line break end a code span early", () => {
+    for (const nl of ["\r", "\n", "\r\n"])
+      expect(mdProse(`_\`${nl}<!-- x \``)).toBe("\\_\\` \\<!-- x \\`");
+  });
   test("code spans and fences hold any text", () => {
     for (const s of ["a`b", "``", "x\\y", "<i>"])
       expect(shown(/<code>(.*)<\/code>/.exec(mdToHtml(`id ${mdCode(s)}`))?.[1] ?? "")).toBe(s);

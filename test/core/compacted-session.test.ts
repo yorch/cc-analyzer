@@ -15,6 +15,8 @@ import { buildContextSeries, buildTurnSeries } from "../../src/core/chart-series
 import { openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import { parseSessionFile } from "../../src/core/parser.ts";
+import { listIndexedProjects } from "../../src/core/queries.ts";
+import { sessionsBySignal } from "../../src/core/session-signal-query.ts";
 import { compactionUsage } from "../../src/core/stats.ts";
 import { tempClaudeDir } from "../helpers/claude-dir.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
@@ -94,7 +96,11 @@ describe("compacted session end-to-end", () => {
     expect(u.summary.totalSessions).toBe(2);
     expect(u.summary.compactions).toBe(1);
     expect(u.summary.auto).toBe(1);
-    // The SUM-able column (per-project convenience) still sees both rows.
-    expect(u.byProject[0]?.compactions).toBe(2);
+    // And so does every number a reader can compare it with.
+    expect(u.byProject[0]).toMatchObject({ compactions: 1, sessionsWithCompaction: 1 });
+    const { projectId } = u.byProject[0] as { projectId: string };
+    expect(sessionsBySignal(db, "compactions")).toMatchObject({ total: 1, sessions: 1 });
+    expect(sessionsBySignal(db, "compactions", { projectId })).toMatchObject({ total: 1 });
+    expect(listIndexedProjects(db)[0]?.compactions).toBe(1);
   });
 });

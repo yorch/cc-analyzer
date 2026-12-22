@@ -1,16 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { analyzeSession, type SessionAnalysis } from "../../src/core/analyze.ts";
 import { parseSessionText } from "../../src/core/parser.ts";
+import { bundledPricing } from "../../src/core/pricing-source.ts";
 import {
   buildSessionJsonPayload,
-  REDACT_KEPT_RECORD_KEYS,
-  REDACT_KEPT_STRING_KEYS,
+  isPublicModel,
+  modelNames,
+  REDACT_VERBATIM_KEYS,
   REDACTED,
   redactAggregate,
   redactAnalysis,
   TRANSCRIPT_MAX_BODY_CHARS,
   TRANSCRIPT_MAX_ITEMS,
 } from "../../src/core/redact.ts";
+import { sessionWhatIf } from "../../src/core/session-insights.ts";
 import { buildSessionHtml, buildSessionMarkdown } from "../../src/core/session-markdown.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { promptEvent } from "../helpers/events.ts";
@@ -46,10 +49,7 @@ async function baseAnalysis(): Promise<SessionAnalysis> {
   return a;
 }
 
-/**
- * Canarize values only for keys the redactor does not know are safe, plus all
- * record keys — so the test exercises the "unknown string field" default.
- */
+/** Every string value gets the canary, so each rule must judge the value. */
 function canarizeValues(v: unknown): unknown {
   if (typeof v === "string") return `${v}${CANARY}`;
   if (Array.isArray(v)) return v.map(canarizeValues);
@@ -58,6 +58,37 @@ function canarizeValues(v: unknown): unknown {
   }
   return v;
 }
+
+/** The fields of T that are records: their keys are data, and can be text. */
+type RecordField<T> = Exclude<
+  { [K in keyof T]-?: string extends keyof NonNullable<T[K]> ? K : never }[keyof T],
+  { [K in keyof T]-?: NonNullable<T[K]> extends readonly unknown[] | string ? K : never }[keyof T]
+>;
+
+/** Typed so that a new record in `SessionAnalysis` does not compile until it is
+ *  listed here, and then fails below until redact.ts has a rule for its keys. */
+const RECORD_FIELDS: Record<RecordField<SessionAnalysis>, true> = {
+  models: true,
+  tools: true,
+  toolErrors: true,
+  skills: true,
+  skillErrors: true,
+  skillTurnCosts: true,
+  slashCommands: true,
+  rereadCounts: true,
+  stopReasons: true,
+  permissionModes: true,
+  bashCommands: true,
+  bashErrors: true,
+  commandHeads: true,
+  commandHeadErrors: true,
+  retriesByTool: true,
+};
+const TURN_RECORD_FIELDS: Record<RecordField<SessionAnalysis["turns"][number]>, true> = {
+  toolCounts: true,
+};
+
+const verbatim = new Set<string>(REDACT_VERBATIM_KEYS);
 
 interface Hit {
   path: string;
@@ -82,13 +113,12 @@ function findCanaries(v: unknown, key = "", parentKey = "", path = "$", hits: Hi
 }
 
 describe("redactAnalysis", () => {
-  test("canary: no string survives outside the explicit allowlists", async () => {
+  test("canary: no string survives but the session id and our own vocabulary", async () => {
     const canaried = canarizeValues(await baseAnalysis()) as SessionAnalysis;
     const redacted = redactAnalysis(canaried);
     const hits = findCanaries(redacted);
-    const illegal = hits.filter((h) => !REDACT_KEPT_STRING_KEYS.has(h.key));
-    expect(illegal).toEqual([]);
-    // sanity: the allowlist is exercised (model ids etc. do survive)
+    expect(hits.filter((h) => !verbatim.has(h.key))).toEqual([]);
+    // sanity: the canary does reach the output
     expect(hits.length).toBeGreaterThan(0);
     // and the heavy hitters are gone
     const json = JSON.stringify(redacted);
@@ -97,38 +127,25 @@ describe("redactAnalysis", () => {
     }
   });
 
-  test("canary: record keys survive only in identifier-keyed records", async () => {
+  test("canary: no record key survives, and no entry is lost", async () => {
     const a = await baseAnalysis();
-    // Canarize the KEYS of every record-typed field (structural keys stay intact).
-    const recordFields = [
-      "models",
-      "tools",
-      "toolErrors",
-      "skills",
-      "skillErrors",
-      "skillTurnCosts",
-      "slashCommands",
-      "rereadCounts",
-      "stopReasons",
-      "permissionModes",
-      "bashCommands",
-      "bashErrors",
-      "commandHeads",
-      "commandHeadErrors",
-      "retriesByTool",
-    ] as const;
-    const rec = a as unknown as Record<string, Record<string, unknown>>;
-    for (const f of recordFields) {
-      rec[f] = Object.fromEntries(Object.entries(rec[f] ?? {}).map(([k, v]) => [k + CANARY, v]));
-    }
+    const plant = (target: object, fields: object) => {
+      const rec = target as Record<string, Record<string, unknown>>;
+      for (const f of Object.keys(fields)) {
+        const entries = Object.entries(rec[f] ?? {});
+        const planted = entries.map(([k, v]) => [k + CANARY, v]);
+        rec[f] = Object.fromEntries([...entries, ...planted]);
+      }
+    };
+    plant(a, RECORD_FIELDS);
+    for (const t of a.turns) plant(t, TURN_RECORD_FIELDS);
     const out = redactAnalysis(a);
-    const hits = findCanaries(out).filter((h) => h.kind === "key");
-    expect(hits.length).toBeGreaterThan(0);
-    for (const h of hits) expect(REDACT_KEPT_RECORD_KEYS.has(h.parentKey)).toBe(true);
+    expect(findCanaries(out)).toEqual([]);
     expect(out.bashCommands).toEqual({});
     expect(out.commandHeads).toEqual({});
-    expect(Object.keys(out.skills)).toEqual(["skill-1"]);
-    expect(Object.keys(out.skillTurnCosts)).toEqual(["skill-1"]);
+    expect(Object.keys(out.skills)).toEqual(["skill-1", "skill-2"]);
+    for (const f of ["models", "tools", "toolErrors", "skillTurnCosts"] as const)
+      expect(Object.values(out[f])).toEqual(Object.values(a[f]));
   });
 
   test("keeps numeric metrics, tool names, model ids, timestamps; blanks text", async () => {
@@ -227,8 +244,7 @@ describe("buildSessionJsonPayload", () => {
       transcript: items,
       parseErrors: 1,
     }) as { transcript: TranscriptItem[] };
-    const illegal = findCanaries(p).filter((h) => !REDACT_KEPT_STRING_KEYS.has(h.key));
-    expect(illegal).toEqual([]);
+    expect(findCanaries(p).filter((h) => !verbatim.has(h.key))).toEqual([]);
     expect(p.transcript.every((t) => t.body === REDACTED)).toBe(true);
   });
 
@@ -241,13 +257,18 @@ describe("buildSessionJsonPayload", () => {
 
 describe("user-authored config names", () => {
   const MCP = "acme-payroll-db";
+  const MCP_HALF = "acme-lookup-salary";
+  const TOOL = "AcmeDeployTool";
+  const ARN = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/acme-prof";
+  const GATEWAY = "acme-gateway/claude-opus-4-7";
   const AGENT = "acme-secret-agent";
   const BOGUS = "bogus-trigger-acme-xyz";
 
   async function leaky(): Promise<SessionAnalysis> {
     const a = await baseAnalysis();
-    const tool = `mcp__${MCP}__query`;
-    a.tools = { ...a.tools, [tool]: 3 };
+    const tool = `mcp__${MCP}__${MCP_HALF}`;
+    const twin = `${tool}-2`;
+    a.tools = { ...a.tools, [tool]: 3, [twin]: 4, [TOOL]: 5 };
     a.toolErrors = { ...a.toolErrors, [tool]: 1 };
     a.retriesByTool = { ...a.retriesByTool, [tool]: 1 };
     const t0 = a.turns[0];
@@ -258,7 +279,19 @@ describe("user-authored config names", () => {
         tool,
         label: tool,
       } as unknown as TurnStepLike);
+      t0.apiCalls[0]?.steps.push({
+        kind: "tool",
+        tool: TOOL,
+        label: TOOL,
+      } as unknown as TurnStepLike);
+      t0.models = [ARN];
+      if (t0.apiCalls[0]) t0.apiCalls[0].model = ARN;
     }
+    const [usage] = Object.values(a.models);
+    if (!usage) throw new Error("fixture has no model");
+    a.models = { ...a.models, [ARN]: { ...usage, apiCalls: 7 }, [GATEWAY]: usage };
+    for (const u of a.usageByHour) u.model = GATEWAY;
+    a.pricingGaps = [{ model: ARN, quality: "unpriced", cost: 0, tokens: 9 }];
     a.subagents = ["Explore", AGENT];
     a.sidechainBursts = [
       { subagentType: AGENT, agentId: "a1", apiCalls: 1, cost: 1, tokens: a.totals.tokens },
@@ -274,23 +307,65 @@ describe("user-authored config names", () => {
   test("none survive in JSON, markdown or HTML; stable aliases; allowlisted enums kept", async () => {
     const a = await leaky();
     const r = redactAnalysis(a);
-    expect(r.tools["mcp__mcp-server-1__query"]).toBe(3);
-    expect(r.toolErrors["mcp__mcp-server-1__query"]).toBe(1);
-    expect(r.turns[0]?.toolCounts["mcp__mcp-server-1__query"]).toBe(2);
+    // Numbered over all tools, so no two share a name.
+    expect(r.tools["tool-1"]).toBe(5);
+    expect(r.tools["mcp__mcp-server-1__tool-2"]).toBe(3);
+    expect(r.tools["mcp__mcp-server-1__tool-3"]).toBe(4);
+    expect(r.toolErrors["mcp__mcp-server-1__tool-2"]).toBe(1);
+    expect(r.turns[0]?.toolCounts["mcp__mcp-server-1__tool-2"]).toBe(2);
+    expect(Object.keys(r.models)).toEqual([
+      ...Object.keys(a.models).slice(0, -2),
+      "model-2",
+      "model-1",
+    ]);
+    expect(r.models["model-2"]?.apiCalls).toBe(7);
+    expect(r.turns[0]?.models).toEqual(["model-2"]);
+    expect(r.usageByHour[0]?.model).toBe("model-1");
+    expect(r.pricingGaps[0]?.model).toBe("model-2");
     expect(r.subagents).toEqual(["Explore", "agent-1"]);
     expect(r.sidechainBursts.map((b) => b.subagentType)).toEqual(["agent-1", "Explore"]);
     expect(r.compactions[0]?.trigger).toBe(REDACTED);
     expect(Object.keys(r.stopReasons).sort()).toEqual([REDACTED, "end_turn"].sort());
     expect(Object.keys(r.permissionModes).sort()).toEqual([REDACTED, "default"].sort());
     expect(r.versions).toEqual(["2.1.0", REDACTED]);
-    const outputs = [
-      JSON.stringify(buildSessionJsonPayload(a, { redact: true })),
-      buildSessionMarkdown(a, { redact: true }),
-      buildSessionHtml(a, { redact: true }),
-    ];
-    for (const out of outputs) {
-      for (const leak of [MCP, AGENT, BOGUS]) expect(out).not.toContain(leak);
+    const whatIf = sessionWhatIf(a.models, {
+      ...pricing,
+      [ARN]: pricing["claude-opus-4-7"] as never,
+    });
+    expect(whatIf.rows.map((w) => w.model)).toContain(ARN);
+    const transcript = [TOOL, `mcp__${MCP}__${MCP_HALF}`].map(
+      (label, index): TranscriptItem => ({
+        index,
+        turnIndex: 0,
+        role: "assistant",
+        kind: "tool_use",
+        label,
+        body: "acme",
+      }),
+    );
+    const opts = { redact: true, whatIf, includeTranscript: true, transcript };
+    for (const out of [
+      JSON.stringify(buildSessionJsonPayload(a, opts)),
+      buildSessionMarkdown(a, opts),
+      buildSessionHtml(a, opts),
+    ]) {
+      expect(out).not.toMatch(/acme|123456789012/i);
+      expect(out).not.toContain(BOGUS);
+      for (const name of ["mcp__mcp-server-1__tool-2", "tool-1", "model-1", "model-2"])
+        expect(out).toContain(name);
+      expect(out).toContain("claude-opus-4-7");
     }
+  });
+
+  test("a name from the price list, or a field's name, is no reason to lose a number", async () => {
+    const a = await baseAnalysis();
+    const [usage] = Object.values(a.models);
+    a.models = { "gpt-9": usage as never, commandHeads: usage as never };
+    a.skills = { commandHeads: 3 };
+    a.skillTurnCosts = { commandHeads: { turns: 2, cost: 1 } };
+    const r = redactAnalysis(a, modelNames({ "gpt-9": pricing["claude-opus-4-7"] as never }));
+    expect(r.models).toEqual({ "gpt-9": usage as never, "model-1": usage as never });
+    expect(r.skillTurnCosts).toEqual({ "skill-1": { turns: 2, cost: 1 } });
   });
 
   test("built-in agent types and auto trigger survive", async () => {
@@ -305,4 +380,34 @@ test("typed skill names are anonymized and re-read paths dropped", async () => {
   const out = redactAnalysis(await baseAnalysis());
   expect(out.slashCommands).toEqual({ "skill-1": 1, "skill-2": 2 });
   expect(out.rereadCounts).toEqual({});
+});
+
+test("published model ids are public; anything around or beside them is not", () => {
+  const known = [
+    ...Object.keys(bundledPricing),
+    "<synthetic>",
+    "claude-opus-4-7[1m]",
+    "claude-opus-4-7@20260416",
+    "claude-3-5-sonnet-v2@20241022",
+    "claude-3-5-haiku-latest",
+    "anthropic/claude-opus-4-7",
+    "us.anthropic.claude-opus-4-7-20260416-v1:0",
+    "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "claude-2.1",
+    "claude-instant-1.2",
+  ];
+  expect(known.filter((id) => !isPublicModel(id))).toEqual([]);
+  const chosen = [
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-7-v1:0",
+    "acme/claude-opus-4-7",
+    "acme.anthropic.claude-opus-4-7",
+    "claude-opus-4-7-acme",
+    "claude-opus-4-7[acme]",
+    "claude-acme-4",
+    "claude-opus-4-7\nacme",
+    "my-deployment",
+    "123456789012",
+    "constructor",
+  ];
+  expect(chosen.filter((id) => isPublicModel(id, bundledPricing))).toEqual([]);
 });

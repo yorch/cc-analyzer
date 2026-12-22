@@ -166,7 +166,9 @@ Usage:
                                        --md/--html export full markdown/HTML; --out writes to a file
                                        (directory auto-names cc-analyzer-<id>.md/.html/.json);
                                        --include-transcript appends transcript (off by default);
-                                       --redact hides prompt/transcript text for sharing
+                                       --redact makes it shareable: costs, counts, dates,
+                                       session ids, public model and built-in tool names
+                                       stay; other text is hidden, other names numbered
   cc-analyzer doctor <id|path> [--json]
                                        Check session health and recoverability
                                        (exit 0 healthy; 1 warning or damaged; 2 usage error)
@@ -185,7 +187,8 @@ Usage:
   cc-analyzer report [--week YYYY-MM-DD] [--md|--json] [--redact]
                                        Weekly digest: last complete week vs the week before.
                                        It names projects, paths and skills; --redact replaces
-                                       them, keeping spend, counts, dates and model names
+                                       them, keeping spend, counts, dates and the names of
+                                       public models and built-in tools
   cc-analyzer export [--project <id|path>] [--session <id|path>]
                                      [--format json,csv,md,html|all] [--out <dir>]
                                      [--redact|--split] [--include-transcript] [--zip]
@@ -193,6 +196,7 @@ Usage:
                                        Export portfolio / project / session data.
                                        Formats are mixable (default json). Folder output;
                                        --zip writes a .zip, --split emits private/ + shareable/.
+                                       --redact keeps the same things as in analyze.
                                        A non-empty --out or an existing .zip is refused;
                                        --force replaces an earlier export there, and
                                        stops if other files are in the way.

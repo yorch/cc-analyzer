@@ -948,6 +948,23 @@ describe("write-route guards", () => {
     expect(((await res.json()) as { error: string }).error).toContain("ssh -L");
   });
 
+  test("the way in names the port the server really listens on", async () => {
+    const app = createApp(db, pricing, { loopbackOnly: true, readOnly: false });
+    // `Bun.serve` passes its server as the second argument; a proxy's own port is
+    // in the address the browser used.
+    const get = (path: string, server?: { port: number }) =>
+      app.request(path, { headers: { host: "localhost:8443", via: "1.1 box" } }, server);
+    const refused = async (server?: { port: number }) =>
+      ((await (await get("/api/export", server)).json()) as { error: string }).error;
+    expect(await refused({ port: 5000 })).toContain("ssh -L 5000:localhost:5000 <computer>");
+    expect(await refused({ port: 5000 })).toContain("http://localhost:5000.");
+    expect(await refused()).toContain("ssh -L <port>:localhost:<port>");
+    expect(await (await get("/api/prefs", { port: 5000 })).json()).toMatchObject({
+      readOnly: "network",
+      port: 5000,
+    });
+  });
+
   test("rejects a non-JSON content type", async () => {
     await withStateDir(async () => {
       const res = await put(api, { "content-type": "text/plain" });

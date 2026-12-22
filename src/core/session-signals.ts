@@ -52,6 +52,8 @@ interface SignalInfo {
   /** Singular and plural after a value: "12 retries". Empty for money. */
   unit: readonly [string, string];
   money?: true;
+  /** Having none of it says nothing good: it is spend, or a baseline. */
+  neutral?: true;
   /** Rows below this are not listed: the bar the rollup itself counts from. */
   min?: number;
 }
@@ -61,6 +63,7 @@ export const SIGNAL_INFO: Record<SessionSignal, SignalInfo> = {
     name: "Cost",
     title: "Most expensive sessions",
     column: "Cost",
+    neutral: true,
     unit: ["", ""],
     money: true,
   },
@@ -113,12 +116,14 @@ export const SIGNAL_INFO: Record<SessionSignal, SignalInfo> = {
     name: "First-call tokens",
     title: "Sessions with the heaviest first call",
     column: "First-call tokens",
+    neutral: true,
     unit: ["token on the first call", "tokens on the first call"],
   },
   subagents: {
     name: "Subagent cost",
     title: "Sessions with the most subagent cost",
     column: "Subagents",
+    neutral: true,
     unit: ["", ""],
     money: true,
   },
@@ -290,6 +295,11 @@ export function signalDetail(signal: SessionSignal, row: SignalSession): string 
   if (row.names && row.names.length > 0) parts.push(row.names.join(", "));
   return parts.join(" · ");
 }
+
+/** Why a ranked list is empty although its scope holds sessions. */
+export const signalEmptyText = (signal: SessionSignal, scanned: number): string =>
+  `None of the ${plural(scanned, "session")} here has any ${SIGNAL_INFO[signal].name.toLowerCase()}.` +
+  (SIGNAL_INFO[signal].neutral ? "" : " That is good news.");
 
 /** Which slice of the portfolio a list covers, read beside the finding (which
  *  names the project) or the project's own heading. */

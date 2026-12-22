@@ -334,7 +334,10 @@ ceiling). Compaction records carry the boundary event's `uuid`;
 `compactionUsage()` filters every category through `dedupeCompactions()`
 portfolio-wide, so a copied session file (or continuation edge case) never
 counts one compaction twice — the `compactions` INT column stays a per-row
-SUM-able convenience (schema v8 forces the rebuild that backfills uuids).
+convenience that counts copies (schema v8 forces the rebuild that backfills uuids).
+`ownCompactions()` (`compactions.ts`) decides which row a shared record counts for, and every
+portfolio count reads it: the rollup and its project rows, the project list, and the ranked session
+list. A record a continuation inherited gives way to the session it happened in.
 Subagents compact too (`compact_boundary` with `isSidechain`): those compactions
 are captured and counted but never marked on the main-chain context chart —
 they compacted the subagent's own window. Continuation files copy the parent
@@ -779,7 +782,8 @@ by the number the rule cites, or `{ kind: "section", section }`. `sessionsBySign
 (`session-signals.test.ts` compares each pair), so it reuses `stats.ts` expressions such as
 `IO_TOKENS` and `idleBucketOf()`, and the indexed `cache_waste` column; the row cap never changes a total. `withTopSessions()` adds
 the first three sessions at the frontend boundary, never inside a rule. The CLI prints them as
-`cc-analyzer analyze <ref>`, the TUI opens them (`→` on Insights, `FindingsView`), and the web
+`cc-analyzer analyze <ref>`, the TUI opens them (`→` on Insights, `FindingsView`, where the text of a finding is never cut without
+a mark: `↵` opens it as a scrolling page when the pane cannot hold it), and the web
 links to `#/sessions?by=<signal>` (`/api/session-signals`) through `web/src/evidence-link.ts`. A new
 rule needs a target, and a new signal a comparison in that test. A `from`/`to` scope selects by
 start day, like the weekly error rate it comes from, and its label says "started". `redactDigest()`
@@ -1096,18 +1100,27 @@ possible.
 
 **Exports have exactly one redactor, and the server's write surface is gated.**
 `redact.ts` (bun-free) is the single source for every shareable session payload:
-`redactAnalysis()` is an **allowlist** deep walk (numbers/booleans/structure
-survive; a string survives only under a key in `REDACT_KEPT_STRING_KEYS`; record
-keys only for the records in `REDACT_KEPT_RECORD_KEYS`; command-text records are
-emptied and skill names anonymized), so a string field added to `SessionAnalysis`
-later is redacted by default — a canary test fails if a fixture string survives.
-`buildSessionJsonPayload()` and `capTranscript()`/`redactTranscript()` (600 items
+`redactSession()` is an **allowlist** deep walk (numbers/booleans/structure
+survive; a string or a record key survives only if a rule for its key passes its
+*value*; command-text records are emptied), so a string field added to
+`SessionAnalysis` later is redacted by default. Names people chose are numbered,
+1:1, so no row merges: `toolName()` keeps only `BUILTIN_TOOLS` (add new Claude Code
+tools there) and hides both halves of an MCP name; `redactModel()` keeps only
+`isPublicModel()` ids (a strict published-Claude pattern, or a key of the pricing
+table, which callers pass through `modelNames(pricing)`), because a model id is a
+free-text setting and a Bedrock ARN carries an account number. The weekly digest
+uses the same two functions. A bundle shares one `ModelNames` over all its files,
+since `models.csv` mixes sessions. Canary tests plant a string in every value and
+record key; a new record on `SessionAnalysis` does not compile there until listed.
+`buildSessionJsonPayload()` and `capTranscript()` (600 items
 × 2000 chars) feed the CLI, TUI, web export, and the Markdown/HTML builders
 identically, through one composition: `sessionExporter()` in `session-export.ts`.
+What a redacted export keeps is one sentence, `REDACTED_EXPORT_NOTE` (stats-types), printed in the
+export and wherever one is chosen.
 The weekly digest has its own allowlist in the same module: `redactDigest()` replaces
 names with numbered ones that hold within one document and **re-runs the portfolio rules
 over redacted signals** instead of editing finding text, so a rule may word its finding
-freely; a string key missing from `DIGEST_KEPT_STRING_KEYS` prints `[redacted]`, and a
+freely; a string key missing from `DIGEST_RULES` prints `[redacted]`, and a
 canary test covers every rule. Markdown is written and read by one module, `markdown.ts`
 (bun-free): every value goes through `mdText`/`mdProse`/`mdCode`/`mdFence`, whose exact
 inverse is `mdToHtml`, so never escape a cell by hand or parse Markdown elsewhere.
@@ -1149,7 +1162,7 @@ through a proxy. So is one with a proxy's header or a non-loopback `Origin`/`Ref
 (`isRemoteRequest()`), because a proxy may rewrite `Host`; one that also adds no header
 cannot be detected, which is what `--read-only` is for. A loopback page on another port
 stays local (SSH forwarding, dev proxy). `GET /api/prefs` carries the reason as `readOnly`,
-and `READ_ONLY_TEXT` (`read-only.ts`) is the one wording for the `403` and the disabled controls. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
+and `readOnlyText()` (`read-only.ts`), which names the port `Bun.serve` really listens on, is the one wording for the `403` and the disabled controls. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
 another page cannot trigger an export. Hono answers `HEAD` with the `GET` handler and drops
 the body, so `/api/export` answers it before exporting: its cleanup runs in the body stream. The SPA document's CSP (`spaCsp()` in
 `server.ts`) allows inline scripts **by hash of the served HTML**, computed after

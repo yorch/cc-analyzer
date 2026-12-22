@@ -37,7 +37,7 @@ export function mdText(raw: string): string {
  *  spans survive, everything else is literal. */
 export function mdProse(s: string): string {
   return s
-    .split(/(`[^`\n]+`)/)
+    .split(/(`[^`\r\n]+`)/)
     .map((part, i) => (i % 2 === 1 ? stripControl(part) : mdText(part)))
     .join("");
 }

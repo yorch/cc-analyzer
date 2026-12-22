@@ -48,7 +48,7 @@ import {
   sessionRefs,
   sessionRowById,
 } from "../core/queries.ts";
-import { READ_ONLY_TEXT, type ReadOnlyReason } from "../core/read-only.ts";
+import { type ReadOnlyReason, readOnlyText } from "../core/read-only.ts";
 import { type SessionExportFormat, sessionExporter } from "../core/session-export.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
 import { sanitizeFilename } from "../core/session-markdown.ts";
@@ -154,9 +154,15 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     if (!allowWrites) return "bind";
     return isRemoteRequest(c.req.raw.headers) ? "network" : undefined;
   };
+  /** `Bun.serve` hands its server to the app as the Hono env. The address the
+   *  browser used can name a proxy's port instead. */
+  const listeningPort = (c: Context): number | undefined =>
+    (c.env as { port?: number } | undefined)?.port;
   const refuseReadOnly = (c: Context): Response | undefined => {
     const reason = readOnlyReason(c);
-    return reason && c.json({ error: READ_ONLY_TEXT[reason], readOnly: reason }, 403);
+    return (
+      reason && c.json({ error: readOnlyText(reason, listeningPort(c)), readOnly: reason }, 403)
+    );
   };
 
   /** Gate for routes with side effects: refuse on a network-exposed server, and
@@ -288,7 +294,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return {
       costBasis: getCostBasis(),
       analysisModel: getAnalysisModel(),
-      ...(readOnly ? { readOnly } : {}),
+      ...(readOnly ? { readOnly, port: listeningPort(c) } : {}),
     };
   };
   api.get("/api/prefs", (c) => c.json(prefsPayload(c)));

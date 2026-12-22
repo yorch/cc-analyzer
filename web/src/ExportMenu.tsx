@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { REDACTED_EXPORT_NOTE } from "../../src/core/stats-types.ts";
 import { api, errorText } from "./api.ts";
 import { copyText } from "./clipboard.ts";
 import {
@@ -160,6 +161,7 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
               ))}
           </select>
         </label>
+        {choice.privacy !== "full" && <p className="muted export-hint">{REDACTED_EXPORT_NOTE}</p>}
         <label className="export-check">
           <input
             type="checkbox"
@@ -185,7 +187,7 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
             {msg}
           </span>
         </div>
-        {readOnly && (refused || sessionId) && <ReadOnlyNote reason={readOnly} what="ZIP export" />}
+        {readOnly && (refused || sessionId) && <ReadOnlyNote access={readOnly} what="ZIP export" />}
         <p className="muted export-hint">
           Same thing in a terminal: <code>{exportCommand({ projectId, sessionId }, choice)}</code>
         </p>

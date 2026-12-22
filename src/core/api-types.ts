@@ -133,8 +133,10 @@ export interface PrefsResponse {
   /** Persisted default model for "Analyze with Claude Code". */
   analysisModel: string;
   /** Set when this request may not save settings, start a Claude run or export in
-   *  bulk; absent with full access. See `READ_ONLY_TEXT`. */
+   *  bulk; absent with full access. See `readOnlyText`. */
   readOnly?: ReadOnlyReason;
+  /** Port `serve` listens on, for the instructions that go with `readOnly`. */
+  port?: number;
 }
 
 /** Server-computed session insights riding on `/api/sessions/:id`: the

@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { IndexedProject, IndexedSession, SessionWithProject } from "./api-types.ts";
+import { ownCompactions } from "./compactions.ts";
 import { type ProjectRefMatch, resolveProjectRef } from "./project-labels.ts";
 
 /** SQL fragments summing the two token buckets shown next to cost. */
@@ -86,14 +87,17 @@ export function listIndexedProjects(db: Database): IndexedProject[] {
         SUM(cost_total) AS cost,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens,
-        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs,
-        COALESCE(SUM(compactions), 0) AS compactions
+        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs
       FROM sessions
       GROUP BY project_id
       ORDER BY lastActivityMs DESC`,
     )
-    .all() as IndexedProject[];
-  return rows;
+    .all() as Omit<IndexedProject, "compactions">[];
+  const compactions = new Map<string, number>();
+  for (const { projectId, own } of ownCompactions(db)) {
+    compactions.set(projectId, (compactions.get(projectId) ?? 0) + own.length);
+  }
+  return rows.map((row) => ({ ...row, compactions: compactions.get(row.projectId) ?? 0 }));
 }
 
 /** Raw naming fields of one indexed project; surfaces derive their base label. */

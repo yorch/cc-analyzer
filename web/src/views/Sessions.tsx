@@ -1,3 +1,4 @@
+import { projectDisplayName } from "../../../src/core/project-labels.ts";
 import { EmptyNotice, LoadingNotice, ProjectFetchErrorNotice } from "../AsyncNotice.tsx";
 import {
   api,
@@ -11,9 +12,10 @@ import {
   type SignalSession,
   signalCaveat,
   signalDetail,
+  signalEmptyText,
   signalSummary,
 } from "../api.ts";
-import { SCOPE_PARAMS } from "../evidence-link.ts";
+import { SCOPE_PARAMS, scopeFilters, signalHref } from "../evidence-link.ts";
 import { count, plural, relTime, usd } from "../format.ts";
 import { PathText } from "../PathText.tsx";
 import { projectMatches, rootLabeller } from "../project-label.ts";
@@ -52,21 +54,25 @@ export function Sessions() {
   const [from, setFrom] = useHashParam<string>(SCOPE_PARAMS.from, "");
   const [to, setTo] = useHashParam<string>(SCOPE_PARAMS.to, "");
   const projects = useProjects();
+  const asked = { projectId, tool, version, idle, from, to };
   const { data, error, errorCause, loading, refreshing, retry } = useAsync(
-    (signal) => api.sessionSignals(by, { projectId, tool, version, idle, from, to }, signal),
+    (signal) => api.sessionSignals(by, asked, signal),
     [by, projectId, tool, version, idle, from, to],
   );
 
-  // What the list is narrowed to, as the server applied it, each with its undo.
-  const scope = data?.scope;
-  const projectName = data?.project && rootLabeller([data.project], projects.data)(data.project);
-  const filters: [string, () => void][] = [];
-  if (projectName) filters.push([projectName, () => setProject("")]);
-  if (scope?.tool) filters.push([scope.tool, () => setTool("")]);
-  if (scope?.version) filters.push([`Claude Code ${scope.version}`, () => setVersion("")]);
-  if (scope?.idle) filters.push([scope.idle, () => setIdle("")]);
-  if (scope?.from) filters.push([`started ${scope.from} or later`, () => setFrom("")]);
-  if (scope?.to) filters.push([`started ${scope.to} or earlier`, () => setTo("")]);
+  const project = error ? projects.data?.find((p) => p.projectId === projectId) : data?.project;
+  const projectName = project
+    ? rootLabeller([project], projects.data)(project)
+    : projectDisplayName(null, projectId);
+  const filters = scopeFilters(error ? asked : data?.scope, projectName);
+  const clear = {
+    projectId: setProject,
+    tool: setTool,
+    version: setVersion,
+    idle: setIdle,
+    from: setFrom,
+    to: setTo,
+  };
 
   return (
     <>
@@ -99,15 +105,19 @@ export function Sessions() {
             </option>
           ))}
         </select>
-        {filters.map(([label, clear]) => (
+        {filters.map(([field, label]) => (
           <button
-            key={label}
+            key={field}
             type="button"
             className="row-button"
-            onClick={clear}
+            onClick={() => clear[field]("")}
             title={`Remove this filter: ${label}`}
           >
-            {label} <span aria-hidden="true">×</span>
+            {/* One flex item, so a long path wraps on a phone and keeps its ×. */}
+            <span>
+              {field === "projectId" ? <PathText path={label} /> : label}{" "}
+              <span aria-hidden="true">×</span>
+            </span>
             <span className="sr-only"> (remove filter)</span>
           </button>
         ))}
@@ -121,6 +131,7 @@ export function Sessions() {
           retry={retry}
           projects={projects.data}
           label="Couldn’t load these sessions."
+          hrefOf={(id) => signalHref(by, { ...asked, projectId: id })}
         />
       )}
       {data && (
@@ -193,9 +204,7 @@ function SignalTable({
       )}
       {sort.sorted.length === 0 ? (
         <EmptyNotice>
-          {q
-            ? "No sessions match this filter."
-            : `None of the ${plural(data.scanned, "session")} here has any of this. That is good news.`}
+          {q ? "No sessions match this filter." : signalEmptyText(data.signal, data.scanned)}
         </EmptyNotice>
       ) : (
         <div className="tablewrap">

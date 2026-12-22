@@ -9,6 +9,7 @@ import {
   SESSION_SIGNALS,
   scopeLabel,
   signalDetail,
+  signalEmptyText,
   signalSummary,
 } from "../../src/core/session-signals.ts";
 import {
@@ -241,4 +242,32 @@ test("withTopSessions attaches openable sessions and leaves the finding alone", 
   // A finding from an older build carries no targets.
   const { evidenceTargets: _drop, ...old } = finding;
   expect(withTopSessions(db, [old])).toEqual([old]);
+});
+
+test("an empty list is good news only where the signal is a problem", () => {
+  expect(signalEmptyText("retries", 3)).toBe(
+    "None of the 3 sessions here has any retried tool calls. That is good news.",
+  );
+  for (const signal of ["cost", "subagents", "context-tax"] as const)
+    expect(signalEmptyText(signal, 1)).not.toContain("good news");
+});
+
+test("a compaction a continuation inherited counts for the session it happened in", () => {
+  const db = openDb(":memory:");
+  const row = (path: string, project_id: string, inherited?: true) =>
+    insertSession(db, {
+      path,
+      project_id,
+      compactions: inherited ? 0 : 1,
+      compactions_json: JSON.stringify([{ uuid: "c1", trigger: "auto", inherited }]),
+    });
+  row("/a-continuation.jsonl", "p1", true);
+  row("/b-original.jsonl", "p1");
+  row("/c-copy.jsonl", "p2");
+  expect(sessionsBySignal(db, "compactions").rows.map((r) => r.path)).toEqual([
+    "/b-original.jsonl",
+  ]);
+  expect(compactionUsage(db).summary).toMatchObject({ sessions: 1, compactions: 1, inherited: 0 });
+  expect(compactionUsage(db).byProject.map((p) => p.projectId)).toEqual(["p1"]);
+  db.close();
 });

@@ -115,7 +115,7 @@ Sources: [src/core/session-insights.ts](https://github.com/yorch/cc-analyzer/blo
 Portfolio-level, not per-session — the only artifact that is *period-scoped*.
 
 ```bash
-cc-analyzer report --md --redact | pbcopy   # for others: project, skill, server and file names replaced
+cc-analyzer report --md --redact | pbcopy   # for others: project, skill, tool, server and file names replaced
 
 cc-analyzer report --md --week 2026-07-07 | pbcopy
 # ## Claude Code weekly digest — 2026-07-07 → 2026-07-13 vs 2026-06-30 → 2026-07-06

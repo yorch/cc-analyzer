@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { SECTION_LABEL } from "../../src/core/session-signals.ts";
-import { evidenceHref, SCOPE_PARAMS, signalHref, signalUrl } from "../../web/src/evidence-link.ts";
+import {
+  evidenceHref,
+  SCOPE_PARAMS,
+  scopeFilters,
+  signalHref,
+  signalUrl,
+} from "../../web/src/evidence-link.ts";
 import { resolveHashParam } from "../../web/src/hash-param.ts";
 
 describe("evidence links", () => {
@@ -25,6 +31,15 @@ describe("evidence links", () => {
 
   test("an unscoped list carries no empty params", () => {
     expect(signalHref("cost", { projectId: undefined, tool: "" })).toBe("#/sessions?by=cost");
+  });
+
+  test("each part of a scope is a filter that can be taken off, also a malformed one", () => {
+    expect(scopeFilters({ from: "garbage", tool: "Bash", to: "" }, "")).toEqual([
+      ["tool", "Bash"],
+      ["from", "started garbage or later"],
+    ]);
+    expect(scopeFilters({ projectId: "p" }, "~/app")).toEqual([["projectId", "~/app"]]);
+    expect(scopeFilters(undefined, "")).toEqual([]);
   });
 
   test("every section has a page", () => {
