@@ -1,9 +1,14 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo } from "react";
 import { clampItemWindow, type ItemWindow, itemStarts, stepItem } from "./scroll.ts";
+import { useLive } from "./useLive.ts";
 
 export interface ItemWindowApi {
   /** The highlighted item. */
   cursor: number;
+  /** The highlighted item as of the last key press, rendered or not. For key handlers. */
+  current: () => number;
+  /** First visible row. */
+  offset: number;
   /** Whether everything fits, i.e. no position indicator is needed. */
   fits: boolean;
   step: (dir: 1 | -1) => void;
@@ -22,13 +27,16 @@ export interface ItemWindowApi {
  */
 export function useItemWindow(heights: number[], size: number): ItemWindowApi {
   const starts = useMemo(() => itemStarts(heights), [heights]);
-  const [state, setState] = useState<ItemWindow>({ cursor: 0, offset: 0 });
+  const [state, setState, read] = useLive<ItemWindow>({ cursor: 0, offset: 0 });
   const win = clampItemWindow(state, starts, size);
+  const live = () => clampItemWindow(read(), starts, size);
   return {
     cursor: win.cursor,
+    current: () => live().cursor,
+    offset: win.offset,
     fits: (starts.at(-1) ?? 0) <= size,
-    step: (dir) => setState(stepItem(win, starts, size, dir)),
-    select: (item) => setState({ cursor: item, offset: win.offset }),
+    step: (dir) => setState(stepItem(live(), starts, size, dir)),
+    select: (item) => setState({ cursor: item, offset: live().offset }),
     showFrom: (item) => setState({ cursor: item, offset: starts[item] ?? 0 }),
     rows: (render) => {
       const out: ReactNode[] = [];

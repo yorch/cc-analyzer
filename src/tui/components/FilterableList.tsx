@@ -1,8 +1,9 @@
 import { Box, useInput } from "ink";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect } from "react";
 import { setFilterTyping } from "../inputGuard.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
 import { palette, role } from "../theme.ts";
+import { useLive } from "../useLive.ts";
 import { Text } from "./Text.tsx";
 import { Empty, ScrollRange } from "./ui.tsx";
 
@@ -49,19 +50,21 @@ export function FilterableList<T>({
   onReverseSort,
   onHighlight,
 }: FilterableListProps<T>) {
-  const [query, setQuery] = useState("");
-  const [cursor, setCursor] = useState(0);
-  const [offset, setOffset] = useState(0);
+  const [query, setQuery, readQuery] = useLive("");
+  const [win, setWin, readWin] = useLive({ cursor: 0, offset: 0 });
   const size = Math.max(1, pageSize);
 
-  const q = query.toLowerCase();
-  const filtered = q ? items.filter((i) => filterText(i).toLowerCase().includes(q)) : items;
+  const matching = (text: string) => {
+    const q = text.toLowerCase();
+    return q ? items.filter((i) => filterText(i).toLowerCase().includes(q)) : items;
+  };
+  const filtered = matching(query);
   // Re-derived on every render: `items` can shrink (a stale offset would slice
   // past the end and render real rows as "(no matches)") and so can the terminal
   // (the cursor would be left below the window).
   const { cursor: activeCursor, offset: activeOffset } = clampWindow(
-    cursor,
-    offset,
+    win.cursor,
+    win.offset,
     size,
     filtered.length,
   );
@@ -82,43 +85,33 @@ export function FilterableList<T>({
     return () => setFilterTyping(false);
   }, [query, isActive]);
 
-  const reset = () => {
-    setCursor(0);
-    setOffset(0);
-  };
+  const reset = () => setWin({ cursor: 0, offset: 0 });
 
   useInput(
     (input, key) => {
+      const typed = readQuery();
+      const list = typed === query ? filtered : matching(typed);
+      const at = clampWindow(readWin().cursor, readWin().offset, size, list.length);
+      const moveBy = (delta: number) => {
+        const next = Math.max(0, Math.min(at.cursor + delta, list.length - 1));
+        setWin({ cursor: next, offset: scrollOffset(next, at.offset, size) });
+      };
       if (key.escape) {
-        if (query) {
+        if (typed) {
           setQuery("");
           reset();
         } else onBack();
         return;
       }
       if (key.return) {
-        const item = filtered[activeCursor];
+        const item = list[at.cursor];
         if (item !== undefined) onSelect(item);
         return;
       }
-      if (key.downArrow || key.upArrow) {
-        const next = Math.max(
-          0,
-          Math.min(activeCursor + (key.downArrow ? 1 : -1), filtered.length - 1),
-        );
-        setCursor(next);
-        setOffset(scrollOffset(next, activeOffset, size));
-        return;
-      }
+      if (key.downArrow || key.upArrow) return moveBy(key.downArrow ? 1 : -1);
       if (key.pageDown || key.pageUp) {
         const step = Math.max(1, size - 1);
-        const next = Math.max(
-          0,
-          Math.min(activeCursor + (key.pageDown ? step : -step), filtered.length - 1),
-        );
-        setCursor(next);
-        setOffset(scrollOffset(next, activeOffset, size));
-        return;
+        return moveBy(key.pageDown ? step : -step);
       }
       if (key.tab) {
         if (key.shift) onReverseSort?.();
@@ -127,17 +120,17 @@ export function FilterableList<T>({
       }
       if (key.backspace || key.delete) {
         // Don't lose the cursor position when there's no query to erase.
-        if (query) {
-          setQuery((cur) => cur.slice(0, -1));
+        if (typed) {
+          setQuery(typed.slice(0, -1));
           reset();
         }
         return;
       }
       // `/` and `?` open the App's search/help while the query is empty; the App
       // handles them, so the filter must not also append them (twice-handled).
-      if (!query && (input === "/" || input === "?")) return;
+      if (!typed && (input === "/" || input === "?")) return;
       if (input && !key.ctrl && !key.meta && !key.tab) {
-        setQuery((cur) => cur + input);
+        setQuery(typed + input);
         reset();
       }
     },

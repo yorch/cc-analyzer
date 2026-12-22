@@ -45,6 +45,7 @@ import { lookupSession } from "./sessionLookup.ts";
 import { AppShell, type NavEntry, shellBodyRows } from "./shell/AppShell.tsx";
 import { truncateLabel } from "./text.ts";
 import { role } from "./theme.ts";
+import { useLive } from "./useLive.ts";
 import { useTermSize } from "./useTermSize.ts";
 
 interface Props {
@@ -123,7 +124,7 @@ export function App({ db, pricing, indexStatus }: Props) {
   );
   const { columns, rows } = useTermSize();
 
-  const [view, setView] = useState<View>("portfolio");
+  const [view, setView, readView] = useLive<View>("portfolio");
   const [focus, setFocus] = useState<"rail" | "body">("body");
   const [drill, setDrill] = useState<IndexedProject | null>(null);
   const [drillSessions, setDrillSessions] = useState<IndexedSession[]>([]);
@@ -134,12 +135,12 @@ export function App({ db, pricing, indexStatus }: Props) {
   const { exit } = useApp();
   const [help, setHelp] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchInput, setSearchInput] = useState("");
+  const [searchInput, setSearchInput, readSearchInput] = useLive("");
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
 
   const moveView = (delta: number) => {
-    const idx = VIEW_KEYS.indexOf(view);
+    const idx = VIEW_KEYS.indexOf(readView());
     const next = VIEW_KEYS[Math.max(0, Math.min(idx + delta, VIEW_KEYS.length - 1))];
     if (next) setView(next);
   };
@@ -173,21 +174,21 @@ export function App({ db, pricing, indexStatus }: Props) {
         return;
       }
       if (key.return) {
-        void handleSessionSearch(searchInput);
+        void handleSessionSearch(readSearchInput());
         return;
       }
       if (key.backspace || key.delete) {
-        setSearchInput((prev) => prev.slice(0, -1));
+        setSearchInput(readSearchInput().slice(0, -1));
         return;
       }
       // Printable characters (including paste which arrives as multiple chars in quick succession)
       if (input && !key.ctrl && !key.meta && input.length === 1) {
-        setSearchInput((prev) => prev + input);
+        setSearchInput(readSearchInput() + input);
         return;
       }
       // Handle paste of multiple characters (e.g., full path)
       if (input && input.length > 1 && !key.ctrl && !key.meta) {
-        setSearchInput((prev) => prev + input);
+        setSearchInput(readSearchInput() + input);
       }
     },
     { isActive: searchOpen && !help },

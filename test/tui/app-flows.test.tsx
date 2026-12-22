@@ -213,13 +213,13 @@ describe("App: opening and closing a session", () => {
         .lastFrame()
         .split("\n")
         .findIndex((l) => l.includes("❯"));
-    await waitFor(() => row() === 6); // padding, title, margin, filter, margin, two rows
+    await waitFor(() => row() === 7); // under padding, title, margin, filter, margin and two rows
     t.stdin.write("\r");
     await waitForFrame(t.lastFrame, "charts  transcript");
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, "/ job");
     expect(t.lastFrame()).toContain("cost ↓");
-    expect(row()).toBe(6);
+    expect(row()).toBe(7);
     t.unmount();
   });
 
@@ -286,6 +286,70 @@ describe("App: opening the session on the row", () => {
     await waitForFrame(t.lastFrame, "charts  transcript");
     expect(t.lastFrame().split("\n")[1]).toContain("continued part");
     expect(t.lastFrame()).toContain("3 turns ·");
+    t.unmount();
+  });
+});
+
+describe("App: keys that arrive in one burst all count", () => {
+  const TEN = DOWN.repeat(10);
+
+  test("in the turns list, its steps, the transcript and a scrolled tab", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    await waitForFrame(t.lastFrame, "❯ #1");
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "❯ #11");
+    t.stdin.write("\u001b[A".repeat(3));
+    await waitForFrame(t.lastFrame, "❯ #8");
+    // Down, then read that turn: the transcript opens at the turn just reached.
+    t.stdin.write(`${DOWN}${DOWN}`);
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "── turn #10");
+    await settle();
+    // Four items a turn, so turn 10 starts at item 37.
+    expect(t.lastFrame()).toContain("item 37 / 80");
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "item 47 / 80");
+    t.stdin.write("s");
+    await waitForFrame(t.lastFrame, "1–");
+    await settle();
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "11–");
+    t.unmount();
+  });
+
+  test("in a filterable list, including the enter that follows", async () => {
+    const t = start(80, 40);
+    await goTo(t, "3", "sessions");
+    await writeUntil(t.stdin, "/dev/company/platform/billing", t.lastFrame, "12/42");
+    const rowOf = () =>
+      t
+        .lastFrame()
+        .split("\n")
+        .findIndex((l) => l.includes("❯"));
+    const first = rowOf();
+    t.stdin.write(TEN);
+    await waitFor(() => rowOf() === first + 10);
+    const title = (l: string) => /job \d+/.exec(l)?.[0];
+    const lines = t.lastFrame().split("\n");
+    const below = title(lines[first + 11] ?? "");
+    expect(below).toBeDefined();
+    t.stdin.write(`${DOWN}\r`);
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    expect(title(t.lastFrame().split("\n")[1] ?? "")).toBe(below);
+    t.unmount();
+  });
+
+  test("in the nav rail and the help", async () => {
+    const t = start();
+    await writeUntil(t.stdin, ESC, t.lastFrame, "switch view", { retryEvery: 300 });
+    t.stdin.write(DOWN.repeat(4));
+    await waitFor(() => /trends\s*$/.test(t.lastFrame().split("\n")[1] ?? ""));
+    t.stdin.write("?");
+    await waitForFrame(t.lastFrame, "scroll (1-");
+    await settle();
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "scroll (11-");
     t.unmount();
   });
 });
