@@ -9,7 +9,6 @@ import {
   formatTokens,
   formatUSD,
   pct,
-  truncate,
 } from "../../cli/format.ts";
 import type { SessionAnalysis } from "../../core/analyze.ts";
 import { analyzeSession } from "../../core/analyze.ts";
@@ -69,11 +68,13 @@ import {
 import type { TurnStep } from "../../core/steps.ts";
 import { buildTranscript, type TranscriptItem } from "../../core/transcript.ts";
 import { brailleChart, markerRow, sparkline } from "../charts.ts";
-import { Loading, ScrollRange } from "../components/ui.tsx";
-import { scrollOffset } from "../scroll.ts";
-import { masterWidth } from "../shell/MasterDetail.tsx";
+import { ScrollView } from "../components/ScrollView.tsx";
+import { KeyBar, Lines, Loading, ScrollRange } from "../components/ui.tsx";
+import { clampWindow } from "../scroll.ts";
+import { masterRowWidth, masterWidth } from "../shell/MasterDetail.tsx";
+import { cells, padCells, plural, truncate, wrapText } from "../text.ts";
 import { KIND_COLOR, palette, role, STEP_COLOR, STEP_ICON, selection } from "../theme.ts";
-import { usePageSize } from "../usePageSize.ts";
+import { useItemWindow } from "../useItemWindow.ts";
 import { type SortField, useSort } from "../useSort.ts";
 import { layoutMode } from "../useTermSize.ts";
 
@@ -96,11 +97,17 @@ interface Loaded {
   events: import("../../core/events.ts").SessionEvent[];
   coverage: import("../../core/events.ts").ParseCoverage | undefined;
   errors: import("../../core/parser.ts").ParseError[];
+  /** False for an orphan: only its subagent transcripts are left. */
+  parentExists: boolean;
 }
 
-/** Burst rows the summary pane shows before collapsing to "+N more". The pane
- *  is fixed-height and does not scroll, so this is a clipping guard, not a
- *  style choice — the caveats below the table must stay visible. */
+/** Rows the screen spends around the active tab: the App's padding (2), title,
+ *  vitals, tab row and footer, and the margins above the last two and the body.
+ *  Each is a single line whatever the width. */
+const SCREEN_CHROME_ROWS = 9;
+
+/** Burst rows the summary pane shows before collapsing to "+N more", so a
+ *  subagent-heavy session doesn't bury the diagnostics below the table. */
 const BURST_ROWS_SHOWN = 5;
 
 /** How many top turns the ranked turns header sums into its "top N = X%" read.
@@ -112,6 +119,12 @@ const PARETO_ROWS = 5;
  *  narrow pane; the rest are visible in `analyze`'s Context growth table. */
 const GROWTH_ENTRIES_SHOWN = 2;
 
+/** Step rows that must remain before the context-growth lines may show. */
+const MIN_STEP_ROWS = 4;
+
+/** Stable empty list, so memos keyed on a turn's steps hold when there is none. */
+const NO_STEPS: TurnStep[] = [];
+
 export function SessionDetailScreen({ session, pricing, isActive, columns, rows, onBack }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   const [mode, setMode] = useState<Mode>("turns");
@@ -120,6 +133,7 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
   // charts/turns → transcript trail. The nonce makes a repeat request a new
   // event, exactly as the web focus protocol does.
   const [selectedTurn, setSelectedTurn] = useState(0);
+  const [turnsPane, setTurnsPane] = useState<"turns" | "steps">("turns");
   const [transcriptFocus, setTranscriptFocus] = useState<{ turn: number; nonce: number } | null>(
     null,
   );
@@ -143,7 +157,10 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
         const { events, coverage, errors } = await parseSessionTree(sessionTree(source));
         const analysis = analyzeSession(events, pricing, { coverage, agentMeta: source.agentMeta });
         const transcript = buildTranscript(events);
-        if (!cancelled) setData({ analysis, transcript, events, coverage, errors });
+        if (!cancelled) {
+          const { parentExists } = source;
+          setData({ analysis, transcript, events, coverage, errors, parentExists });
+        }
       } catch (err) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
       }
@@ -216,48 +233,84 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
       </Box>
     );
   const { analysis } = data;
+  const width = columns - 2;
+  const skipped = data.errors.length;
+  const bodyRows = Math.max(1, rows - SCREEN_CHROME_ROWS - (skipped > 0 ? 1 : 0));
 
   return (
     <Box flexDirection="column" height={Math.max(1, rows - 2)} overflow="hidden">
-      <Text bold color={role.heading}>
-        {truncate(analysis.title ?? session.sessionId ?? "(untitled)", 70)}
-      </Text>
-      <SummaryBand a={analysis} />
-      <Box marginTop={1}>
-        {(["turns", "charts", "transcript", "summary", "claude", "export"] as Mode[]).map((m) => (
-          <Text key={m} {...(m === mode ? selection(true) : { color: role.muted })}>
-            {" "}
-            {m}{" "}
+      {/* The chrome never shrinks; only the tab's body gives way. */}
+      <Box flexDirection="column" flexShrink={0}>
+        <Text bold color={role.heading} wrap="truncate-end">
+          {truncate(analysis.title ?? session.sessionId ?? "(untitled)", width)}
+        </Text>
+        <SummaryBand a={analysis} />
+        {skipped > 0 && (
+          <Text color={role.error} wrap="truncate-end">
+            ! {plural(skipped, "unreadable line")} skipped, totals may be low · cc-analyzer doctor{" "}
+            {"<id>"}
           </Text>
-        ))}
+        )}
+        <Box marginTop={1} height={1} overflow="hidden">
+          {(["turns", "charts", "transcript", "summary", "claude", "export"] as Mode[]).map((m) => (
+            <Text key={m} {...(m === mode ? selection(true) : { color: role.muted })}>
+              {" "}
+              {m}{" "}
+            </Text>
+          ))}
+        </Box>
       </Box>
       <Box marginTop={1} flexGrow={1} flexDirection="column" overflow="hidden">
-        {mode === "turns" && (
-          <TurnsPane
-            a={analysis}
-            columns={columns}
-            isActive={isActive}
-            onBack={onBack}
-            onSelectTurn={setSelectedTurn}
-          />
+        {/* Hidden, not unmounted, behind the other tabs: the turn cursor, sort and
+         * expanded steps are where the reader left them. */}
+        <Box flexDirection="column" flexShrink={0} display={mode === "turns" ? "flex" : "none"}>
+          {analysis.turns.length === 0 ? (
+            <NoTurns
+              data={data}
+              isActive={isActive && mode === "turns"}
+              onBack={onBack}
+              width={width}
+            />
+          ) : (
+            <TurnsPane
+              a={analysis}
+              columns={columns}
+              rows={bodyRows}
+              isActive={isActive && mode === "turns"}
+              onBack={onBack}
+              onSelectTurn={setSelectedTurn}
+              onPane={setTurnsPane}
+            />
+          )}
+        </Box>
+        {mode === "charts" && (
+          <ScrollView height={bodyRows} isActive={isActive}>
+            <ChartsView a={analysis} columns={columns} rows={bodyRows} />
+          </ScrollView>
         )}
-        {mode === "charts" && <ChartsView a={analysis} columns={columns} rows={rows} />}
         {mode === "transcript" && (
           <TranscriptView
             items={data.transcript}
+            width={width}
+            rows={bodyRows}
             isActive={isActive}
             a={analysis}
             focus={transcriptFocus}
           />
         )}
-        {mode === "summary" && <SummaryView a={analysis} whatIf={whatIf} />}
+        {mode === "summary" && (
+          <ScrollView height={bodyRows} isActive={isActive}>
+            <SummaryView a={analysis} whatIf={whatIf} />
+          </ScrollView>
+        )}
         {mode === "claude" && (
           <ClaudeView
             a={analysis}
             whatIf={whatIf}
             run={claude}
             isActive={isActive}
-            rows={rows}
+            width={width}
+            rows={bodyRows}
             claudeBin={claude.claudeBin}
           />
         )}
@@ -275,23 +328,26 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
           />
         )}
       </Box>
-      <Box marginTop={1}>
-        <Text color={role.muted}>
-          {mode === "turns"
-            ? "↑↓ turn · →/tab steps · o/O sort · g/G jump · c charts · t read turn · s summary · a claude · e export · esc back"
+      <KeyBar
+        width={width}
+        hints={
+          mode === "turns"
+            ? analysis.turns.length === 0
+              ? "1-6 tabs · esc back"
+              : turnsPane === "steps"
+                ? "↑↓ step · ↵ expand · g/G jump · esc back to turns · 1-6 tabs"
+                : "↑↓ turn · →/tab steps · t read turn · o/O sort · 1-6 tabs · g/G jump · esc back"
             : mode === "claude"
               ? claudeRunning
                 ? "↑↓ scroll · esc cancel run"
-                : "r run · m model · ↑↓ scroll · esc turns"
+                : "r run · m model · ↑↓ scroll · 1-6 tabs · esc turns"
               : mode === "export"
                 ? "f format · r redact · t transcript · w write · esc turns"
                 : mode === "charts" || mode === "summary"
-                  ? "1-6 modes · esc turns"
-                  : "↑↓ move · ↵ expand · g/G jump · esc turns"}
-          {" · "}
-          <Text color={palette.amberDim}>?</Text> help · ctrl-c quit
-        </Text>
-      </Box>
+                  ? "↑↓ scroll · 1-6 tabs · esc turns"
+                  : "↑↓ move · ↵ expand · g/G jump · 1-6 tabs · esc turns"
+        }
+      />
     </Box>
   );
 }
@@ -303,15 +359,48 @@ function SummaryBand({ a }: { a: SessionAnalysis }) {
   const cachePct = io + cache > 0 ? `${Math.round((cache / (io + cache)) * 100)}%` : "—";
   const models = Object.keys(a.models).join(", ") || "-";
   return (
-    <Box>
+    <Text color={role.muted} wrap="truncate-end">
       <Text color={role.cost}>{formatUSD(a.totals.cost.total)}</Text>
-      <Text color={role.muted}>
-        {a.totals.cost.estimated ? " (est)" : ""} · {a.totals.turns} turns · {a.totals.apiCalls}{" "}
-        calls · {a.totals.toolCalls} tools · cache {cachePct} · {truncate(models, 28)} ·{" "}
-        {formatDuration(a.durationMs)}
-      </Text>
-    </Box>
+      {a.totals.cost.estimated ? " (est)" : ""} · {plural(a.totals.turns, "turn")} ·{" "}
+      {plural(a.totals.apiCalls, "call")} · {plural(a.totals.toolCalls, "tool")} · cache {cachePct}{" "}
+      · {truncate(models, 28)} · {formatDuration(a.durationMs)}
+    </Text>
   );
+}
+
+/** Why a session has nothing to list, since "0 turns" next to a real cost reads
+ *  like a bug. */
+function noTurnsReason({ analysis, transcript, parentExists }: Loaded): string {
+  const { cost, apiCalls } = analysis.totals;
+  if (!parentExists && apiCalls > 0)
+    return (
+      "The main transcript of this session no longer exists; only its subagent transcripts are " +
+      `left (${plural(apiCalls, "call")}, ${formatUSD(cost.total)}). There are no prompts to list ` +
+      "as turns: open the transcript or summary tab to see that work."
+    );
+  if (apiCalls === 0 && transcript.length === 0)
+    return "This session file holds no prompts and no API calls, so there is nothing to show.";
+  return "This session has no human prompts, so there are no turns. The transcript tab shows what it does contain.";
+}
+
+function NoTurns({
+  data,
+  isActive,
+  onBack,
+  width,
+}: {
+  data: Loaded;
+  isActive: boolean;
+  onBack: () => void;
+  width: number;
+}) {
+  useInput(
+    (_input, key) => {
+      if (key.escape) onBack();
+    },
+    { isActive },
+  );
+  return <Lines lines={wrapText(noTurnsReason(data), width)} />;
 }
 
 interface TurnRow {
@@ -369,18 +458,24 @@ const TURN_SORT_FIELDS: SortField<TurnRow>[] = [
 function TurnsPane({
   a,
   columns,
+  rows: bodyRows,
   isActive,
   onBack,
   onSelectTurn,
+  onPane,
 }: {
   a: SessionAnalysis;
   columns: number;
+  /** Rows this pane may fill. */
+  rows: number;
   isActive: boolean;
   onBack: () => void;
   /** Reports the highlighted turn's index so the screen can open other modes
    *  at the same turn. Sorting reorders rows, so this is the turn's own index,
    *  never its position in the list. */
   onSelectTurn?: (turnIndex: number) => void;
+  /** Reports which half has the keyboard, for the key bar. */
+  onPane?: (pane: "turns" | "steps") => void;
 }) {
   const all = useMemo(() => turnRows(a), [a]);
   // Ascending by default so the list opens in session order; `o` cycles the
@@ -390,16 +485,59 @@ function TurnsPane({
   const sessionCost = a.totals.cost.total;
   const [pane, setPane] = useState<"turns" | "steps">("turns");
   const [turnSel, setTurnSel] = useState(0);
-  const [turnOff, setTurnOff] = useState(0);
-  const [stepSel, setStepSel] = useState(0);
-  const [stepOff, setStepOff] = useState(0);
+  const [turnOffState, setTurnOff] = useState(0);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const wide = layoutMode(columns) !== "narrow";
-  const pageSize = usePageSize(11);
+  // Minus the list's own header and range lines.
+  const pageSize = Math.max(1, bodyRows - 2);
 
-  const activeTurn = Math.min(turnSel, Math.max(0, rows.length - 1));
+  const { cursor: activeTurn, offset: turnOff } = clampWindow(
+    turnSel,
+    turnOffState,
+    pageSize,
+    rows.length,
+  );
   const turn = rows[activeTurn];
-  const steps = turn?.steps ?? [];
+  const steps = turn?.steps ?? NO_STEPS;
+  // Side by side the detail pane gets what the master and its margin leave;
+  // below that breakpoint one pane shows at a time and takes the full width.
+  const detailWidth = Math.max(10, columns - 2 - (wide ? masterWidth(columns) + 1 : 0));
+
+  // "+47.0k after call 2 (Read)" — the biggest few contributors in this turn.
+  const growthLine = (turn?.growth ?? [])
+    .slice(0, GROWTH_ENTRIES_SHOWN)
+    .map(
+      (e) =>
+        `+${formatCount(e.deltaTokens)} after call ${e.callIndex + 1}` +
+        (e.steps.length > 0 ? ` (${truncate(e.steps.join(", "), 28)})` : ""),
+    )
+    .join(" · ");
+  // Lines above the steps come OUT of the step list's height. The growth figure
+  // and its mandatory caveat (verbatim, so it wraps) show together or not at all,
+  // and only when they leave room to read the steps.
+  const growthCaveat = growthLine ? wrapText(CONTEXT_GROWTH_CAVEAT, detailWidth) : [];
+  const stepRows = bodyRows - 2 - (turn?.shape ? 1 : 0); // heading + range line
+  const showGrowth =
+    growthLine !== "" &&
+    stepRows - 1 - growthCaveat.length >= Math.min(MIN_STEP_ROWS, steps.length);
+  const detailPageSize = Math.max(1, stepRows - (showGrowth ? 1 + growthCaveat.length : 0));
+  const stepBodies = useMemo(
+    () =>
+      steps.map((step, i) =>
+        expanded.has(i)
+          ? stepDetailLines(step).flatMap((l) => wrapText(l, Math.max(8, detailWidth - 4)))
+          : [],
+      ),
+    [steps, expanded, detailWidth],
+  );
+  const stepWin = useItemWindow(
+    useMemo(() => stepBodies.map((lines) => 1 + lines.length), [stepBodies]),
+    detailPageSize,
+  );
+  const showPane = (next: "turns" | "steps") => {
+    setPane(next);
+    onPane?.(next);
+  };
   // `selectTurn` covers every move, but the pane's opening row (and the row
   // under the cursor after a re-sort) never passes through it.
   const selectedIndex = turn?.index;
@@ -410,20 +548,11 @@ function TurnsPane({
   const selectTurn = (next: number) => {
     const n = Math.max(0, Math.min(next, rows.length - 1));
     setTurnSel(n);
-    setTurnOff(scrollOffset(n, turnOff, pageSize));
-    setStepSel(0);
-    setStepOff(0);
+    setTurnOff(clampWindow(n, turnOff, pageSize, rows.length).offset);
+    stepWin.showFrom(0);
     setExpanded(new Set());
     const row = rows[n];
     if (row) onSelectTurn?.(row.index);
-  };
-
-  // The steps pane scrolls against its OWN (reduced) height, not the master
-  // list's, or the cursor would run off the visible slice.
-  const selectStep = (next: number) => {
-    const n = Math.max(0, Math.min(next, steps.length - 1));
-    setStepSel(n);
-    setStepOff(scrollOffset(n, stepOff, detailPageSize));
   };
 
   useInput(
@@ -443,24 +572,29 @@ function TurnsPane({
           sort.reverse();
           return selectTurn(0);
         }
-        if ((key.rightArrow || key.tab || key.return) && steps.length > 0) return setPane("steps");
+        // On a narrow terminal the detail pane is otherwise invisible, so it opens
+        // even for a turn with no steps.
+        if ((key.rightArrow || key.tab || key.return) && (steps.length > 0 || !wide))
+          return showPane("steps");
         if (key.escape) return onBack();
         return;
       }
       // pane === "steps"
-      if (key.leftArrow || (key.tab && key.shift) || key.escape) return setPane("turns");
-      if (key.downArrow || input === "j") return selectStep(stepSel + 1);
-      if (key.upArrow || input === "k") return selectStep(stepSel - 1);
-      if (input === "g") return selectStep(0);
-      if (input === "G") return selectStep(steps.length - 1);
+      if (key.leftArrow || key.tab || key.escape) return showPane("turns");
+      if (key.downArrow || input === "j") return stepWin.step(1);
+      if (key.upArrow || input === "k") return stepWin.step(-1);
+      if (input === "g") return stepWin.select(0);
+      if (input === "G") return stepWin.select(steps.length - 1);
       if (key.return || input === " ") {
-        setExpanded((prev) => toggle(prev, stepSel));
+        setExpanded((prev) => toggle(prev, stepWin.cursor));
       }
     },
     { isActive },
   );
 
-  const promptW = wide ? Math.max(8, masterWidth(columns) - 26) : 34;
+  const indexW = String(rows.length).length;
+  // marker, "#N", cost, share, with the spaces between them.
+  const promptW = Math.max(8, masterRowWidth(columns) - (2 + 1 + indexW + 1 + 8 + 1 + 4 + 1));
   // A running share reads as a Pareto only while the list is ranked descending
   // by the very column it accumulates; in session order it would just be a
   // burn curve wearing a share's label, so the line appears only in that order.
@@ -474,16 +608,16 @@ function TurnsPane({
     : 0;
   const master = (
     <Box flexDirection="column">
-      <Text color={role.muted}>
+      <Text color={role.muted} wrap="truncate-end">
         turns · {rows.length} · {sort.label}
         {ranked && paretoRows > 0 ? ` · top ${paretoRows} = ${pct(paretoShare)}` : ""}
       </Text>
       {rows.slice(turnOff, turnOff + pageSize).map((r, i) => {
         const sel = turnOff + i === activeTurn;
         return (
-          <Text key={r.index} {...selection(sel && pane === "turns")}>
-            {sel && pane === "turns" ? "❯" : " "} #{r.index + 1} {formatUSD(r.cost).padStart(8)}{" "}
-            {pct(shareOf(r.cost, sessionCost)).padStart(4)}{" "}
+          <Text key={r.index} wrap="truncate-end" {...selection(sel && pane === "turns")}>
+            {sel && pane === "turns" ? "❯" : " "} #{String(r.index + 1).padEnd(indexW)}{" "}
+            {formatUSD(r.cost).padStart(8)} {pct(shareOf(r.cost, sessionCost)).padStart(4)}{" "}
             {truncate(r.prompt || "(no text)", promptW)}
           </Text>
         );
@@ -492,26 +626,11 @@ function TurnsPane({
     </Box>
   );
 
-  // "+47.0k after call 2 (Read)" — the biggest few contributors in this turn.
-  const growthLine = (turn?.growth ?? [])
-    .slice(0, GROWTH_ENTRIES_SHOWN)
-    .map(
-      (e) =>
-        `+${formatCount(e.deltaTokens)} after call ${e.callIndex + 1}` +
-        (e.steps.length > 0 ? ` (${truncate(e.steps.join(", "), 28)})` : ""),
-    )
-    .join(" · ");
-  // The screen is a pinned-height frame with `overflow: hidden`, so lines added
-  // to the detail pane must come OUT of its step list rather than pushing the
-  // footer off the bottom. The caveat wraps, so it is budgeted at two rows.
-  const detailExtraRows = (turn?.shape ? 1 : 0) + (growthLine ? 3 : 0);
-  const detailPageSize = Math.max(3, pageSize - detailExtraRows);
-
   const detail = (
     <Box flexDirection="column">
-      <Text color={role.heading}>
-        turn #{(turn?.index ?? 0) + 1} · {turn?.calls ?? 0} calls · {formatUSD(turn?.cost ?? 0)} ·{" "}
-        {pct(shareOf(turn?.cost ?? 0, sessionCost))} of session
+      <Text color={role.heading} wrap="truncate-end">
+        turn #{(turn?.index ?? 0) + 1} · {plural(turn?.calls ?? 0, "call")} ·{" "}
+        {formatUSD(turn?.cost ?? 0)} · {pct(shareOf(turn?.cost ?? 0, sessionCost))} of session
       </Text>
       {turn?.shape ? (
         // The detail pane, not the master list: the shape's value is its
@@ -521,40 +640,39 @@ function TurnsPane({
           shape: {turn.shape.detail}
         </Text>
       ) : null}
-      {growthLine ? (
+      {showGrowth ? (
         <Text color={role.muted} wrap="truncate-end">
           context: {growthLine}
         </Text>
       ) : null}
-      {growthLine ? (
-        // Mandatory caveat: printed verbatim and allowed to wrap. Truncating a
-        // caveat would leave the number standing without its qualification.
-        <Text color={role.muted}>{CONTEXT_GROWTH_CAVEAT}</Text>
-      ) : null}
+      {showGrowth ? <Lines lines={growthCaveat} /> : null}
       {steps.length === 0 ? (
         <Text color={role.muted}>(no steps)</Text>
       ) : (
-        steps.slice(stepOff, stepOff + detailPageSize).map((step, i) => {
-          const idx = stepOff + i;
-          const sel = idx === stepSel && pane === "steps";
-          const open = expanded.has(idx);
-          return <StepRow key={idx} step={step} selected={sel} expanded={open} />;
+        stepWin.rows((i) => {
+          const step = steps[i] as TurnStep;
+          return [
+            <StepRow
+              key={i}
+              step={step}
+              width={detailWidth}
+              selected={i === stepWin.cursor && pane === "steps"}
+              expanded={expanded.has(i)}
+            />,
+            ...(stepBodies[i] ?? []).map((line, n) => (
+              <Text key={`${i}:${n}`} color={role.muted} wrap="truncate-end">
+                {" "}
+                <Text color={palette.amber}>│</Text> {line}
+              </Text>
+            )),
+          ];
         })
       )}
-      <ScrollRange offset={stepOff} size={detailPageSize} total={steps.length} />
+      {!stepWin.fits && <Position label="step" at={stepWin.cursor} total={steps.length} />}
     </Box>
   );
 
-  if (!wide) {
-    return (
-      <Box flexDirection="column">
-        {master}
-        <Box marginTop={1} flexDirection="column">
-          {detail}
-        </Box>
-      </Box>
-    );
-  }
+  if (!wide) return pane === "turns" ? master : detail;
   return (
     <Box>
       <Box
@@ -578,50 +696,40 @@ function TurnsPane({
   );
 }
 
+/** "step 3 / 25": the position line for lists whose items differ in height, where
+ *  a range of rows would not match a range of items. */
+function Position({ label, at, total }: { label: string; at: number; total: number }) {
+  return (
+    <Text color={role.muted}>
+      {label} {at + 1} / {total}
+    </Text>
+  );
+}
+
 function StepRow({
   step,
+  width,
   selected,
   expanded,
 }: {
   step: TurnStep;
+  width: number;
   selected: boolean;
   expanded: boolean;
 }) {
   const hasDetail = Boolean(step.detail?.input || step.detail?.result);
   const chevron = hasDetail ? (expanded ? "▾" : "▸") : " ";
   const mark = step.status === "error" ? " ✗" : step.status === "ok" ? " ✓" : "";
+  const head = `${STEP_ICON[step.kind]} ${step.label}`;
+  const summaryW = Math.max(0, width - 2 - cells(head) - 1 - cells(mark));
   return (
-    <Box flexDirection="column">
-      <Text {...selection(selected)}>
-        {chevron}{" "}
-        <Text color={selected ? palette.bg : STEP_COLOR[step.kind]}>
-          {STEP_ICON[step.kind]} {step.label}
-        </Text>
-        {step.summary ? <Text> {truncate(step.summary, 36)}</Text> : null}
-        <Text color={selected ? palette.bg : step.status === "error" ? role.error : role.ok}>
-          {mark}
-        </Text>
+    <Text wrap="truncate-end" {...selection(selected)}>
+      {chevron} <Text color={selected ? palette.bg : STEP_COLOR[step.kind]}>{head}</Text>
+      {step.summary ? <Text> {truncate(step.summary, summaryW)}</Text> : null}
+      <Text color={selected ? palette.bg : step.status === "error" ? role.error : role.ok}>
+        {mark}
       </Text>
-      {expanded && hasDetail ? (
-        <Box
-          flexDirection="column"
-          borderStyle="single"
-          borderColor={palette.amber}
-          borderTop={false}
-          borderRight={false}
-          borderBottom={false}
-          paddingLeft={1}
-          marginLeft={1}
-        >
-          {stepDetailLines(step).map((line, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: static, order-stable detail lines
-            <Text key={i} color={role.muted}>
-              {line}
-            </Text>
-          ))}
-        </Box>
-      ) : null}
-    </Box>
+    </Text>
   );
 }
 
@@ -665,7 +773,16 @@ const MIN_CONTEXT_CHART_ROWS = 3;
 /** Session charts: context-window sawtooth (▼ = compaction), cache hit rate,
  * cost per call, and per-turn cost — series shared with the web charts via
  * chart-series.ts. */
-function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number; rows: number }) {
+function ChartsView({
+  a,
+  columns,
+  rows,
+}: {
+  a: SessionAnalysis;
+  columns: number;
+  /** Rows this view may fill. */
+  rows: number;
+}) {
   const ctx = useMemo(() => buildContextSeries(a), [a]);
   const cache = useMemo(() => buildCacheSeries(ctx), [ctx]);
   const headroom = useMemo(() => projectHeadroom(ctx), [ctx]);
@@ -755,9 +872,7 @@ function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number;
 
   // Every line of this view EXCEPT the braille charts, as arrays — their
   // height is derived from these arrays' actual lengths, so a newly added or
-  // toggled line shrinks a chart instead of overrunning the terminal and
-  // corrupting the Ink frame. Only the screen chrome outside this component
-  // (title, vitals band, tab row, margins, footer) remains a constant.
+  // toggled line shrinks a chart instead of pushing content off the pane.
   const aboveChart = [
     <Text key="head" color={role.muted} wrap="truncate-end">
       context window · peak <Text color={role.accent}>{formatCount(ctx.peakTokens)} tokens</Text>
@@ -809,7 +924,7 @@ function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number;
         width,
       )}
     </Text>,
-    <Text key="turn-head" color={role.muted}>
+    <Text key="turn-head" color={role.muted} wrap="truncate-end">
       cost per turn{turnSeries.length > width ? " (bucketed)" : ""} · peak{" "}
       <Text color={role.cost}>{formatUSD(turnSeries[peakTurn]?.cost ?? 0)}</Text> (#
       {peakTurn + 1})
@@ -825,7 +940,7 @@ function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number;
           <Text key="flag-row" color={role.error}>
             {flagMarkers}
           </Text>,
-          <Text key="flag-legend" color={role.muted}>
+          <Text key="flag-legend" color={role.muted} wrap="truncate-end">
             ▲ = interrupted/correction/thrash turns ({flaggedTurns.length})
           </Text>,
         ]
@@ -834,16 +949,14 @@ function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number;
     // only when the session actually has corrections/interruptions to caveat.
     ...(a.correctionTurns > 0 || a.interruptionTurns > 0
       ? [
-          <Text key="correction-caveat" color={role.muted}>
-            {CORRECTION_CAVEAT}
-          </Text>,
+          ...wrapText(CORRECTION_CAVEAT, columns - 2).map((line) => (
+            <Text key={`correction-caveat-${line}`} color={role.muted}>
+              {line}
+            </Text>
+          )),
         ]
       : []),
   ];
-  // Rows the enclosing screen spends around this view (title, vitals band,
-  // tab row + margins, footer) — the one number left to keep in step with
-  // SessionDetailScreen's frame, everything else is counted from the arrays.
-  const SCREEN_CHROME_ROWS = 13;
   // What's left for the two braille charts to split, BEFORE deciding whether
   // the cache chart fits — every other line is fixed (axis + cache-head
   // always render; the rest are the conditional blocks above).
@@ -853,7 +966,7 @@ function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number;
     modelsLines.length +
     subagentsLines.length +
     restLines.length;
-  const available = Math.max(0, rows - SCREEN_CHROME_ROWS - aboveChart.length - fixedBelowRows);
+  const available = Math.max(0, rows - aboveChart.length - fixedBelowRows);
   // A chart that cannot vary is worse than no chart: give the cache row real
   // height when the budget allows, and drop it entirely otherwise rather than
   // rendering the old always-solid height-1 version — the "cache hit N% · M
@@ -885,7 +998,7 @@ function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number;
 
   const belowChart = [
     axisLine,
-    <Text key="cache-head" color={role.muted}>
+    <Text key="cache-head" color={role.muted} wrap="truncate-end">
       cache hit {cache.hitPct}% · {cache.coldCalls} cold call{cache.coldCalls === 1 ? "" : "s"}
       {showCacheChart ? " (y: 0–100%, worst call per column)" : ""}
     </Text>,
@@ -916,22 +1029,23 @@ function ChartsView({ a, columns, rows }: { a: SessionAnalysis; columns: number;
 
 function TranscriptView({
   items,
+  width,
+  rows,
   isActive,
   a,
   focus,
 }: {
   items: TranscriptItem[];
+  width: number;
+  /** Rows this view may fill. */
+  rows: number;
   isActive: boolean;
   a: SessionAnalysis;
   /** Open at this turn (see `openTranscriptAt`). The nonce re-fires the jump
    *  when the same turn is requested twice. */
   focus?: { turn: number; nonce: number } | null;
 }) {
-  const [cursor, setCursor] = useState(0);
-  const [offset, setOffset] = useState(0);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
-  const activeCursor = Math.min(cursor, Math.max(0, items.length - 1));
-  const pageSize = usePageSize(11);
   // `TranscriptItem.turnIndex` is what lets the reader's position in the words
   // carry a price tag; the first item of each turn is where the divider goes
   // and where a focus request lands.
@@ -945,79 +1059,110 @@ function TranscriptView({
     return starts;
   }, [items]);
 
-  const select = (next: number) => {
-    const n = Math.max(0, Math.min(next, items.length - 1));
-    setCursor(n);
-    setOffset(scrollOffset(n, offset, pageSize));
-  };
+  // An open item's body, broken into the lines it takes, so the window below can
+  // count every row it shows: turn dividers and bodies as well as the items.
+  const bodies = useMemo(
+    () =>
+      new Map(
+        items
+          .filter((item) => expanded.has(item.index))
+          .map((item) => [
+            item.index,
+            wrapText(capLines(item.body, 40).join("\n") || "(empty)", width),
+          ]),
+      ),
+    [items, expanded, width],
+  );
+  const heights = useMemo(
+    () =>
+      items.map((item, i) => {
+        const body = bodies.get(item.index);
+        return (turnStarts.get(item.turnIndex) === i ? 1 : 0) + 1 + (body ? body.length + 1 : 0);
+      }),
+    [items, bodies, turnStarts],
+  );
+  const win = useItemWindow(heights, Math.max(1, rows - 1));
 
   // Depends on the whole `focus` object, not its fields: the nonce inside it is
   // what makes asking for the same turn twice jump twice (the web session view
   // uses the identical protocol).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a jump happens once per request; `win` changes on every scroll and must not repeat it
   useEffect(() => {
     if (!focus) return;
     const start = turnStarts.get(focus.turn);
     if (start === undefined) return;
-    setCursor(start);
     // Put the turn's first item at the top of the pane, not mid-scroll: the
     // reader asked to start reading here.
-    setOffset(Math.max(0, Math.min(start, Math.max(0, items.length - pageSize))));
-  }, [focus, turnStarts, items.length, pageSize]);
+    win.showFrom(start);
+  }, [focus, turnStarts]);
 
   useInput(
     (input, key) => {
       if (key.return || input === " ") {
-        const item = items[activeCursor];
+        const item = items[win.cursor];
         if (item?.body) setExpanded((prev) => toggle(prev, item.index));
         return;
       }
-      if (input === "g") return select(0);
-      if (input === "G") return select(items.length - 1);
-      if (key.downArrow || input === "j") return select(activeCursor + 1);
-      if (key.upArrow || input === "k") return select(activeCursor - 1);
+      if (input === "g") return win.select(0);
+      if (input === "G") return win.select(items.length - 1);
+      if (key.downArrow || input === "j") return win.step(1);
+      if (key.upArrow || input === "k") return win.step(-1);
     },
     { isActive },
   );
 
-  const visible = items.slice(offset, offset + pageSize);
+  if (items.length === 0)
+    return <Text color={role.muted}>This session's transcript is empty.</Text>;
+
   return (
     <Box flexDirection="column">
-      {visible.map((item, i) => {
-        const position = offset + i;
-        const selected = position === activeCursor;
-        const isOpen = expanded.has(item.index);
-        const chevron = item.body ? (isOpen ? "▾" : "▸") : " ";
-        const preview = item.body.split("\n")[0] ?? "";
-        const startsTurn = turnStarts.get(item.turnIndex) === position;
+      {win.rows((i) => {
+        const item = items[i] as TranscriptItem;
+        const selected = i === win.cursor;
+        const body = bodies.get(item.index);
+        const chevron = item.body ? (body ? "▾" : "▸") : " ";
+        const head = `${chevron} ${item.label}${item.isError ? " ✗" : ""}`;
+        const preview = truncate(item.body.split("\n")[0] ?? "", width - cells(head) - 1);
         const turnCost = costByTurn.get(item.turnIndex);
-        return (
-          <Box key={item.index} flexDirection="column">
-            {startsTurn ? (
-              <Text color={role.muted}>
-                ── turn #{item.turnIndex + 1}
-                {turnCost !== undefined
-                  ? ` · ${formatUSD(turnCost)} · ${pct(shareOf(turnCost, sessionCost))} of session`
-                  : ""}
-              </Text>
+        const out: React.ReactNode[] = [];
+        if (turnStarts.get(item.turnIndex) === i)
+          out.push(
+            <Text key={`${i}:turn`} color={role.muted} wrap="truncate-end">
+              {turnCost !== undefined
+                ? `── turn #${item.turnIndex + 1} · ${formatUSD(turnCost)} · ${pct(
+                    shareOf(turnCost, sessionCost),
+                  )} of session`
+                : "── not part of any turn"}
+            </Text>,
+          );
+        out.push(
+          <Text
+            key={i}
+            bold
+            wrap="truncate-end"
+            {...(selected ? selection(true) : { color: KIND_COLOR[item.kind] })}
+          >
+            {head}
+            {!body && item.body ? (
+              <Text color={selected ? palette.bg : role.muted}> {preview}</Text>
             ) : null}
-            <Text bold {...(selected ? selection(true) : { color: KIND_COLOR[item.kind] })}>
-              {chevron} {item.label}
-              {item.isError ? " ✗" : ""}
-              {!isOpen && item.body ? (
-                <Text color={selected ? palette.bg : role.muted}> {truncate(preview, 56)}</Text>
-              ) : null}
-            </Text>
-            {isOpen && (
-              <Box marginBottom={1}>
-                <Text color={item.kind === "thinking" ? role.muted : undefined}>
-                  {capLines(item.body, 40).join("\n") || "(empty)"}
-                </Text>
-              </Box>
-            )}
-          </Box>
+          </Text>,
         );
+        body?.forEach((line, n) => {
+          out.push(
+            <Text
+              key={`${i}:${n}`}
+              color={item.kind === "thinking" ? role.muted : undefined}
+              wrap="truncate-end"
+            >
+              {line || " "}
+            </Text>,
+          );
+        });
+        if (body) out.push(<Text key={`${i}:gap`}> </Text>);
+        return out;
       })}
-      <ScrollRange offset={offset} size={pageSize} total={items.length} />
+      {!win.fits && <Position label="item" at={win.cursor} total={items.length} />}
     </Box>
   );
 }
@@ -1152,6 +1297,7 @@ function ClaudeView({
   whatIf,
   run,
   isActive,
+  width,
   rows,
   claudeBin,
 }: {
@@ -1159,18 +1305,20 @@ function ClaudeView({
   whatIf: WhatIfRepricing | undefined;
   run: ClaudeRun;
   isActive: boolean;
+  width: number;
+  /** Rows this view may fill. */
   rows: number;
   claudeBin: string | undefined;
 }) {
   const [model, setModel] = useState(() => getAnalysisModel());
-  const [scroll, setScroll] = useState(0);
+  // Remounts the output pane per run, so each one starts following its own end.
+  const [runs, setRuns] = useState(0);
   const { output, cost, error, running, started, cancelled } = run.state;
 
   useInput(
     (input, key) => {
-      // Scrolling works while a run streams; only run/model/re-run are locked.
-      if (key.upArrow || input === "k") return setScroll((s) => s + 1);
-      if (key.downArrow || input === "j") return setScroll((s) => Math.max(0, s - 1));
+      // The output pane handles scrolling, also while a run streams; only
+      // run/model/re-run are locked.
       if (running) {
         if (key.escape) run.cancel();
         return;
@@ -1178,7 +1326,7 @@ function ClaudeView({
       // Starting a run is explicit and snapshots the chosen model: changing the
       // model must not silently start a new (billable) run.
       if (input === "r") {
-        setScroll(0);
+        setRuns((n) => n + 1);
         run.start({ analysis: a, whatIf, model });
         return;
       }
@@ -1193,21 +1341,22 @@ function ClaudeView({
     { isActive },
   );
 
-  const lines = output ? output.split("\n") : [];
-  const visibleRows = Math.max(3, rows - 12);
-  const maxOffset = Math.max(0, lines.length - visibleRows);
-  const off = Math.min(scroll, maxOffset);
-  const start = Math.max(0, lines.length - visibleRows - off);
-  const shown = lines.slice(start, start + visibleRows);
+  const intro = wrapText(
+    "Runs Claude Code locally over this session (read-only), grounded in the metrics above. A " +
+      "real Claude Code run — it costs tokens.",
+    width,
+  );
+  const problems = [...(claudeBin ? [] : [CLAUDE_NOT_FOUND_MESSAGE]), ...(error ? [error] : [])]
+    .filter((message, i, all) => all.indexOf(message) === i)
+    .map((message) => wrapText(message, width));
+  // Everything above the output, each block with its margin, plus the output's own.
+  const usedRows = intro.length + 2 + problems.reduce((n, lines) => n + 1 + lines.length, 0) + 1;
 
   return (
     <Box flexDirection="column">
-      <Text color={role.muted}>
-        Runs Claude Code locally over this session (read-only), grounded in the metrics above. A
-        real Claude Code run — it costs tokens.
-      </Text>
+      <Lines lines={intro} />
       <Box marginTop={1}>
-        <Text>
+        <Text wrap="truncate-end">
           Model <Text color={role.heading}>{model}</Text>
           {"  ·  "}
           {running ? (
@@ -1224,22 +1373,18 @@ function ClaudeView({
           ) : null}
         </Text>
       </Box>
-      {!claudeBin && (
-        <Box marginTop={1}>
-          <Text color={palette.red}>{CLAUDE_NOT_FOUND_MESSAGE}</Text>
+      {problems.map((lines) => (
+        <Box key={lines[0]} marginTop={1}>
+          <Lines lines={lines} color={palette.red} />
         </Box>
-      )}
-      {error && (
+      ))}
+      {output && (
         <Box marginTop={1}>
-          <Text color={palette.red}>{error}</Text>
-        </Box>
-      )}
-      {shown.length > 0 && (
-        <Box marginTop={1} flexDirection="column">
-          {shown.map((line, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: streamed log lines have no stable id; order is fixed
-            <Text key={start + i}>{line || " "}</Text>
-          ))}
+          {/* Paragraphs arrive as one long line each, so the pane scrolls by the
+           * lines they wrap to. */}
+          <ScrollView key={runs} height={Math.max(3, rows - usedRows)} isActive={isActive} follow>
+            <Text>{output.replaceAll("\t", "  ")}</Text>
+          </ScrollView>
         </Box>
       )}
     </Box>
@@ -1267,6 +1412,7 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
   const whatIfSummary = whatIf?.summary.bestModel ? whatIf.summary : undefined;
   return (
     <Box flexDirection="column">
+      {line("session", a.sessionId ?? "?")}
       {line("project", a.projectPath ?? "?")}
       {line("cost", `${formatUSD(c.total)}${est}`)}
       {line("  input", formatUSD(c.input))}
@@ -1321,18 +1467,14 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
        * type list above cannot. Rendered here rather than in the charts
        * pane because it is a table, not a series.
        *
-       * Hard-capped: this pane is fixed-height with `overflow="hidden"` and no
-       * scroll, and everything below it — the diagnostics block and the
-       * mandatory OUTCOME/WHATIF caveats — would be clipped off-screen by a
-       * subagent-heavy session, which is exactly the session this table exists
-       * for. The charts pane caps its own subagent rows the same way. */}
+       * Capped (BURST_ROWS_SHOWN), as the charts pane caps its own rows. */}
       {a.sidechainBursts.length > 0 && (
         <Box flexDirection="column">
           {a.sidechainBursts.slice(0, BURST_ROWS_SHOWN).map((b, i) => (
             <Text key={b.agentId ?? `${b.startTime ?? "?"}-${i}`}>
               <Text color={role.muted}>{`  ${String(i + 1)}.`.padEnd(16)}</Text>
               <Text color={role.body}>
-                {truncate(b.subagentType ?? "(unmatched)", 22).padEnd(23)}
+                {padCells(truncate(b.subagentType ?? "(unmatched)", 22), 23)}
                 {(b.turnIndex !== undefined ? `#${b.turnIndex + 1}` : "-").padEnd(5)}
                 {`${b.apiCalls} call${b.apiCalls === 1 ? "" : "s"}`.padEnd(10)}
               </Text>
@@ -1360,9 +1502,8 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
             .join(", ")})`,
         )}
       {line("files touched", String(a.filesTouched.length))}
-      {/* Diagnostics sit right after the totals/header, above the outcome and
-       * what-if sections, so a fixed-height pane on a small terminal never
-       * clips them below the scroll fold. */}
+      {/* Diagnostics sit right after the totals, above the outcome and what-if
+       * sections: they are what the reader should reach first when scrolling. */}
       <Box marginTop={1} flexDirection="column">
         <Text color={role.heading}>Actionable diagnostics</Text>
         {diagnostics.length === 0 ? (

@@ -1,0 +1,67 @@
+import { Box, type DOMElement, useBoxMetrics, useInput } from "ink";
+import { type ReactNode, useRef, useState } from "react";
+import { ScrollRange } from "./ui.tsx";
+
+/**
+ * A fixed-height pane over content of any height. The content is measured after
+ * layout, so wrapped lines count as the rows they really take, and it is never
+ * squeezed: Ink shrinks the rows of an overflowing column on top of each other
+ * unless the content opts out of shrinking.
+ */
+export function ScrollView({
+  height,
+  isActive,
+  follow = false,
+  children,
+}: {
+  /** Rows available, including the position indicator shown when content overflows. */
+  height: number;
+  isActive: boolean;
+  /** Start at the end and stay there while content grows, until scrolled up. */
+  follow?: boolean;
+  children: ReactNode;
+}) {
+  const content = useRef<DOMElement>(null);
+  const { height: total } = useBoxMetrics(content);
+  const [pos, setPos] = useState<number | "end">(follow ? "end" : 0);
+
+  const overflows = total > height;
+  const size = Math.max(1, overflows ? height - 1 : height);
+  const max = Math.max(0, total - size);
+  const offset = pos === "end" ? max : Math.min(pos, max);
+
+  useInput(
+    (input, key) => {
+      const page = Math.max(1, size - 1);
+      const delta =
+        key.downArrow || input === "j"
+          ? 1
+          : key.upArrow || input === "k"
+            ? -1
+            : key.pageDown
+              ? page
+              : key.pageUp
+                ? -page
+                : input === "g"
+                  ? -max
+                  : input === "G"
+                    ? max
+                    : 0;
+      if (delta === 0) return;
+      const next = Math.max(0, Math.min(offset + delta, max));
+      setPos(follow && next === max ? "end" : next);
+    },
+    { isActive },
+  );
+
+  return (
+    <Box flexDirection="column" height={Math.max(1, height)} flexShrink={0}>
+      <Box flexDirection="column" height={size} flexShrink={0} overflow="hidden">
+        <Box ref={content} flexDirection="column" flexShrink={0} marginTop={-offset}>
+          {children}
+        </Box>
+      </Box>
+      {overflows && <ScrollRange offset={offset} size={size} total={total} hint="↑↓ scroll" />}
+    </Box>
+  );
+}

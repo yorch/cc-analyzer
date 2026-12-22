@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Box, Text, useInput } from "ink";
 import { useMemo, useState } from "react";
-import { formatCount, formatUSD, truncate } from "../../cli/format.ts";
+import { formatCount, formatUSD } from "../../cli/format.ts";
 import { activityHeatmap, type ModelDayRow, modelMixByDay, spendByDay } from "../../core/stats.ts";
 import {
   type DayRange,
@@ -21,6 +21,9 @@ import {
   sparkline,
   WEEKDAY_LABELS,
 } from "../charts.ts";
+import { ScrollView } from "../components/ScrollView.tsx";
+import { shellBodyRows } from "../shell/AppShell.tsx";
+import { truncate } from "../text.ts";
 import { palette, role, selection } from "../theme.ts";
 
 type Panel = "burn" | "heatmap" | "calendar" | "models";
@@ -81,8 +84,8 @@ interface Props {
 const fmt = (metric: BurnMetric | HeatMetric, v: number): string =>
   metric === "cost" ? formatUSD(v) : formatCount(Math.round(v));
 
-/** Trends: a three-panel dashboard of time-series charts (burn, activity
- * heatmap, and contribution calendar). */
+/** Trends: a four-panel dashboard of time-series charts (burn, activity
+ * heatmap, contribution calendar, and per-model spend). */
 export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
   const daily = useMemo(() => spendByDay(db), [db]);
   const heat = useMemo(() => activityHeatmap(db), [db]);
@@ -159,7 +162,10 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
         ) : panel === "calendar" ? (
           <CalendarPanel daily={daily} metric={calMetric} columns={columns} />
         ) : (
-          <ModelsPanel mix={modelMix} columns={columns} />
+          // Its mandatory caveat wraps below the rows, so a short terminal scrolls.
+          <ScrollView height={shellBodyRows(rows) - 2} isActive={isActive}>
+            <ModelsPanel mix={modelMix} columns={columns} />
+          </ScrollView>
         )}
       </Box>
     </Box>

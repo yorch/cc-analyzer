@@ -1,10 +1,11 @@
 import { Text } from "ink";
 import { useState } from "react";
-import { formatRelativeTime, formatUSD, truncate } from "../../cli/format.ts";
+import { formatRelativeTime, formatUSD } from "../../cli/format.ts";
 import type { IndexedSession, SessionWithProject } from "../../core/queries.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { SessionPreview } from "../components/previews.tsx";
-import { MasterDetail, masterWidth } from "../shell/MasterDetail.tsx";
+import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
+import { truncate } from "../text.ts";
 import { gutter, selection } from "../theme.ts";
 import { type SortField, useSort } from "../useSort.ts";
 
@@ -14,6 +15,9 @@ const SORT_FIELDS: SortField<IndexedSession>[] = [
   { key: "tokens", label: "tokens", value: (s) => s.ioTokens + s.cacheTokens },
   { key: "title", label: "title", value: (s) => s.title ?? s.sessionId ?? "" },
 ];
+
+/** Widest `formatRelativeTime`: the date it prints for anything over a month old. */
+const WHEN_CELLS = "2026-01-31".length;
 
 interface Props<T extends IndexedSession> {
   sessions: T[];
@@ -44,7 +48,7 @@ export function SessionListView<T extends IndexedSession>({
   // row, so the lean master row fits without wrapping.
   const projectOf = (s: T): string =>
     showProject && "projectPath" in s ? ((s as SessionWithProject).projectPath ?? "") : "";
-  const titleW = Math.max(8, masterWidth(columns) - 24);
+  const titleW = Math.max(8, masterRowWidth(columns) - (2 + 9 + 1 + WHEN_CELLS + 1));
 
   return (
     <MasterDetail
@@ -62,11 +66,11 @@ export function SessionListView<T extends IndexedSession>({
           onReverseSort={sort.reverse}
           filterText={(s) => `${s.title ?? ""} ${s.sessionId ?? ""} ${projectOf(s)}`}
           renderItem={(s, sel) => (
-            <Text {...selection(sel)}>
+            <Text wrap="truncate-end" {...selection(sel)}>
               {gutter(sel)}
               {formatUSD(s.cost).padStart(9)}
               {s.costEstimated ? "~" : " "}
-              {formatRelativeTime(s.mtimeMs).padEnd(8)}{" "}
+              {formatRelativeTime(s.mtimeMs).padEnd(WHEN_CELLS)}{" "}
               {truncate(s.title ?? s.sessionId ?? "(untitled)", titleW)}
             </Text>
           )}

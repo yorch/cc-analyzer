@@ -60,7 +60,7 @@ describe("ToolsView", () => {
 
   test("s cycles the sort; 2/3 switch to skills/subagents", async () => {
     const { stdin, lastFrame, unmount } = render(
-      <ToolsView db={db} columns={120} rows={30} isActive onBack={noop} />,
+      <ToolsView db={db} columns={100} rows={30} isActive onBack={noop} />,
     );
     expect(lastFrame() ?? "").toContain("sort: uses");
     stdin.write("s"); // uses → errors
