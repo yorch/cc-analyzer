@@ -601,7 +601,7 @@ view.
 "actionable diagnostics". A bun-free rules engine folds every portfolio signal —
 cache efficiency, compaction pressure, context tax, what-if repricing, retry
 churn, edit-test thrash, redundant file re-reads, correction-heavy prompting,
-weekly error trend, spend concentration, pricing confidence, the setup audit,
+weekly error trend, spend concentration, pricing confidence, unpriced models, the setup audit,
 subagent balance, and parse coverage — into a ranked list of explainable
 findings, warnings before infos and dollar-backed findings first within a
 severity.

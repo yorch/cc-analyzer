@@ -469,7 +469,7 @@ portfolio-wide: `buildPortfolioDiagnostics(signals)` folds a single plain-data
 `PortfolioSignals` object (stats, rollup, cache summary/TTL/idle-buckets/
 per-project waste, compactions, weekly error rate, context tax, what-if,
 optional setup audit, parse coverage, thrash, corrections) into ranked `PortfolioDiagnostic[]`
-findings — 16 named rules (codes in `PORTFOLIO_DIAGNOSTIC_CODES`), each with a
+findings — 17 named rules (codes in `PORTFOLIO_DIAGNOSTIC_CODES`), each with a
 threshold-rationale comment, warnings before infos and dollar-backed findings first within a
 severity; **not a score**. The module is **bun-free and pure** (no db/fs/
 `Date.now()` — "today" lives inside the data); the bun-side
@@ -614,24 +614,40 @@ Cache accounting is where most real spend hides. The deprecated pre-computed
 `costUSD` field some old JSONL files carry is **deliberately never read**
 (equivalent to ccusage's `--mode calculate`), so every dollar is derived one
 way; and local JSONL is not a bill — other machines, claude.ai, and non-CLI
-API use never appear in it. `resolveModel()` matches a model id
-by exact → `anthropic/`-prefixed → family heuristic (opus/sonnet/haiku); a
-heuristic (non-exact) match flags the cost as `estimated`, but a **zero-token
-call never does** — Claude Code writes `<synthetic>`-model error stubs with
-empty usage, and one $0 stub must not reclassify a session's real spend as
-heuristic (the guard sits in the analyzer, next to the tier switch). Models
-with a long-context tier carry `above200k` rates (LiteLLM's
-`*_above_200k_tokens` fields; missing companions fall back to Anthropic's
+API use never appear in it. Every call goes through
+`priceCall()` (model, long-prompt tier, fast mode, quality). `resolveModel()`
+tries the id as written, then the same model under another spelling
+(`parseClaudeId()` reduces date, `latest`, `@date`, Bedrock revision, and `[1m]`
+to family + version), and only then **borrows** the nearest version of the
+family that is not newer (newest only for an id newer than everything known, or
+one without a version). Any family the table knows can lend a price. A borrowed
+price, including Anthropic's price for a Bedrock/Vertex id with no entry of its
+own, flags the cost as `estimated`, but a **zero-token call never does** —
+Claude Code writes `<synthetic>`-model error stubs with empty usage, and one $0
+stub must not reclassify a session's real spend as heuristic. Calls not priced
+exactly are kept per model and speed as `SessionAnalysis.pricingGaps`
+(`pricing_gaps_json`, with their dollars in `estimated_cost`, so
+`estimatedShare` counts estimated dollars and never whole sessions). An
+`unpriced` gap counts as $0, which no share of cost can show, so every headline
+cost prints `unpricedNote()` (`cost-framing.ts`) and the `unpriced-model` rule
+warns. Models with a long-prompt tier carry `longContext: { threshold, rates }`,
+read from LiteLLM's `*_above_<N>k_tokens` fields with the threshold taken from
+the field name (100K for Haiku 5.5; missing companions fall back to Anthropic's
 published multipliers — output 1.5×, cache write 1.25×/2× and read 0.1× of the
 tier input rate): `effectivePricing()` switches the **whole request** to those
 rates when one call's prompt side (`promptTokens()` — input + cache read +
-both cache writes, the same sum `firstPromptTokens` records) exceeds
-`LONG_CONTEXT_THRESHOLD` (200K), matching Anthropic's 1M-context billing. The
-tier is decided per de-duplicated call, never on aggregates — which is why
-what-if repricing (aggregate token mixes) stays on base rates, one more reason
-it is a rate comparison only. The pricing cache is format-versioned
-(`CACHE_FORMAT_VERSION`, v3 added `above200k`), so pre-upgrade caches refresh
-instead of serving entries without the tier. Pricing comes from LiteLLM
+both cache writes, the same sum `firstPromptTokens` records) exceeds the
+threshold. The tier is decided per de-duplicated call, never on aggregates;
+what-if repricing only has aggregates, so it lets the mix's *average* prompt
+decide. A call with `usage.speed === "fast"` bills every base rate times the
+model's fast multiplier: LiteLLM's `provider_specific_entry.fast`, else
+`DOCUMENTED_FAST_MULTIPLIERS`, else the standard rate flagged estimated. Never
+guess a factor. Web searches ($10 per 1,000) and US-only inference (1.1×) are
+documented as **not** priced. The pricing cache is format-versioned
+(`CACHE_FORMAT_VERSION`, v4 brought `longContext` and `fastMultiplier`), so
+pre-upgrade caches refresh instead of serving entries without them. A failed
+refresh is not retried for an hour (`pricing-retry` in the state dir; `pricing
+update` always tries). Pricing comes from LiteLLM
 (remote, in `pricing-source.ts`), cached in the state dir, with `bundled-pricing.json`
 layered **underneath** every source (`{...bundled, ...remote}`, applied to cached
 tables too, while the cache file stores only what the source said), so ids LiteLLM
