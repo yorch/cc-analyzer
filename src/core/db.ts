@@ -96,6 +96,10 @@ CREATE INDEX IF NOT EXISTS idx_usage_keys_path ON usage_keys(path);
 CREATE TABLE IF NOT EXISTS reanalyze_keys (
   key TEXT PRIMARY KEY
 );
+
+CREATE TABLE IF NOT EXISTS reanalyze_done (
+  path TEXT PRIMARY KEY
+);
 `;
 
 // v6: replaces the classified bash/test columns (bash_json, bash_errors_json,
@@ -223,6 +227,8 @@ CREATE TABLE IF NOT EXISTS reanalyze_keys (
 // columns `estimated_cost` (the dollars that were estimated, not the whole
 // session's) and `pricing_gaps_json` (`PricingGap[]`: which models had no exact
 // price), which `pricedBetterNow` reads to re-price a row once they do.
+// `reanalyze_done` holds the rows that already did their part for a key still in
+// `reanalyze_keys`, while another row of the session cannot be read.
 export const SCHEMA_VERSION = "24";
 
 /** How long a statement waits for another process's write before "database is locked". */
@@ -297,6 +303,7 @@ function openAndMigrate(path: string): Database {
           db.exec("DROP TABLE IF EXISTS sessions;");
           db.exec("DROP TABLE IF EXISTS usage_keys;");
           db.exec("DROP TABLE IF EXISTS reanalyze_keys;");
+          db.exec("DROP TABLE IF EXISTS reanalyze_done;");
           db.query("DELETE FROM meta WHERE key = 'last_scan_at'").run();
           db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
             SCHEMA_VERSION,

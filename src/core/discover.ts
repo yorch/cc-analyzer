@@ -609,7 +609,8 @@ export interface SessionPlan extends DedupedSessions {
   /**
    * Surviving files that must be re-analyzed even though their (size, mtime)
    * are unchanged: a row about to be pruned shares their session key, or their
-   * key is owed from an earlier run (`debtKeys`, the `reanalyze_keys` table). The
+   * key is owed from an earlier run (`debtKeys`, the `reanalyze_keys` table) and
+   * this file has not been re-analyzed for it since (`debtDone`). The
    * cross-file usage ledger may have handed that row the calls both copies
    * carry, so the survivor's unchanged row holds fewer calls than it should
    * (or $0) and nothing else would ever revisit it. This covers a shadowed copy
@@ -641,6 +642,8 @@ export async function planSessions(
   existing: Map<string, IndexedSessionRef>,
   retainsRow: RetainRow,
   debtKeys: ReadonlySet<string> = new Set(),
+  /** Rows that already paid their share of a debt (the `reanalyze_done` table). */
+  debtDone: ReadonlySet<string> = new Set(),
 ): Promise<SessionPlan> {
   const unreadable: string[] = [];
   const onUnreadable = (path: string) => unreadable.push(path);
@@ -669,7 +672,7 @@ export async function planSessions(
   const reingest = new Set<string>();
   for (const s of deduped.sessions) {
     const key = sessionKey(s);
-    if (prunedKeys.has(key) || debtKeys.has(key)) reingest.add(s.path);
+    if (prunedKeys.has(key) || (debtKeys.has(key) && !debtDone.has(s.path))) reingest.add(s.path);
   }
   return { ...deduped, reingest, pruned, unreadable };
 }

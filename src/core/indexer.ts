@@ -10,7 +10,13 @@ import {
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
 import { bumpGeneration, readGeneration, readSchemaVersion, SCHEMA_VERSION } from "./db.ts";
 import { type SessionInfo, sessionRowKey, sessionTree } from "./discover.ts";
-import { holdsArchiveRows, LAST_SCAN_KEY, planScan, readReanalyzeKeys } from "./index-status.ts";
+import {
+  holdsArchiveRows,
+  LAST_SCAN_KEY,
+  planScan,
+  readReanalyzeDone,
+  readReanalyzeKeys,
+} from "./index-status.ts";
 import { streamSessionTree } from "./parser.ts";
 import {
   getArchiveDuringIndex,
@@ -456,12 +462,12 @@ async function scanOnce(
   // transaction. Rows a rebuild does re-analyze re-derive from scratch.
   // Retained rows (a root unreadable right now) keep counting their calls, so
   // their claims keep blocking the other copies, as on an incremental run. The
-  // re-analysis debt is not wiped either: the settling loop below clears a key
+  // re-analysis debt is not wiped either: the settling step below clears a key
   // once every row with it was re-analyzed, so only keys a row could not pay
   // stay owed.
   let keptClaims: Map<string, string> | undefined;
+  const retainedRows = new Set<string>();
   if (opts.rebuild) {
-    const retainedRows = new Set<string>();
     for (const path of existing.keys()) {
       if (!pruned.has(path) && !currentPaths.has(path)) retainedRows.add(path);
     }
@@ -534,6 +540,8 @@ async function scanOnce(
   const oldKeysStmt = db.query("SELECT key FROM usage_keys WHERE path = ?");
   const debtDelete = db.query("DELETE FROM reanalyze_keys WHERE key = ?");
   const debtInsert = db.query("INSERT OR REPLACE INTO reanalyze_keys (key) VALUES (?)");
+  const doneDelete = db.query("DELETE FROM reanalyze_done WHERE path = ?");
+  const doneInsert = db.query("INSERT OR REPLACE INTO reanalyze_done (path) VALUES (?)");
 
   let deleted = 0;
   const writeAll = db.transaction(() => {
@@ -612,6 +620,7 @@ async function scanOnce(
       // retained root) are recorded as debt below.
       deleteStmt.run(path);
       deleteKeysStmt.run(path);
+      doneDelete.run(path);
       prunedKeys.add(sessionRowKey(path));
       deleted++;
     }
@@ -620,32 +629,42 @@ async function scanOnce(
     // session was not successfully re-analyzed this run, or (b) a re-analyzed
     // file released claims no analyzed file took, while another row of the
     // session exists: that row's unchanged (size, mtime) means no scan would
-    // ever revisit it. It is SETTLED once every row with the key was
-    // re-analyzed successfully (or none remain). A key whose rows cannot be
-    // re-analyzed (unreadable file, retained root) stays owed, so a permanently
-    // failing file keeps `--check` honest instead of silently dropping the debt.
-    for (const key of readReanalyzeKeys(db)) {
-      const rest = members.get(key);
-      if (!rest || [...rest].every((p) => okPaths.has(p))) debtDelete.run(key);
-    }
-    for (const key of prunedKeys) {
-      const rest = members.get(key);
-      if (rest && [...rest].some((p) => !okPaths.has(p))) debtInsert.run(key);
-    }
-    for (const key of released) debtInsert.run(key);
-    // A rebuild wipes the ledger, so a file whose analysis FAILED keeps its old
-    // row (and its old call count) with no claims behind it: any other copy
-    // would re-claim those calls and count them twice. More generally, a failed
-    // file's siblings may have been refused calls it held. Owe the session a
-    // re-analysis whenever another row of it exists (or, on a rebuild, whenever
-    // the failed file had a row); the failed row is not in `okPaths`, so the
-    // debt stands until the file reads again.
+    // ever revisit it, or (c) a file failed. A failed file held or took claims
+    // its siblings were refused, and on a rebuild its old row keeps counting
+    // with no claims behind it, so any other copy would count its calls again.
+    // (b) and (c) may have refused calls to every row of the session this run,
+    // so all of them owe again. The failed file owes until it reads again.
+    const owesAll = new Set(released);
     toIngest.forEach((f, i) => {
       if (rows[i]) return;
       const key = sessionRowKey(f.path);
       const others = [...(members.get(key) ?? [])].some((p) => p !== f.path);
-      if ((opts.rebuild && existing.has(f.path)) || others) debtInsert.run(key);
+      if ((opts.rebuild && existing.has(f.path)) || others) owesAll.add(key);
     });
+    // Otherwise each row pays its own share: one re-analyzed this run is done
+    // (`reanalyze_done`) and is not planned again while the debt waits for a row
+    // out of reach (an unmounted root, an absent archive). The key is SETTLED
+    // once every row with it is done, or none remain.
+    const paidBefore = readReanalyzeDone(db);
+    const owed = new Set([...readReanalyzeKeys(db), ...prunedKeys, ...owesAll]);
+    // A rebuild does not compare old claims with new ones, so a row it could
+    // not reach may be due calls that its re-analyzed siblings shed.
+    for (const path of retainedRows) {
+      const key = sessionRowKey(path);
+      paidBefore.delete(path);
+      if ((members.get(key)?.size ?? 0) > 1) owed.add(key);
+    }
+    for (const key of owed) {
+      const rest = [...(members.get(key) ?? [])];
+      const paid = (p: string) => !owesAll.has(key) && (okPaths.has(p) || paidBefore.has(p));
+      const settled = rest.every(paid);
+      if (settled) debtDelete.run(key);
+      else debtInsert.run(key);
+      for (const p of rest) {
+        if (!settled && paid(p)) doneInsert.run(p);
+        else doneDelete.run(p);
+      }
+    }
     db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
       LAST_SCAN_KEY,
       String(Date.now()),

@@ -41,6 +41,9 @@ import { samplePricing } from "../helpers/pricing.ts";
  *      the lock bypassed (as after a wait timeout): (a)-(d) must still hold.
  *      Both plan from the same files, so this exercises re-planning; the lost
  *      update itself is pinned deterministically in index-concurrency.test.ts.
+ *  (g) about one round in five runs with the archive repository gone: its rows
+ *      are kept, and with every file readable a few runs must leave `--check`
+ *      with nothing to report although the kept rows still owe a re-analysis.
  *
  * Tolerated on purpose (they are properties of the design, not defects):
  *  - While a file is unreadable its analysis fails and its old row keeps
@@ -131,6 +134,7 @@ test.skipIf(skipAsRoot)(
   async () => {
     let runs = 0;
     let races = 0;
+    let absences = 0;
     for (let i = 0; i < SCENARIOS; i++) {
       const seed = BASE_SEED + i;
       const rnd = rngFrom(seed);
@@ -145,6 +149,7 @@ test.skipIf(skipAsRoot)(
       const rival = openDb(join(dir, "index.db"));
       // Its own stream, so adding races did not change the scenarios.
       const raceRnd = rngFrom(seed ^ 0x5bd1e995);
+      const awayRnd = rngFrom(seed ^ 0x2c1b3c6d);
       const fail: string[] = [];
       const log: string[] = [];
       try {
@@ -369,6 +374,23 @@ test.skipIf(skipAsRoot)(
             for (let r = 1 + Math.floor(rnd() * 2); r > 0; r--) {
               await step(`round ${round}`, victims.length > 0, unmount);
             }
+            if (victims.length === 0 && !unmount && awayRnd() < 0.4) {
+              log.push("archive away");
+              absences++;
+              away = { from: repo, to: `${repo}.away` };
+              renameSync(away.from, away.to);
+              const livePath = parentOf(0);
+              if (awayRnd() < 0.6 && copies[0]?.parent) {
+                copies[0].parent = copies[0].parent.slice(0, 1);
+                log.push("truncate 0");
+                writeFileSync(livePath, `${copies[0].parent.join("\n")}\n`);
+                const t = clock++;
+                utimesSync(livePath, t, t);
+              }
+              for (let n = 0; n < 3; n++) await step(`round ${round} away`, false, false, n === 0);
+              if ((await inspectIndexStatus(db, Date.now(), [live])).stale)
+                fail.push(`round ${round}: stale for as long as the archive is away`);
+            }
           } finally {
             if (away && existsSync(away.to)) renameSync(away.to, away.from);
             away = undefined;
@@ -392,6 +414,7 @@ test.skipIf(skipAsRoot)(
     }
     expect(runs).toBeGreaterThan(SCENARIOS);
     expect(races).toBeGreaterThan(20);
+    expect(absences).toBeGreaterThan(20);
   },
   120_000,
 );

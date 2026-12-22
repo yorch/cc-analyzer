@@ -29,6 +29,15 @@ export function readReanalyzeKeys(db: Database): Set<string> {
   return new Set(rows.map((r) => r.key));
 }
 
+/**
+ * Rows that already did their part of a debt still owed by another row of the
+ * session (one that is out of reach right now), so no scan repeats them.
+ */
+export function readReanalyzeDone(db: Database): Set<string> {
+  const rows = db.query("SELECT path FROM reanalyze_done").all() as { path: string }[];
+  return new Set(rows.map((r) => r.path));
+}
+
 /** Whether any indexed row or alias came from the archive repository `repo`. */
 export function holdsArchiveRows(db: Database, repo: string): boolean {
   const dir = archiveMachinesDir(repo) + sep;
@@ -86,7 +95,13 @@ export async function planScan(
   const aliases = archiveUnavailable
     ? indexedAliases(existing.values())
     : await readProjectAliases();
-  const plan = await planSessions(roots, existing, retained, readReanalyzeKeys(db));
+  const plan = await planSessions(
+    roots,
+    existing,
+    retained,
+    readReanalyzeKeys(db),
+    readReanalyzeDone(db),
+  );
   const repriced = await pathsPricedBetterNow(db, pricing);
   /** Beyond size/mtime, a row is stale when the alias it was indexed under (its
    * own `project_alias` column) disagrees with the current map. Using the row

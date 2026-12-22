@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -400,6 +401,82 @@ describe("an unavailable archive", () => {
     renameSync(away(), repo);
     expect(await index()).toMatchObject({ indexed: 1 });
     expect(rowCount()).toBe(2);
+  });
+
+  /** A live and an archived copy that each hold a line the other lacks; the live one is older. */
+  const diverge = async () => {
+    put("one");
+    await archiveSessions([root]);
+    appendFileSync(archived("one"), '{"type":"summary","summary":"x"}\n');
+    appendFileSync(live("one"), '{"type":"mode"}\n');
+    utimesSync(live("one"), 1_700_000_000, 1_700_000_000);
+  };
+
+  test("a debt an archived row cannot pay yet does not keep the index stale", async () => {
+    await diverge();
+    await index({ concurrency: 1 });
+    expect(rowCount()).toBe(2);
+    const before = calls();
+    const holder = db.query("SELECT DISTINCT path AS p FROM usage_keys").all() as { p: string }[];
+    expect(holder.map((h) => h.p)).toEqual([live("one")]);
+
+    renameSync(repo, away());
+    // The live transcript loses its calls: the archived row must take them, later.
+    writeFileSync(live("one"), `${SAMPLE.split("\n")[0]}\n`);
+    await index();
+    const status = () => inspectIndexStatus(db, Date.now(), [root]);
+    expect(await status()).toMatchObject({ changed: 1 });
+    expect((await index()).indexed).toBe(1);
+    expect(await status()).toMatchObject({ stale: false });
+    expect((await index()).indexed).toBe(0);
+    expect(calls()).toBe(0);
+
+    renameSync(away(), repo);
+    expect(await status()).toMatchObject({ changed: 1 });
+    expect((await index()).indexed).toBe(1);
+    expect(calls()).toBe(before);
+    expect(await status()).toMatchObject({ stale: false });
+    expect(count("SELECT COUNT(*) AS n FROM reanalyze_keys")).toBe(0);
+  });
+
+  test("a rebuild while the archive is away leaves its rows owing too", async () => {
+    await diverge();
+    await index({ concurrency: 1 });
+    const before = calls();
+    renameSync(repo, away());
+    writeFileSync(live("one"), `${SAMPLE.split("\n")[0]}\n{"type":"mode"}\n`);
+    await index({ rebuild: true });
+    expect((await inspectIndexStatus(db, Date.now(), [root])).stale).toBe(false);
+    renameSync(away(), repo);
+    await index();
+    expect(rowCount()).toBe(2);
+    expect(calls()).toBe(before);
+  });
+
+  test("the copies within reach still take over freed calls while the archive is away", async () => {
+    await diverge();
+    const path = join(work, "claude-2");
+    const second: ClaudeRoot = { path, slug: rootSlug(path), source: "default" };
+    const copy = join(path, "projects", PROJECT, "one.jsonl");
+    mkdirSync(join(path, "projects", PROJECT), { recursive: true });
+    writeFileSync(copy, readFileSync(live("one")));
+    const both = { roots: [root, second], concurrency: 1 };
+    await index(both);
+    expect(rowCount()).toBe(3);
+    const before = calls();
+
+    renameSync(repo, away());
+    writeFileSync(live("one"), `${SAMPLE.split("\n")[0]}\n`);
+    await index(both);
+    expect(calls()).toBe(0);
+    await index(both);
+    expect(calls()).toBe(before);
+    expect((await inspectIndexStatus(db, Date.now(), both.roots)).stale).toBe(false);
+
+    renameSync(away(), repo);
+    await index(both);
+    expect(calls()).toBe(before);
+    expect((await inspectIndexStatus(db, Date.now(), both.roots)).stale).toBe(false);
   });
 
   test("a just-configured path does not stop anything", async () => {
