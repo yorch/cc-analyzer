@@ -699,8 +699,9 @@ The views:
   again (after an idle gap, or because the prompt kept changing), plus writes
   nothing read back. Each row has a verdict that counts both, not only the
   read:write ratio, drilling into the leakiest sessions. Its header opens with
-  the top **portfolio insight** findings (`→` lists all of them with their
-  evidence, `↵` the sessions behind one, `↵` again opens a session), plus the portfolio **context tax** (median/p90
+  the top **portfolio insight** findings (`→` lists all of them, `↵` opens
+  one: its text, where the terminal is too small to show it beside the list, then the
+  sessions behind it, then a session), plus the portfolio **context tax** (median/p90
   tokens spent before you type) and the cheapest single model your token mix
   could have run on.
 - **Trends** — a four-panel time-series dashboard (`tab` / `1`·`2`·`3`·`4`): a
@@ -774,7 +775,7 @@ controls and says how to get full access. Everything else, transcripts and
 single-session reports included, can still be read by anyone who reaches it.
 
 To use the full app from another computer, forward the port over SSH and open
-`http://localhost:4317` there:
+`http://localhost:4317` there (with `--port`, use that number instead):
 
 ```bash
 ssh -L 4317:localhost:4317 <computer>
