@@ -1221,6 +1221,11 @@ interrupted.
   audit found no affected docs.
 - Tests mirror source under `test/`, using Bun's runner and `ink-testing-library` for
   the TUI. `test/fixtures/sample-session.jsonl` is the canonical parse fixture.
+- **Never run the tests from `git rebase -x`, a hook, or `git bisect run`** without
+  clearing `GIT_DIR` and friends: suites run real `git commit`/`git push origin main`
+  in temp repositories, and those variables redirect them to this one (it has
+  overwritten the real `main` once). `test/setup.ts` (preloaded by `bunfig.toml`)
+  refuses to start then.
 
 ## Release
 
