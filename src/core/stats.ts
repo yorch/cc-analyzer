@@ -287,7 +287,7 @@ export function spendByModel(db: Database, projectId?: string): ModelRow[] {
     .sort((a, b) => b.cost - a.cost);
 }
 
-const CACHE_WRITE = "cache_write_5m + cache_write_1h";
+export const CACHE_WRITE = "cache_write_5m + cache_write_1h";
 /** Per-session un-amortized cache-write cost: the write $ not read back.
  * Exported so period-scoped consumers (the weekly digest) reuse the exact same
  * SQL expression instead of re-deriving "waste" a second way. */
@@ -402,7 +402,7 @@ export function activityHeatmap(db: Database): HeatCell[] {
     .all() as HeatCell[];
 }
 
-function parseJson<T>(s: string | null | undefined, fallback: T): T {
+export function parseJson<T>(s: string | null | undefined, fallback: T): T {
   if (!s) return fallback;
   try {
     return JSON.parse(s) as T;
@@ -416,7 +416,7 @@ function parseJson<T>(s: string | null | undefined, fallback: T): T {
  * ———————————————————————————————————————————————————————————————————————— */
 
 /** Linear-interpolated percentile of an ascending-sorted array (p in [0,1]). */
-function percentile(sorted: number[], p: number): number {
+export function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = (sorted.length - 1) * p;
   const lo = Math.floor(idx);
@@ -1114,6 +1114,15 @@ const IDLE_BUCKETS: { label: string; max: number }[] = [
   { label: "75%+ idle", max: Number.POSITIVE_INFINITY },
 ];
 
+/** The idle-share bucket a session belongs to; undefined without a duration. */
+export function idleBucketOf(durationMs: number | null, activeMs: number): string | undefined {
+  if (durationMs === null || durationMs <= 0) return undefined;
+  return IDLE_BUCKETS[idleBucketIndex(durationMs, activeMs)]?.label;
+}
+
+const idleBucketIndex = (durationMs: number, activeMs: number): number =>
+  bucketIndex(Math.max(0, Math.min(1, 1 - activeMs / durationMs)), IDLE_BUCKETS);
+
 /**
  * Cross-insight: does cache waste concentrate in sessions that sat idle
  * (cache TTL expiring between turns)? Sessions bucketed by idle share.
@@ -1133,8 +1142,7 @@ export function idleVsCache(db: Database): IdleCacheBucket[] {
     .all() as { d: number; a: number; w: number; r: number; wc: number; waste: number }[];
   const acc = IDLE_BUCKETS.map(() => ({ sessions: 0, w: 0, r: 0, wc: 0, waste: 0 }));
   for (const row of rows) {
-    const idle = Math.max(0, Math.min(1, 1 - row.a / row.d));
-    const a = acc[bucketIndex(idle, IDLE_BUCKETS)] as (typeof acc)[number];
+    const a = acc[idleBucketIndex(row.d, row.a)] as (typeof acc)[number];
     a.sessions += 1;
     a.w += row.w;
     a.r += row.r;
@@ -1187,6 +1195,16 @@ function coverageRow(a: {
   return { ...a, unparsedShare: a.lines > 0 ? (a.parseErrors + a.unknownEvents) / a.lines : 0 };
 }
 
+/** The newest Claude Code version a session ran under: the one it is judged by. */
+export function newestVersion(versionsJson: string | null): string | undefined {
+  let newest: string | undefined;
+  for (const v of parseJson<string[]>(versionsJson, [])) {
+    if (!v) continue;
+    if (newest === undefined || compareVersions(v, newest) > 0) newest = v;
+  }
+  return newest;
+}
+
 /**
  * How much of the indexed session files this build of the parser understood,
  * portfolio-wide and per Claude Code version (schema v11 columns).
@@ -1226,11 +1244,7 @@ export function parseCoverage(db: Database): ParseCoverageStats {
     total.parseErrors += r.parseErrors;
     total.unknownEvents += r.unknownEvents;
 
-    let newest: string | undefined;
-    for (const v of parseJson<string[]>(r.versions, [])) {
-      if (!v) continue;
-      if (newest === undefined || compareVersions(v, newest) > 0) newest = v;
-    }
+    const newest = newestVersion(r.versions);
     if (newest === undefined) continue;
     const a = byVersion.get(newest) ?? { sessions: 0, lines: 0, parseErrors: 0, unknownEvents: 0 };
     a.sessions += 1;

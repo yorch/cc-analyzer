@@ -207,7 +207,10 @@ export function buildWeeklyDigest(
       })),
     insights:
       opts.insights ??
-      buildPortfolioDiagnostics(assemblePortfolioSignals(db, pricing, { audit: opts.audit })),
+      buildPortfolioDiagnostics(
+        assemblePortfolioSignals(db, pricing, { audit: opts.audit }),
+        opts.costBasis,
+      ),
     // Display-only framing; never changes a number, only its wording.
     costBasis: opts.costBasis ?? "api",
     // The whole index's (label, root) pairs, so the top-5 table's root column
