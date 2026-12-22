@@ -1039,9 +1039,18 @@ later is redacted by default — a canary test fails if a fixture string survive
 × 2000 chars) feed the CLI, TUI, web export, and the Markdown/HTML builders
 identically, through one composition: `sessionExporter()` in `session-export.ts`.
 A capped transcript always says so (`transcriptTotal`/`transcriptTruncated` in
-JSON). `exportBundle` refuses a used folder or `.zip`; `force` removes only
-`BUNDLE_ENTRIES`, and only from a folder whose manifest shows we wrote it. Export
-files are written through `writePrivateFile` (0600). Text from a transcript
+JSON). `exportBundle` refuses a used folder or `.zip`; `force` replaces an earlier
+export and **never removes or overwrites a file it cannot prove an export wrote**
+(`export-target.ts`), because older versions wrote into any folder and the names are
+generic (`html/`, `csv/`). Proof is the SHA-256 that each tree's `manifest.json`
+records under `files`; a manifest without that list (up to 0.27, or an interrupted
+run) falls back to name **and** content (`EXPORT_FILES`, which must keep recognizing
+older releases' files). Any other file or link in the places an export writes to
+refuses the whole run, naming the files, before the first deletion; a file outside
+those places is left alone, and so is a Finder `.DS_Store`. The folder is walked
+without following links and the manifest is only looked up, never iterated, so no
+path in it can direct a deletion. An existing `.zip` passes the same check on its
+entries (`zip-read.ts`). Export files are created 0600. Text from a transcript
 reaches a terminal only through `terminal-text.ts` (bun-free: `stripControl`,
 `singleLine`, `terminalSafe`, `terminalJson`); never print a title, path, tool name, or
 command raw. The TUI prints through its own `components/Text.tsx`, which strips every string

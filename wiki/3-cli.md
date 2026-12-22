@@ -144,9 +144,14 @@ the system `zip` command; without it the command fails (exit `1`) before writing
 anything. Files are created readable by their owner only.
 
 An export is never merged into something else. A non-empty `--out` folder or an
-existing `.zip` is refused; `--force` first removes the files an earlier export
-wrote there, leaves any other file alone, and still refuses a folder
-cc-analyzer did not write. The archive holds only this export's own files. With no
+existing `.zip` is refused. `--force` replaces an earlier export: it first removes
+the files that export wrote, which it knows from the SHA-256 hashes listed in
+`manifest.json` (or, for exports made by 0.27 and older, from their names and
+content). When the folders an export writes to (`html/`, `csv/`, `sessions/`, …) or
+the `.zip` hold anything else, or an exported file was edited since, the command
+names those files and exits `1` without changing anything; choose another `--out` or
+move them. Files elsewhere in the folder are left alone, and a folder or `.zip`
+that is not an export is always refused. The archive holds only this export's own files. With no
 `--out`, the dated default name gains `-2`, `-3`, … when it is taken.
 Use `cc-analyzer help` for the complete flag list.
 
@@ -211,7 +216,7 @@ Sources: [src/cli/render.ts:L19-L315](https://github.com/yorch/cc-analyzer/blob/
 | Flag | Command | Purpose |
 | ---- | ------- | ------- |
 | `--json` | `projects`, `sessions`, `analyze`, `doctor`, `stats`, `audit`, `insights`, `report` | Emit a command-specific machine-readable payload instead of a rendered report; also suppresses the passive update notice |
-| `--force` | `export`, `archive machine` | `export --force` replaces an earlier export in the same folder or `.zip` |
+| `--force` | `export`, `archive machine` | `export --force` replaces an earlier export in the same folder or `.zip`, and refuses if other files are in the way |
 | `--claude-dir=<path>` | `projects`, `sessions`, `analyze`, `doctor` (global; repeatable) | Read the given Claude data directory for one invocation. Refused with exit `2` on every index-backed command, since the index always covers the whole configured set |
 | `--md` | `analyze`, `report` | `analyze --md` prints the session as paste-ready Markdown via `src/core/session-markdown.ts` (health/what-if/rank/costBasis embedded, turns/charts sampled, transcript omitted unless `--include-transcript`); `report --md` prints the digest. `--md` ∧ `--html` ∧ `--json` mutually exclusive (any two ⇒ exit `2`); likewise any ∧ `--with-claude` |
 | `--html` | `analyze` | `analyze --html` prints the same builder as a standalone single-file HTML (inline dark theme, `sanitizeFilename`-safe `sessionId`); mutually exclusive with `--md`/`--json` |

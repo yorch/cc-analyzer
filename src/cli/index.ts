@@ -51,13 +51,8 @@ import {
   sessionSourceAt,
   sessionTree,
 } from "../core/discover.ts";
-import {
-  exportBundle,
-  freeExportName,
-  parseFormats,
-  parseScope,
-  writePrivateFile,
-} from "../core/export.ts";
+import { exportBundle, parseFormats, parseScope, writePrivateFile } from "../core/export.ts";
+import { freeExportName } from "../core/export-target.ts";
 import { INDEX_WAIT_MESSAGE, reindexWarnings } from "../core/index-refresh.ts";
 import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
 import { reindex } from "../core/indexer.ts";
@@ -192,7 +187,8 @@ Usage:
                                        Formats are mixable (default json). Folder output;
                                        --zip writes a .zip, --split emits private/ + shareable/.
                                        A non-empty --out or an existing .zip is refused;
-                                       --force replaces an earlier export there.
+                                       --force replaces an earlier export there, and
+                                       stops if other files are in the way.
   cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>]
                     [--refresh] [--open]
                                        Launch the local web app. --allow-host (repeatable)

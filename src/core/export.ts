@@ -11,18 +11,15 @@
  *
  * An export never lands on top of something else: a redacted bundle merged into
  * the folder (or zip) of an earlier private one would still ship the private
- * files. See `prepareTarget`.
+ * files. See `export-target.ts`.
  */
 
 import type { Database } from "bun:sqlite";
 import {
   chmodSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
-  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -31,6 +28,16 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { analyzeSession, type SessionAnalysis } from "./analyze.ts";
 import { claudeRoots, expandPath } from "./claude-roots.ts";
 import { sessionSourceAt, sessionTree } from "./discover.ts";
+import {
+  BUNDLE_ENTRIES,
+  FINDER_FILE,
+  MANIFEST,
+  MODEL_CSV_HEADERS,
+  prepareTarget,
+  SESSION_CSV_HEADERS,
+  sha256,
+  TURN_CSV_HEADERS,
+} from "./export-target.ts";
 import { type ParseResult, parseSessionTree } from "./parser.ts";
 import { getCostBasis } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
@@ -96,10 +103,13 @@ export function csvEscape(v: unknown): string {
   return s;
 }
 
-export function writeCsv(path: string, headers: string[], rows: string[][]): void {
-  const lines = [headers.map(csvEscape).join(","), ...rows.map((r) => r.map(csvEscape).join(","))];
-  writePrivateFile(path, `${lines.join("\n")}\n`);
+export function csvText(headers: string[], rows: string[][]): string {
+  const lines = [headers, ...rows].map((r) => r.map(csvEscape).join(","));
+  return `${lines.join("\n")}\n`;
 }
+
+/** Writes one new file of a bundle and records it for the manifest. */
+type WriteFile = (path: string, content: string) => void;
 
 // redact helper for CSV fields
 const redactVal = (v: string, redact: boolean, placeholder = REDACTED): string =>
@@ -137,81 +147,6 @@ function validateOutDir(outDir: string): void {
   }
 }
 
-/** Everything an export writes at the top of its folder. */
-const BUNDLE_ENTRIES = [
-  "manifest.json",
-  "portfolio.json",
-  "project.json",
-  "session.json",
-  "sessions.json",
-  "sessions",
-  "markdown",
-  "html",
-  "csv",
-  "private",
-  "shareable",
-] as const;
-
-/** Whether `dir` holds an earlier export, judged by its manifest. */
-function holdsExport(dir: string): boolean {
-  try {
-    const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf-8"));
-    return typeof m.generatedAt === "string" && typeof m.privacy === "string";
-  } catch {
-    return false;
-  }
-}
-
-/** Whether anything (a dangling symlink included) already sits at `path`. */
-function taken(path: string): boolean {
-  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-}
-
-/**
- * Make sure this export is the only thing at its destination.
- *
- * Writing into a used folder, or `zip`ping into an existing archive, keeps the
- * files already there: a `--redact` run over an earlier private one shipped the
- * prompts it was meant to hide. So a non-empty folder or an existing zip is
- * refused. `force` replaces an earlier export: only a folder that carries our
- * manifest qualifies, and only the entries an export writes are removed.
- */
-function prepareTarget(outDir: string, zipPath: string | undefined, force: boolean): void {
-  if (zipPath && taken(zipPath)) {
-    if (!lstatSync(zipPath).isFile()) throw new Error(`${zipPath} exists and is not a file`);
-    if (!force) throw new Error(`${zipPath} already exists. Choose another --out, or pass --force`);
-  }
-  if (!existsSync(outDir)) return;
-  let entries: string[];
-  try {
-    entries = readdirSync(outDir);
-  } catch {
-    throw new Error(`${outDir} exists and is not a readable folder`);
-  }
-  if (entries.length === 0) return;
-  if (!force) {
-    throw new Error(
-      `${outDir} is not empty, and files already in it would end up in this export. ` +
-        "Choose another --out, or pass --force to replace an earlier export",
-    );
-  }
-  if (!holdsExport(outDir)) {
-    throw new Error(
-      `${outDir} is not empty and was not written by cc-analyzer export; --force only replaces ` +
-        "an earlier export. Choose another --out",
-    );
-  }
-  for (const name of BUNDLE_ENTRIES) rmSync(join(outDir, name), { recursive: true, force: true });
-}
-
-/** `base`, or `base-2`, `base-3`… when a folder or zip of that name exists. */
-export function freeExportName(base: string): string {
-  for (let n = 1; ; n++) {
-    const name = n === 1 ? base : `${base}-${n}`;
-    if (!taken(name) && !taken(`${name}.zip`)) return name;
-  }
-}
-
 /**
  * Zip an export folder's own entries (never a stray file a user keeps beside
  * them) under the folder's name. The archive is built in a private staging
@@ -228,7 +163,7 @@ export async function zipExport(outDir: string, zipPath: string): Promise<void> 
     const members = BUNDLE_ENTRIES.filter((e) => existsSync(join(abs, e))).map(
       (e) => `./${basename(abs)}/${e}`,
     );
-    const proc = Bun.spawn(["zip", "-r", "-q", staged, ...members], {
+    const proc = Bun.spawn(["zip", "-r", "-q", staged, ...members, "-x", `*/${FINDER_FILE}`], {
       stdout: "ignore",
       stderr: "pipe",
       cwd: parent,
@@ -337,6 +272,7 @@ function writePortfolioJson(
   outPath: string,
   scope: ExportScope,
   redact: boolean,
+  write: WriteFile,
 ): void {
   const today = localDayOfMs(Date.now());
   const projectId = scope.kind === "project" ? scope.projectId : undefined;
@@ -370,49 +306,17 @@ function writePortfolioJson(
         stopReasons: analytics.stopReasons,
       },
     });
-    writePrivateFile(outPath, JSON.stringify(payload, null, 2));
+    write(outPath, JSON.stringify(payload, null, 2));
     return;
   }
-  writePrivateFile(outPath, JSON.stringify({ scope, [statsKey]: portfolio, analytics }, null, 2));
+  write(outPath, JSON.stringify({ scope, [statsKey]: portfolio, analytics }, null, 2));
 }
 
 // ---------------------------------------------------------------------------
 // Sessions CSV
 // ---------------------------------------------------------------------------
 
-function writeSessionsCsv(rows: SessionRow[], outPath: string, redact: boolean): void {
-  const headers = [
-    "session_id",
-    "project_id",
-    "project_path",
-    "title",
-    "start_time",
-    "end_time",
-    "day",
-    "duration_ms",
-    "active_ms",
-    "turns",
-    "api_calls",
-    "tool_calls",
-    "input_tokens",
-    "output_tokens",
-    "cache_read",
-    "cache_write_5m",
-    "cache_write_1h",
-    "cost_total",
-    "cost_estimated",
-    "sidechain_calls",
-    "sidechain_cost",
-    "web_searches",
-    "web_fetches",
-    "compactions",
-    "test_fail_streak",
-    "redundant_reads",
-    "correction_turns",
-    "interruption_turns",
-    "models",
-    "tools",
-  ];
+function sessionsCsv(rows: SessionRow[], redact: boolean): string {
   const outRows = rows.map((r) => [
     r.session_id ?? "",
     redactVal(r.project_id, redact),
@@ -445,7 +349,7 @@ function writeSessionsCsv(rows: SessionRow[], outPath: string, redact: boolean):
     redact ? "[redacted]" : (r.models_json ?? ""),
     redact ? "[redacted]" : (r.tools_json ?? ""),
   ]);
-  writeCsv(outPath, headers, outRows);
+  return csvText(SESSION_CSV_HEADERS, outRows);
 }
 
 // ---------------------------------------------------------------------------
@@ -500,28 +404,6 @@ async function loadDetailByPath(
   return loadSessionDetail(expandPath(idOrPath), pricing, db);
 }
 
-const TURN_CSV_HEADERS = [
-  "session_id",
-  "turn_index",
-  "prompt",
-  "cost",
-  "api_calls",
-  "tool_calls",
-  "input_tokens",
-  "output_tokens",
-];
-const MODEL_CSV_HEADERS = [
-  "session_id",
-  "model",
-  "api_calls",
-  "cost",
-  "input_tokens",
-  "output_tokens",
-  "cache_read",
-  "cache_write_5m",
-  "cache_write_1h",
-];
-
 function turnCsvRows(a: SessionAnalysis, idHint: string, redact: boolean): string[][] {
   const view = redact ? redactAnalysis(a) : a;
   return view.turns.map((t) => [
@@ -574,6 +456,7 @@ function writeSessionFiles(
   detail: SessionDetail,
   name: string,
   opts: { redact: boolean; includeTranscript: boolean },
+  write: WriteFile,
 ): void {
   const render = sessionExporter({ ...detail, ...opts, costBasis: getCostBasis() });
   for (const [format, folder] of [
@@ -584,7 +467,7 @@ function writeSessionFiles(
     if (!formats.has(format)) continue;
     const dir = join(baseDir, folder);
     ensureDir(dir);
-    writePrivateFile(join(dir, `${name}.${format}`), render(format));
+    write(join(dir, `${name}.${format}`), render(format));
   }
 }
 
@@ -595,6 +478,7 @@ async function writeDetailedArtifacts(
   pricing: PricingTable,
   db: Database,
   opts: { redact: boolean; includeTranscript: boolean },
+  write: WriteFile,
 ): Promise<{ written: number; skipped: number }> {
   if (!(formats.has("json") || formats.has("md") || formats.has("html") || formats.has("csv"))) {
     return { written: 0, skipped: 0 };
@@ -623,7 +507,7 @@ async function writeDetailedArtifacts(
       skipped++;
       return;
     }
-    writeSessionFiles(baseDir, formats, detail, name, opts);
+    writeSessionFiles(baseDir, formats, detail, name, opts, write);
     if (formats.has("csv")) {
       turnRows.push(...turnCsvRows(detail.analysis, idHint, opts.redact));
       modelRows.push(...modelCsvRows(detail.analysis, idHint));
@@ -644,8 +528,8 @@ async function writeDetailedArtifacts(
   if (formats.has("csv")) {
     const csvDir = join(baseDir, "csv");
     ensureDir(csvDir);
-    writeCsv(join(csvDir, "turns.csv"), TURN_CSV_HEADERS, turnRows);
-    writeCsv(join(csvDir, "models.csv"), MODEL_CSV_HEADERS, modelRows);
+    write(join(csvDir, "turns.csv"), csvText(TURN_CSV_HEADERS, turnRows));
+    write(join(csvDir, "models.csv"), csvText(MODEL_CSV_HEADERS, modelRows));
   }
 
   return { written, skipped };
@@ -737,6 +621,33 @@ export async function exportBundle(
   prepareTarget(outDir, zipPath, opts.force === true);
   ensureDir(outDir);
 
+  // Hash of every file written, by its path in the bundle. Exclusive creation: the
+  // destination was cleared, so a file that is there anyway is someone else's.
+  const recorded = new Map<string, string>();
+  const write: WriteFile = (path, content) => {
+    // One encoding for both: a cut emoji (a lone surrogate) must hash as it is stored.
+    const bytes = Buffer.from(content, "utf-8");
+    writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+    recorded.set(relative(outDir, path).replaceAll("\\", "/"), sha256(bytes));
+  };
+  // A manifest is written twice. Bare first, so an interrupted export is still
+  // recognizable (and replaceable) as one; then with the files of its tree, which
+  // is what lets `--force` tell them from the user's.
+  const startManifest = (base: string, manifest: Record<string, unknown>): (() => void) => {
+    const path = join(base, MANIFEST);
+    write(path, JSON.stringify(manifest, null, 2));
+    return () => {
+      const prefix = base === outDir ? "" : `${relative(outDir, base)}/`;
+      const files = [...recorded]
+        .filter(([file]) => file.startsWith(prefix) && file !== `${prefix}${MANIFEST}`)
+        .map(([file, hash]) => [file.slice(prefix.length), hash] as const)
+        .sort(([a], [b]) => (a < b ? -1 : 1));
+      const body = JSON.stringify({ ...manifest, files: Object.fromEntries(files) }, null, 2);
+      writePrivateFile(path, body);
+      recorded.set(`${prefix}${MANIFEST}`, sha256(body));
+    };
+  };
+
   // Helper to write one privacy tree
   const writeTree = async (
     base: string,
@@ -748,7 +659,7 @@ export async function exportBundle(
       split: opts.split,
       includeTranscript: opts.includeTranscript,
     });
-    writePrivateFile(join(base, "manifest.json"), JSON.stringify(manifest, null, 2));
+    const finishManifest = startManifest(base, manifest);
 
     if (opts.formats.has("json") && effectiveRows.length > 0) {
       if (fallback) {
@@ -757,19 +668,19 @@ export async function exportBundle(
           analysis: redact ? redactAnalysis(fallback.analysis) : fallback.analysis,
           costBasis: getCostBasis(),
         };
-        writePrivateFile(join(base, "session.json"), JSON.stringify(wrapper, null, 2));
+        write(join(base, "session.json"), JSON.stringify(wrapper, null, 2));
       } else {
         // A session-scoped export is that session only — never the whole portfolio's stats.
         if (opts.scope.kind !== "session") {
           const fileName = opts.scope.kind === "project" ? "project.json" : "portfolio.json";
-          writePortfolioJson(db, join(base, fileName), opts.scope, redact);
+          writePortfolioJson(db, join(base, fileName), opts.scope, redact, write);
         }
         // sessions.json — dump of indexed rows
         // `SELECT *` rows carry many text columns (paths, titles, branches, JSON
         // blobs): the shareable dump walks them through the allowlist redactor
         // instead of naming the columns to blank.
         const sessionsDump = redact ? effectiveRows.map((r) => redactAggregate(r)) : effectiveRows;
-        writePrivateFile(join(base, "sessions.json"), JSON.stringify(sessionsDump, null, 2));
+        write(join(base, "sessions.json"), JSON.stringify(sessionsDump, null, 2));
       }
     }
 
@@ -777,36 +688,38 @@ export async function exportBundle(
     if (opts.formats.has("csv")) {
       const csvDir = join(base, "csv");
       ensureDir(csvDir);
-      writeSessionsCsv(effectiveRows, join(csvDir, "sessions.csv"), redact);
+      write(join(csvDir, "sessions.csv"), sessionsCsv(effectiveRows, redact));
     }
 
     // detailed artifacts (per-session json/md/html + turns/models csv)
-    return writeDetailedArtifacts(
+    const result = await writeDetailedArtifacts(
       effectiveRows.map((row) => ({ row, detail: fallback ?? undefined })),
       base,
       opts.formats,
       pricing,
       db,
       { redact, includeTranscript: opts.includeTranscript },
+      write,
     );
+    finishManifest();
+    return result;
   };
 
   let totalSkipped = 0;
 
   if (opts.split) {
-    // The top-level manifest goes first, as in each tree: an interrupted export
-    // is then still recognizable (and replaceable) as one.
     const topManifest = buildManifest(opts.scope, opts.formats, effectiveRows, {
       redact: false,
       split: true,
       includeTranscript: opts.includeTranscript,
     });
-    writePrivateFile(
-      join(outDir, "manifest.json"),
-      JSON.stringify({ ...topManifest, note: "split into private/ and shareable/" }, null, 2),
-    );
+    const finishManifest = startManifest(outDir, {
+      ...topManifest,
+      note: "split into private/ and shareable/",
+    });
     const priv = await writeTree(join(outDir, "private"), false);
     const shar = await writeTree(join(outDir, "shareable"), true);
+    finishManifest();
     totalSkipped = priv.skipped + shar.skipped;
   } else {
     const res = await writeTree(outDir, opts.redact);
@@ -824,7 +737,7 @@ export async function exportBundle(
   return {
     outDir,
     zipPath,
-    manifestPath: join(outDir, "manifest.json"),
+    manifestPath: join(outDir, MANIFEST),
     sessions: effectiveRows.length,
     skipped: totalSkipped,
     formats: [...opts.formats],
