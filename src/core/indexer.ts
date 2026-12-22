@@ -4,8 +4,8 @@ import { analyzeSessionStream } from "./analyze.ts";
 import {
   archiveIncompleteLines,
   archiveSessions,
-  unavailableArchive,
   unavailableArchiveWarning,
+  usedArchiveIsMissing,
 } from "./archive.ts";
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
 import { bumpGeneration, readGeneration, readSchemaVersion, SCHEMA_VERSION } from "./db.ts";
@@ -21,9 +21,8 @@ import { streamSessionTree } from "./parser.ts";
 import {
   getArchiveDuringIndex,
   getArchivePath,
-  getWrittenArchivePath,
   prefsProblem,
-  readStoredArchiveMachineId,
+  recordArchivePathUsed,
 } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
 import { aliasesForProjectPath, projectAliasId } from "./project-aliases.ts";
@@ -33,7 +32,12 @@ import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
 
 export interface SessionRow {
   path: string;
+  /** The directory the session was read from; what prune and retention go by. */
   claude_dir: string;
+  /** The live root its project belongs to, when that is not `claude_dir`. */
+  project_root: string | null;
+  /** Readable name of `claude_dir` when it is an archived root. */
+  root_name: string | null;
   project_id: string;
   project_alias: string | null;
   project_path: string | null;
@@ -117,6 +121,8 @@ export function toSessionRow(
   info: SessionInfo,
   now: number,
   aliases: ReadonlyMap<string, string> = new Map(),
+  /** The root `info` was found under; only an archive root says more than its path. */
+  root?: ClaudeRoot,
 ): SessionRow {
   const t = analysis.totals.tokens;
   const c = analysis.totals.cost;
@@ -125,6 +131,8 @@ export function toSessionRow(
   return {
     path: info.path,
     claude_dir: info.root,
+    project_root: root?.projectRoot ?? null,
+    root_name: root?.name ?? null,
     project_id: alias ? projectAliasId(alias) : info.projectId,
     project_alias: alias,
     project_path: analysis.projectPath ?? null,
@@ -200,6 +208,8 @@ export function toSessionRow(
 const COLUMNS: (keyof SessionRow)[] = [
   "path",
   "claude_dir",
+  "project_root",
+  "root_name",
   "project_id",
   "project_alias",
   "project_path",
@@ -297,6 +307,12 @@ export interface ReindexResult {
   skipped: number;
   deleted: number;
   /**
+   * Rows whose project or root name changed though their file did not (this
+   * computer's archive identity or the configured roots did): re-stamped, not
+   * re-read, and not counted in `skipped`.
+   */
+  regrouped: number;
+  /**
    * Why archive-during-index did not copy sessions this run (an unresolved
    * archive identity, a failed commit); absent when it ran or was not
    * requested. Indexing is unaffected: it only reads the archive.
@@ -391,15 +407,10 @@ async function archiveBeforeScan(
   opts: ReindexOptions,
 ): Promise<Pick<ReindexResult, "archiveSkipped" | "archiveIncomplete">> {
   try {
-    // An archive written before has gone away (an unplugged drive, an empty
-    // mount point): archiving would start a second repository in its place.
-    // `archive run` still can, when that is really wanted.
-    // Versions that did not record the written path left only the machine id.
+    // `archiveSessions` refuses this too; here it is worded as one skipped step,
+    // with what happens to the rows.
     const repo = getArchivePath();
-    const written = getWrittenArchivePath();
-    const usedBefore =
-      written === undefined ? readStoredArchiveMachineId() !== undefined : written === repo;
-    if (repo && usedBefore && (await unavailableArchive(repo))) {
+    if (repo && (await usedArchiveIsMissing(repo))) {
       const why = unavailableArchiveWarning(repo, holdsArchiveRows(db, repo));
       return { archiveSkipped: `sessions were not archived: ${why}` };
     }
@@ -410,6 +421,20 @@ async function archiveBeforeScan(
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { archiveSkipped: `sessions were not archived. ${reason}` };
+  }
+}
+
+/**
+ * Remember that the archive was read from here, so it is not replaced by a new
+ * one while it is missing, on a computer that never wrote to it as well.
+ */
+function recordArchiveRead(roots: ClaudeRoot[]): void {
+  const repo = getArchivePath();
+  if (!repo || !roots.some((root) => root.source === "archive")) return;
+  try {
+    recordArchivePathUsed(repo);
+  } catch {
+    // Unwritable settings must not stop an index run.
   }
 }
 
@@ -429,11 +454,13 @@ async function scanOnce(
   // run deletes (`pruned` — their usage claims must not block this run's
   // analyses, or a session taking over from a pruned copy indexes at $0), and
   // the survivors that must be re-analyzed because a pruned row shares their key.
-  const { archiveUnavailable, existing, aliases, plan, isStale } = await planScan(
+  const { archiveUnavailable, existing, aliases, plan, isStale, regroup, roots } = await planScan(
     db,
     sourceRoots,
     pricing,
   );
+  const rootOf = new Map(roots.map((r) => [r.path, r]));
+  recordArchiveRead(roots);
   const { sessions: files, pruned, unreadable } = plan;
   const currentPaths = new Set(files.map((f) => f.path));
 
@@ -512,7 +539,7 @@ async function scanOnce(
         detail: false,
         claimUsage: claimFor(info.path),
       });
-      return toSessionRow(analysis, info, now, aliases.byPath);
+      return toSessionRow(analysis, info, now, aliases.byPath, rootOf.get(info.root));
     } catch (error) {
       failed.push({
         path: info.path,
@@ -528,10 +555,9 @@ async function scanOnce(
     }
   });
 
-  // No separate re-stamp pass: root qualification makes the ordinary project
-  // identity stable, while a stale alias sends just the affected files (rows whose
-  // recorded project_alias disagrees with the current map) through this same
-  // analysis/upsert path, so alias changes update row keys too.
+  // A stale alias sends the affected files (rows whose recorded project_alias
+  // disagrees with the current map) through this same analysis/upsert path. A
+  // changed root identity needs nothing from the file: `regroup` re-stamps those.
   const upsert = upsertStatement(db);
   const deleteStmt = db.query("DELETE FROM sessions WHERE path = ?");
   const deleteKeysStmt = db.query("DELETE FROM usage_keys WHERE path = ?");
@@ -542,8 +568,13 @@ async function scanOnce(
   const debtInsert = db.query("INSERT OR REPLACE INTO reanalyze_keys (key) VALUES (?)");
   const doneDelete = db.query("DELETE FROM reanalyze_done WHERE path = ?");
   const doneInsert = db.query("INSERT OR REPLACE INTO reanalyze_done (path) VALUES (?)");
+  // `indexed_at` moves too: `serve` notices an index change by it.
+  const regroupStmt = db.query(
+    "UPDATE sessions SET project_id = ?, project_root = ?, root_name = ?, indexed_at = ? WHERE path = ?",
+  );
 
   let deleted = 0;
+  let regrouped = 0;
   const writeAll = db.transaction(() => {
     if (readSchemaVersion(db) !== SCHEMA_VERSION) {
       throw new Error(
@@ -612,6 +643,12 @@ async function scanOnce(
     for (const [key, path] of runClaims) {
       if (okPaths.has(path)) insertKeyStmt.run(key, path);
     }
+    // Rows analyzed above were written with their current identity already.
+    for (const [path, id] of regroup) {
+      if (okPaths.has(path)) continue;
+      regroupStmt.run(id.project_id, id.project_root, id.root_name, now, path);
+      regrouped++;
+    }
     const prunedKeys = new Set<string>();
     for (const path of pruned) {
       // The deleted file's claims are freed here. Survivors of the same session
@@ -675,11 +712,13 @@ async function scanOnce(
   writeAll.immediate();
 
   const indexed = rows.filter((r) => r !== null).length;
+  const ingested = new Set(toIngest.map((f) => f.path));
   return {
     total: files.length,
     indexed,
-    skipped: files.length - toIngest.length,
+    skipped: files.filter((f) => !ingested.has(f.path) && !regroup.has(f.path)).length,
     deleted,
+    regrouped,
     failed,
     unreadable,
     ...(archiveUnavailable

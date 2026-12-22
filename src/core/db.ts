@@ -14,6 +14,8 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
   path TEXT PRIMARY KEY,
   claude_dir TEXT NOT NULL,
+  project_root TEXT,
+  root_name TEXT,
   project_id TEXT NOT NULL,
   project_alias TEXT,
   project_path TEXT,
@@ -229,7 +231,14 @@ CREATE TABLE IF NOT EXISTS reanalyze_done (
 // price), which `pricedBetterNow` reads to re-price a row once they do.
 // `reanalyze_done` holds the rows that already did their part for a key still in
 // `reanalyze_keys`, while another row of the session cannot be read.
-export const SCHEMA_VERSION = "24";
+// v25: adds `project_root` and `root_name`. `claude_dir` stays the directory a
+// session was physically read from (prune and retention need that);
+// `project_root` is the live root its project belongs to when that differs (this
+// computer's own archived copy of a configured root), else NULL, and `root_name`
+// is the readable name of an archived root. Rows of this computer's archive are
+// re-keyed to the live root's project id, so a project no longer splits in two
+// once Claude Code cleans up old live sessions.
+export const SCHEMA_VERSION = "25";
 
 /** How long a statement waits for another process's write before "database is locked". */
 const BUSY_TIMEOUT_MS = 5000;

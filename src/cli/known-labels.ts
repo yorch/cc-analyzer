@@ -4,10 +4,12 @@ import { type KnownLabel, projectDisplayName } from "../core/project-labels.ts";
  *  restated structurally so renderers never import the database layer). */
 export interface KnownProjectFields {
   projectId: string;
-  projectAlias: string | null;
+  projectAlias?: string | null;
   projectPath: string | null;
   /** '' = alias group spanning several roots. */
   claudeDir: string;
+  /** Readable name of an archived root (see `KnownLabel.rootName`). */
+  rootName?: string | null;
 }
 
 /**
@@ -20,5 +22,6 @@ export function knownLabelPairs(projects: readonly KnownProjectFields[]): KnownL
   return projects.map((p) => ({
     label: projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
     root: p.claudeDir,
+    rootName: p.rootName,
   }));
 }

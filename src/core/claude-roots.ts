@@ -30,6 +30,15 @@ export interface ClaudeRoot {
   slug: string;
   /** Which resolution tier produced it. */
   source: ClaudeRootSource;
+  /**
+   * Archive roots only: the configured live root this is this computer's own
+   * backup of. `slug` is then the live root's, so both hold the same projects.
+   */
+  projectRoot?: string;
+  /** With `projectRoot`: the slug this root's projects have without that match. */
+  archiveSlug?: string;
+  /** Archive roots only: a readable name ("desk: work/.claude"), unique in the archive. */
+  name?: string;
 }
 
 /** Set by the CLI's `--claude-dir=` flag, ahead of every other tier. */

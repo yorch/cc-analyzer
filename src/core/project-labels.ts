@@ -28,8 +28,13 @@ const segments = (path: string): string[] => path.split(/[\\/]/).filter(Boolean)
  */
 export const PROJECT_ID_SEPARATOR = "~";
 
-/** A root slug is exactly 8 lowercase hex characters (see `rootSlug`). */
-const SLUG_PATTERN = /^[0-9a-f]{8}$/;
+/**
+ * A root slug is exactly 8 lowercase hex characters (see `rootSlug`). An
+ * archived root of another computer is `archive-<machine id>-<its slug there>`
+ * (see `archiveRoot` in archive.ts).
+ */
+const SLUG_PATTERN =
+  /^(?:[0-9a-f]{8}|archive-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[^~]+)$/;
 
 /**
  * Split a project id into its root slug and encoded directory name.
@@ -105,8 +110,10 @@ export type ProjectRefMatch =
  *
  * Project lists show paths, so an absolute path is accepted too: it is encoded
  * the way Claude Code encodes it, which names the same directory. `knownPaths`
- * (recorded working directory or shared alias → id) is the fallback for ids
- * whose name encodes neither: an alias group's is a hash.
+ * (recorded working directory or shared alias → id) finds the ids whose name
+ * encodes neither: an alias group's is a hash. Those are candidates beside the
+ * directory-name matches, so a path several projects hold is always ambiguous,
+ * never answered with some of them.
  */
 export function resolveProjectRef(
   ref: string,
@@ -118,16 +125,14 @@ export function resolveProjectRef(
   const { slug, dirName } = projectIdParts(isPathRef(ref) ? encodeProjectPath(ref) : ref);
   // A qualified ref that missed the exact check names a root we don't have.
   if (slug !== null) return { status: "unknown" };
-  let candidates = knownIds.filter((id) => projectIdParts(id).dirName === dirName);
-  if (candidates.length === 0) {
-    candidates = [
-      ...new Set(
-        knownPaths
-          .filter((k) => k.path === ref || encodeProjectPath(k.path) === dirName)
-          .map((k) => k.id),
-      ),
-    ];
-  }
+  const byName = knownIds.filter((id) => projectIdParts(id).dirName === dirName);
+  const byPath = knownPaths.filter(
+    (k) =>
+      k.path === ref ||
+      (encodeProjectPath(k.path) === dirName &&
+        (byName.length === 0 || projectIdParts(k.id).slug === null)),
+  );
+  const candidates = [...new Set([...byName, ...byPath.map((k) => k.id)])];
   if (candidates.length === 1) return { status: "found", id: candidates[0] as string };
   if (candidates.length > 1) return { status: "ambiguous", candidates };
   return { status: "unknown" };
@@ -141,16 +146,24 @@ export function resolveProjectRef(
  * because the common case is `~/.claude` beside `/mnt/work/.claude`, where the
  * last segment alone is `.claude` for both and would disambiguate nothing.
  */
-export function rootTag(root: string, all: readonly string[] = [root]): string {
+export function rootTag(
+  root: string,
+  all: readonly string[] = [root],
+  /** Roots that go by a name instead of their path (see `KnownLabel.rootName`). */
+  names: ReadonlyMap<string, string> = new Map(),
+): string {
+  const name = names.get(root);
+  if (name !== undefined) return name;
   const own = segments(root);
   if (own.length === 0) return root;
-  const others = all.filter((p) => p !== root && p !== "").map(segments);
+  const others = all.filter((p) => p !== root && p !== "" && !names.has(p)).map(segments);
+  const taken = new Set(names.values());
   for (let take = 1; take <= own.length; take++) {
     const tail = own.slice(-take);
     const clashes = others.some(
       (o) => o.length >= take && o.slice(-take).join("/") === tail.join("/"),
     );
-    if (!clashes) return tail.join("/");
+    if (!clashes && !taken.has(tail.join("/"))) return tail.join("/");
   }
   return own.join("/");
 }
@@ -158,12 +171,6 @@ export function rootTag(root: string, all: readonly string[] = [root]): string {
 /** What a root cell reads when a row spans several roots (`claudeDir === ''`,
  *  an alias group) — a blank cell would look like missing data. */
 export const SEVERAL_ROOTS_LABEL = "several roots";
-
-/** The short root cell for a column: `rootTag`, or `SEVERAL_ROOTS_LABEL` for
- *  an alias group that spans roots. */
-export function rootCell(root: string, all: readonly string[] = [root]): string {
-  return root === "" ? SEVERAL_ROOTS_LABEL : rootTag(root, all);
-}
 
 export interface ProjectLabelling<T> {
   /** Whether the rows span more than one Claude root. */
@@ -175,6 +182,11 @@ export interface ProjectLabelling<T> {
    * without (TUI list, web cards) use this.
    */
   label: (row: T) => string;
+  /**
+   * The short name of a root for a column of its own: the same words `label`
+   * puts in brackets, or `SEVERAL_ROOTS_LABEL` for an alias group that spans roots.
+   */
+  rootLabel: (root: string) => string;
 }
 
 /** An (label, root) pair from outside the rendered rows. */
@@ -182,6 +194,11 @@ export interface KnownLabel {
   label: string;
   /** '' = spans several roots (alias group). */
   root: string;
+  /**
+   * What to call `root` instead of a piece of its path. Set for archived roots,
+   * whose path is only ids: "desk: work/.claude".
+   */
+  rootName?: string | null;
 }
 
 /**
@@ -210,7 +227,11 @@ export function labelProjects<T>(
     rootsByLabel.set(name, seen);
   };
   for (const row of rows) add(label(row), root(row));
-  for (const k of known) add(k.label, k.root);
+  const names = new Map<string, string>();
+  for (const k of known) {
+    add(k.label, k.root);
+    if (k.rootName && k.root !== "") names.set(k.root, k.rootName);
+  }
   const multiRoot = roots.size > 1;
   // Tags are computed against the whole root set, so two roots that end in the
   // same directory name (`~/.claude` and `/mnt/work/.claude`) still get tags
@@ -222,7 +243,8 @@ export function labelProjects<T>(
       const name = label(row);
       const r = root(row);
       if (!multiRoot || r === "") return name;
-      return (rootsByLabel.get(name)?.size ?? 0) > 1 ? `${name} [${rootTag(r, all)}]` : name;
+      return (rootsByLabel.get(name)?.size ?? 0) > 1 ? `${name} [${rootTag(r, all, names)}]` : name;
     },
+    rootLabel: (r) => (r === "" ? SEVERAL_ROOTS_LABEL : rootTag(r, all, names)),
   };
 }

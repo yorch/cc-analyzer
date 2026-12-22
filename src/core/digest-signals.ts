@@ -215,6 +215,7 @@ export function buildWeeklyDigest(
     knownLabels: knownProjectLabels(db).map((p) => ({
       label: projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
       root: p.claudeDir,
+      rootName: p.rootName,
     })),
   };
 }

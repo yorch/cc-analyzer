@@ -875,6 +875,32 @@ describe("Claude data directories", () => {
     expect(listed.stdout).toContain("Acme App");
   });
 
+  test("a used archive that is gone stops writes until --new is given", async () => {
+    const archiveDir = join(tmpDir, "gone-archive");
+    const env = { CC_ANALYZER_STATE_DIR: join(tmpDir, "gone-archive-state") };
+    expect((await run(["archive", "set", archiveDir], env)).code).toBe(0);
+    expect((await run(["archive", "run"], env)).code).toBe(0);
+    rmSync(archiveDir, { recursive: true });
+
+    for (const args of [
+      ["archive", "run"],
+      ["archive", "alias", "set", "/tmp/x", "X"],
+      ["archive", "alias", "remove", "/tmp/x"],
+      ["archive", "alias", "current", "X"],
+    ]) {
+      const refused = await run(args, env);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("cc-analyzer archive run --new");
+      expect(await Bun.file(join(archiveDir, ".git", "HEAD")).exists()).toBe(false);
+    }
+
+    expect((await run(["archive", "run", "--new"], env)).code).toBe(0);
+    expect(await Bun.file(join(archiveDir, ".git", "HEAD")).exists()).toBe(true);
+    // Nothing is missing any more, and the flag belongs to `run` alone.
+    expect((await run(["archive", "run", "--new"], env)).code).toBe(1);
+    expect((await run(["archive", "show", "--new"], env)).code).toBe(2);
+  });
+
   test("archive alias current preserves the shell's logical PWD spelling", async () => {
     const stateDir = join(tmpDir, "alias-logical-state");
     const archiveDir = join(tmpDir, "alias-logical-archive");

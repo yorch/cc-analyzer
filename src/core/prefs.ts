@@ -1,5 +1,6 @@
 import { readFileSync, renameSync } from "node:fs";
 import { hostname } from "node:os";
+import { resolve } from "node:path";
 import { DEFAULT_ANALYSIS_MODEL, isValidModel } from "./claude-handoff.ts";
 import type { CostBasis } from "./cost-framing.ts";
 import { archiveMachineIdPath, prefsConfigPath } from "./paths.ts";
@@ -19,6 +20,7 @@ interface PrefsConfig {
   analysisModel?: string;
   archivePath?: string;
   archiveWrittenPath?: string;
+  archiveUsedPaths?: string[];
   archiveDuringIndex?: boolean;
   archiveMachineLabel?: string;
   [key: string]: unknown;
@@ -154,24 +156,41 @@ export function getArchivePath(): string | undefined {
 /** Set or clear the raw session archive repository path. */
 export function setArchivePath(path: string | undefined): void {
   updateConfig((cfg) => {
+    // From here on use is recorded, so an empty list means "never used" for any
+    // other path. A path configured before that (0.28 and older) counts as used
+    // when this computer has an archive identity.
+    if (usedPathsIn(cfg) === undefined) {
+      const previous = typeof cfg.archivePath === "string" ? cfg.archivePath : undefined;
+      cfg.archiveUsedPaths = previous && readStoredArchiveMachineId() ? [previous] : [];
+    }
     if (path) cfg.archivePath = path;
     else delete cfg.archivePath;
   });
 }
 
-/**
- * The archive path the last successful archive run wrote to. It is what tells
- * "configured but never created" from "exists, but is not mounted right now".
- */
-export function getWrittenArchivePath(): string | undefined {
-  const path = readConfig().archiveWrittenPath;
-  return typeof path === "string" ? path : undefined;
+/** `archiveWrittenPath` is the single path versions up to 0.28 recorded. */
+function usedPathsIn(cfg: PrefsConfig): string[] | undefined {
+  const { archiveUsedPaths: list, archiveWrittenPath: last } = cfg;
+  if (!Array.isArray(list) && typeof last !== "string") return undefined;
+  const paths = [...(Array.isArray(list) ? list : []), last];
+  return [...new Set(paths.filter((p) => typeof p === "string").map((p) => resolve(p)))];
 }
 
-export function setWrittenArchivePath(path: string): void {
-  if (getWrittenArchivePath() === path) return;
+/**
+ * Whether an archive was ever written to or read from `path` on this computer.
+ * It is what tells "configured but never created" from "exists, but is not
+ * mounted right now". It outlives `archive unset` and `archive set <other>`.
+ */
+export function archivePathWasUsed(path: string): boolean {
+  // Versions that did not record it left only the machine id.
+  const used = usedPathsIn(readConfig());
+  return used ? used.includes(resolve(path)) : readStoredArchiveMachineId() !== undefined;
+}
+
+export function recordArchivePathUsed(path: string): void {
+  if (usedPathsIn(readConfig())?.includes(resolve(path))) return;
   updateConfig((cfg) => {
-    cfg.archiveWrittenPath = path;
+    cfg.archiveUsedPaths = [...(usedPathsIn(cfg) ?? []), path];
   });
 }
 

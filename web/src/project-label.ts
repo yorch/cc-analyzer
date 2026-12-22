@@ -11,18 +11,22 @@ export interface LabelledProjectRow {
   projectId: string;
   projectAlias?: string | null;
   claudeDir: string;
+  /** Readable name of an archived root (see `KnownLabel.rootName`). */
+  rootName?: string | null;
 }
 
 /** The naming fields every portfolio project row carries. */
 export type KnownProjectRow = LabelledProjectRow;
 
-const toKnown = (
-  projects: readonly KnownProjectRow[] | null | undefined,
-  base: (r: KnownProjectRow) => string,
-): KnownLabel[] => (projects ?? []).map((r) => ({ label: base(r), root: r.claudeDir }));
-
 const fullBase = (r: KnownProjectRow) =>
   projectDisplayName(r.projectPath, r.projectId, r.projectAlias);
+
+/** Every project's (label, root) pair as `labelProjects` takes it. */
+export const toKnown = (
+  projects: readonly KnownProjectRow[] | null | undefined,
+  base: (r: KnownProjectRow) => string = fullBase,
+): KnownLabel[] =>
+  (projects ?? []).map((r) => ({ label: base(r), root: r.claudeDir, rootName: r.rootName }));
 
 // Abbreviated base label. A NULL path falls back to the decoded id — never the
 // raw stored `<slug>~<name>` id — and is abbreviated like any other path.
@@ -55,10 +59,11 @@ export const digestKnownLabels = (
   known: readonly KnownProjectRow[] | null | undefined,
 ): KnownLabel[] | undefined => (known ? toKnown(known, fullBase) : undefined);
 
-/** The Claude root as shown beside a project: its path, or "several roots" for
- *  an alias group that spans roots (`claudeDir === ''`) — never a blank. */
-export const rootText = (claudeDir: string): string =>
-  claudeDir === "" ? SEVERAL_ROOTS_LABEL : claudeDir;
+/** The Claude root as shown beside a project: its path, the name of an archived
+ *  root (whose path is only ids), or "several roots" for an alias group that
+ *  spans roots (`claudeDir === ''`) — never a blank. */
+export const rootText = (row: Pick<LabelledProjectRow, "claudeDir" | "rootName">): string =>
+  row.claudeDir === "" ? SEVERAL_ROOTS_LABEL : (row.rootName ?? row.claudeDir);
 
 /** Does a project row match a filter-box query? Matches the displayed label
  *  (which carries a `[root]` tag when the root disambiguates it), the path and
@@ -94,13 +99,18 @@ export const findingLabeller = (
   return (d: F): string => (d.claudeDir !== undefined ? labelled.label(d) : name(d));
 };
 
-/** Shape a session row for the labellers above. A search hit carries no project
- *  id or root of its own, but its transcript path is
- *  `<root>/projects/<encoded dir>/<file>`, which names the root exactly. */
+/** Shape a session row for the labellers above. A search hit carries its root
+ *  but no project id; its transcript path is
+ *  `<root>/projects/<encoded dir>/<file>`. */
 export const sessionProjectRow = (row: {
   path: string;
   projectPath: string | null;
+  claudeDir?: string;
 }): LabelledProjectRow => {
   const m = row.path.match(/^(.*)[\\/]projects[\\/]([^\\/]+)[\\/][^\\/]+$/);
-  return { projectPath: row.projectPath, projectId: m?.[2] ?? "", claudeDir: m?.[1] ?? "" };
+  return {
+    projectPath: row.projectPath,
+    projectId: m?.[2] ?? "",
+    claudeDir: row.claudeDir ?? m?.[1] ?? "",
+  };
 };

@@ -7,9 +7,9 @@ function database(): Database {
   db.exec(`
     CREATE TABLE sessions (
       project_id TEXT NOT NULL,
-      project_path TEXT
+      project_path TEXT, project_root TEXT, root_name TEXT
     );
-    INSERT INTO sessions VALUES
+    INSERT INTO sessions (project_id, project_path) VALUES
       ('parent', '/Users/dev'),
       ('project', '/Users/dev/project'),
       ('other', '/Users/dev/other'),

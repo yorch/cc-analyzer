@@ -21,7 +21,7 @@
 import { type CostBasis, costFramingNote, costNoun } from "./cost-framing.ts";
 import { formatCompactDuration, formatSignedCount, formatUSD } from "./format-shared.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
-import { type KnownLabel, labelProjects, projectDisplayName, rootCell } from "./project-labels.ts";
+import { type KnownLabel, labelProjects, projectDisplayName } from "./project-labels.ts";
 import type { CacheSummary, DayRange } from "./stats-types.ts";
 import { CORRECTION_CAVEAT, SKILL_COST_CAVEAT, shiftDay, weekOf } from "./stats-types.ts";
 
@@ -346,15 +346,12 @@ export function buildDigestMarkdown(
       // Two roots can hold a project for the same cwd, so the table gets a
       // root column the moment more than one root is in play — same rule the
       // terminal renderer and `cmdProjects` apply.
-      const { multiRoot } = labelProjects(
+      const { multiRoot, rootLabel } = labelProjects(
         d.projects,
         (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
         (p) => p.claudeDir,
         known,
       );
-      const projectRoots = [
-        ...new Set([...d.projects.map((p) => p.claudeDir), ...(known ?? []).map((k) => k.root)]),
-      ];
       out.push("### Top projects");
       out.push("");
       out.push(
@@ -372,7 +369,7 @@ export function buildDigestMarkdown(
               String(p.sessions),
               formatDigestDelta(p.delta, formatUSD),
             ];
-            return multiRoot ? [...base, cell(rootCell(p.claudeDir, projectRoots))] : base;
+            return multiRoot ? [...base, cell(rootLabel(p.claudeDir))] : base;
           }),
         ),
       );

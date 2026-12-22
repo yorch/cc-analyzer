@@ -123,7 +123,7 @@ export function Project({ id }: { id: string }) {
           {project && project.compactions > 0
             ? ` · ${plural(project.compactions, "compaction")}`
             : ""}
-          {multiRoot && project ? ` · ${rootText(project.claudeDir)}` : ""}
+          {multiRoot && project ? ` · ${rootText(project)}` : ""}
         </span>
         <ExportMenu projectId={id} />
       </header>

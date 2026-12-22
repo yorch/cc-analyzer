@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Box, useApp, useInput } from "ink";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { knownLabelPairs } from "../cli/known-labels.ts";
 import { claudeRoots } from "../core/claude-roots.ts";
 import type { IndexStatus } from "../core/index-status-types.ts";
 import { INDEX_AGE_WARNING_MS } from "../core/index-status-types.ts";
@@ -119,6 +120,7 @@ export function App({ db, pricing, indexStatus }: Props) {
         projects,
         (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
         (p) => p.claudeDir,
+        knownLabelPairs(projects),
       ),
     [projects],
   );
