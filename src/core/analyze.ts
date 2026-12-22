@@ -820,9 +820,12 @@ class SessionAnalyzer {
     idleRewrites: 0,
     idleRewriteTokens: 0,
     idleRewriteCost: 0,
+    switchRewrites: 0,
+    switchRewriteTokens: 0,
+    switchRewriteCost: 0,
     unreadCost: 0,
   };
-  /** The open run of rewrites without an idle gap, per chain. */
+  /** The open run of rewrites that no expired cache explains, per chain. */
   private readonly rewriteRuns = new Map<string, CacheRewriteRun>();
   // A compact_boundary is immediately followed by its isCompactSummary prompt;
   // pairing them (per chain kind, since subagents compact too) keeps one
@@ -1137,12 +1140,20 @@ class SessionAnalyzer {
       }
     }
 
+    const { uuid, parentUuid, isCompactSummary } = event as {
+      uuid?: string;
+      parentUuid?: string | null;
+      isCompactSummary?: unknown;
+    };
+    if (isCompactSummary === true) this.cacheTracker.reset(chain);
+    // Assistant lines are placed once their call is known (`pushAssistant`).
+    if (!isAssistant(event)) this.cacheTracker.follow(chain, uuid, parentUuid);
+
     if (isUser(event)) {
       if (event.isCompactSummary === true) {
         // Only record when no boundary event announced this compaction —
         // older Claude Code versions write just the summary prompt.
         const side = event.isSidechain === true;
-        this.cacheTracker.reset(chain);
         if (this.pendingBoundarySidechain === side) this.pendingBoundarySidechain = undefined;
         else
           this.compactions.push({
@@ -1246,6 +1257,7 @@ class SessionAnalyzer {
     this.touchTime(event.timestamp);
     const key = this.usageKey(event);
     const mid = nameOf(event.message.id);
+    this.cacheTracker.follow(chain, event.uuid, event.parentUuid, mid ?? key);
     // A repeat of the composite key is a streamed continuation line; a repeat
     // of the message id alone is the same API call re-logged under a different
     // requestId (sidechain logs replay parent messages that way) — message ids
@@ -1468,6 +1480,8 @@ class SessionAnalyzer {
       `${model}|${fast}`,
       tokens,
       isPlausibleMs(at) ? at : undefined,
+      event.uuid,
+      mid ?? key,
     );
 
     // Cross-file de-dup: when the indexer's claim callback refuses this call's
@@ -1611,7 +1625,7 @@ class SessionAnalyzer {
 
   /** Fold one call into the session's cache waste and its chain's open run. */
   private addRewrite(chain: string, rewrite: CacheRewrite | undefined, writeCost: number): void {
-    if (!rewrite || rewrite.idle) this.rewriteRuns.delete(chain);
+    if (!rewrite || rewrite.idle || rewrite.switched) this.rewriteRuns.delete(chain);
     if (!rewrite) return;
     const w = this.cacheWaste;
     w.rewrites += 1;
@@ -1621,6 +1635,12 @@ class SessionAnalyzer {
       w.idleRewrites += 1;
       w.idleRewriteTokens += rewrite.tokens;
       w.idleRewriteCost += rewrite.cost;
+      return;
+    }
+    if (rewrite.switched) {
+      w.switchRewrites += 1;
+      w.switchRewriteTokens += rewrite.tokens;
+      w.switchRewriteCost += rewrite.cost;
       return;
     }
     let run = this.rewriteRuns.get(chain);

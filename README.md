@@ -351,7 +351,7 @@ CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, pro
   assistant API call and tool loop until the next prompt. Local commands
   (`/exit`), their output, and background-task notifications do not start one.
 - **Actionable diagnostics** with observed evidence and a suggested next step for
-  context pressure, large context jumps, cache rewrites after idle gaps,
+  context pressure, large context jumps, cache rewrites after idle gaps or model switches,
   post-compaction refills, concentrated per-turn spend, edit-test thrash
   (consecutive failing test runs without a pass), repeated re-reads of the
   same file (each re-read pays the file into context again), and correction

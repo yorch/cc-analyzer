@@ -513,7 +513,7 @@ easy to regress: `error-rate-rising` **zero-fills gap weeks** (a quiet week is a
 real week of zero calls, so "last 4 weeks" never spans a longer period) and
 drops the newest week **only when it is the current one** — `PortfolioSignals.today`
 (falling back to `audit.today`, then to dropping the newest) says which. And the
-per-session `idle-cache-rewrite` and `sustained-cache-rewrite` read
+per-session `idle-cache-rewrite`, `model-switch-cache-rewrite` and `sustained-cache-rewrite` read
 `SessionAnalysis.cacheWaste`, the figures the index stores, so a session page and
 Insights cannot disagree (see *Cache waste is per call* below); `repeated-file-reads` is triggered by per-chain redundant
 reads (`rereadFiles`), never by session-wide counts alone, which are evidence
@@ -523,10 +523,14 @@ only. Turn depth counts main-chain calls refused by `claimUsage` too.
 ratio cannot see a rewrite, because later reads hide it. `cache-rewrites.ts`
 (bun-free) keeps, per chain and per model + speed, what the last call left cached
 (`read + written`, exact on real transcripts); a call that reads less and writes it
-again is a *rewrite*, costing the write minus a read, *idle* when the gap outlasted
-the TTL it was written with. A chain's first write, new tokens, the write after a
-compaction (or `microcompact_boundary`), a first write on another model and a rewound
-prompt are not rewrites; keep it that way, or healthy sessions raise alarms. Waste =
+again is a *rewrite*, costing the write minus a read. Its cause is *idle* only when the
+chain itself paused for the TTL the prefix was written with, and *switched* when that
+time went to another model or speed. A call is compared with the call it continues from
+(`parentUuid`, through a bounded map of recent events, so streaming stays constant-memory):
+after a rewind that is the branch point, and an unknown parent is never taken for a
+branch. A chain's first write, new tokens, the write after a
+compaction (or `microcompact_boundary`), a first write on another model and new
+content after a rewind are not rewrites; keep it that way, or healthy sessions raise alarms. Waste =
 rewrites + the *other* writes nothing read back, never both for one token.
 `cacheVerdict()` takes the row, not the ratio, so nothing with a rewrite per session
 reads "efficient". `CACHE_WASTE_NOTE` calls it an estimate; keep it so.
