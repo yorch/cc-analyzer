@@ -1273,11 +1273,15 @@ describe("a retained live row never stores a fake mtime", () => {
       expect(rows().map((r) => kind(r.path))).toEqual(["live"]);
       expect(calls()).toBe(2);
       expect(debtKeys()).toBe(1);
-      // No row carries a sentinel: the project list shows the file's real mtime.
+      // No row carries a sentinel: the project list shows the last event's time.
       const mtimes = db.query("SELECT mtime_ms AS m FROM sessions").all() as { m: number }[];
       expect(mtimes.every((r) => r.m === 1_000_000)).toBe(true);
       const projects = listIndexedProjects(db);
-      expect(projects.map((p) => p.lastActivityMs)).toEqual([1_000_000]);
+      expect(projects.map((p) => p.lastActivityMs)).toEqual([
+        (db.query("SELECT end_time AS t FROM sessions").all() as { t: string }[]).map((r) =>
+          Date.parse(r.t),
+        )[0] as number,
+      ]);
     } finally {
       renameSync(away(), join(live.path, "projects"));
     }

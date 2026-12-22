@@ -22,6 +22,7 @@ import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
 import { getAnalysisModel, getCostBasis, setAnalysisModel, setCostBasis } from "../core/prefs.ts";
 import type { PricingTable } from "../core/pricing.ts";
 import {
+  LAST_ACTIVITY_MS,
   listIndexedProjects,
   listIndexedSessions,
   resolveIndexedProject,
@@ -240,13 +241,17 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       if (b.costBasis !== "api" && b.costBasis !== "subscription") {
         return c.json({ error: 'costBasis must be "api" or "subscription"' }, 400);
       }
-      setCostBasis(b.costBasis satisfies CostBasis);
     }
     if (b.analysisModel !== undefined) {
       if (typeof b.analysisModel !== "string" || !isValidModel(b.analysisModel)) {
         return c.json({ error: "analysisModel must be a valid model id" }, 400);
       }
-      setAnalysisModel(b.analysisModel);
+    }
+    try {
+      if (b.costBasis !== undefined) setCostBasis(b.costBasis satisfies CostBasis);
+      if (b.analysisModel !== undefined) setAnalysisModel(b.analysisModel);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     }
     return c.json(prefsPayload());
   });
@@ -437,7 +442,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         type RawSessionRow = Omit<SessionWithProject, "costEstimated"> & { costEstimated: number };
         const session = db
           .query(
-            `SELECT session_id AS sessionId, path, title, project_path AS projectPath, cost_total AS cost, cost_estimated AS costEstimated, (input_tokens + output_tokens) AS ioTokens, (cache_write_5m + cache_write_1h + cache_read) AS cacheTokens, start_time AS startTime, turns, api_calls AS apiCalls, tool_calls AS toolCalls, mtime_ms AS mtimeMs FROM sessions WHERE path = ? LIMIT 1`,
+            `SELECT session_id AS sessionId, path, title, project_path AS projectPath, cost_total AS cost, cost_estimated AS costEstimated, (input_tokens + output_tokens) AS ioTokens, (cache_write_5m + cache_write_1h + cache_read) AS cacheTokens, start_time AS startTime, turns, api_calls AS apiCalls, tool_calls AS toolCalls, ${LAST_ACTIVITY_MS} AS mtimeMs FROM sessions WHERE path = ? LIMIT 1`,
           )
           .get(exact.path) as RawSessionRow | undefined;
         if (session) {
