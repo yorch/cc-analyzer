@@ -37,7 +37,8 @@ bun run smoke                # run the built binary: version, index, stats, serv
 There are **two separate typecheck commands** because there are two tsconfigs with
 incompatible settings (see below). CI runs both; run both before claiming types pass.
 
-The index, settings, telemetry state, and machine id are written only through `state-files.ts`: private (`0700`/`0600`; an existing dir is
+The index, settings, telemetry state, machine id, pricing cache (with its `pricing-retry` stamp), and
+update-check cache are written only through `state-files.ts`: private (`0700`/`0600`; an existing dir is
 tightened only at its default location), atomic (temp + rename), and locked across processes with an
 exclusive SQLite file lock the OS drops when its holder dies, so there is nothing stale to clean up.
 Setters in `prefs.ts` throw when they cannot save; a damaged `prefs.json` reads as defaults with one

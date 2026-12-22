@@ -12,8 +12,8 @@ import {
 import { inspectIndexStatus } from "../core/index-status.ts";
 import { INDEX_AGE_WARNING_MS } from "../core/index-status-types.ts";
 import type { PricingTable } from "../core/pricing.ts";
-import { loadPricing } from "../core/pricing-source.ts";
 import { isIndexEmpty } from "../core/queries.ts";
+import { loadIndexPricing } from "../core/repricing.ts";
 import { injectSpaTelemetry, spaTelemetryConfig } from "../core/telemetry.ts";
 import { createApi } from "./api.ts";
 import { hostChecker, isLoopbackHost } from "./loopback.ts";
@@ -138,7 +138,7 @@ export function noSessionsMessage(roots: readonly Pick<ClaudeRoot, "path">[]): s
  */
 export async function runServe(opts: ServeOptions = {}): Promise<number> {
   const db = openDb();
-  const { table } = await loadPricing();
+  const { table } = await loadIndexPricing(db);
   const refreshed = await refreshIndexIfNeeded(db, {
     refresh: opts.refresh,
     pricing: table,

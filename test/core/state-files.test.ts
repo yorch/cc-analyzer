@@ -4,6 +4,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openDb, readSchemaVersion, SCHEMA_VERSION } from "../../src/core/db.ts";
+import { loadPricing } from "../../src/core/pricing-source.ts";
 import { acquireLock, tryLock, writeStateFile } from "../../src/core/state-files.ts";
 import { setTelemetryEnabled, telemetryStatus } from "../../src/core/telemetry.ts";
 import { type TempStateDir, tempStateDir } from "../helpers/claude-dir.ts";
@@ -102,6 +103,26 @@ describe("private, atomic state files", () => {
     openDb(index).close();
     expect(mode(state.dir)).toBe("755");
   });
+
+  test.if(posix)(
+    "the pricing cache and its retry stamp are private and replaced whole",
+    async () => {
+      const cache = join(state.dir, "pricing.json");
+      const retry = join(state.dir, "pricing-retry");
+      for (const path of [cache, retry]) {
+        writeFileSync(path, "left by an older version");
+        chmodSync(path, 0o644);
+      }
+      const entry = { input_cost_per_token: 1e-6, output_cost_per_token: 2e-6 };
+      const ok = async () => Response.json({ "claude-opus-5": entry });
+      expect((await loadPricing({ force: true, fetchImpl: ok })).source).toBe("remote");
+      const down = async () => new Response("", { status: 503 });
+      expect((await loadPricing({ force: true, fetchImpl: down })).source).toBe("cache");
+      expect(mode(cache)).toBe("600");
+      expect(mode(retry)).toBe("600");
+      expect(readdirSync(state.dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    },
+  );
 
   test("a failed write keeps the old file and leaves no temp file", () => {
     const path = join(state.dir, "prefs.json");

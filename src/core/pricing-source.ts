@@ -1,8 +1,7 @@
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
 import bundled from "./bundled-pricing.json" with { type: "json" };
 import { pricingCachePath, pricingFailurePath } from "./paths.ts";
 import { correctPricing, type ModelPricing, type PricingTable } from "./pricing.ts";
+import { writeStateFile } from "./state-files.ts";
 
 export const LITELLM_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -195,18 +194,15 @@ async function loadPricingSource(opts: LoadPricingOptions): Promise<LoadedPricin
     const table = parseLiteLLMTable(await res.json());
     if (Object.keys(table).length === 0) throw new Error("empty pricing table");
     try {
-      await writeCache(cachePath, {
-        fetchedAt: Date.now(),
-        formatVersion: CACHE_FORMAT_VERSION,
-        table,
-      });
+      const cache = { fetchedAt: Date.now(), formatVersion: CACHE_FORMAT_VERSION, table };
+      writeStateFile(cachePath, JSON.stringify(cache satisfies CacheFile));
     } catch {
       // A failed cache write (read-only state dir, disk full) must not discard
       // the table we just fetched.
     }
     return { table: withBundled(table), source: "remote" };
   } catch {
-    await recordFailure();
+    recordFailure();
     return offline();
   }
 }
@@ -220,10 +216,9 @@ async function readLastFailure(): Promise<number> {
   }
 }
 
-async function recordFailure(): Promise<void> {
+function recordFailure(): void {
   try {
-    await mkdir(dirname(pricingFailurePath()), { recursive: true });
-    await Bun.write(pricingFailurePath(), String(Date.now()));
+    writeStateFile(pricingFailurePath(), String(Date.now()));
   } catch {
     // Unwritable state dir: the next command simply tries the network again.
   }
@@ -283,9 +278,4 @@ async function readCache(path: string): Promise<CacheFile | null> {
   } catch {
     return null;
   }
-}
-
-async function writeCache(path: string, data: CacheFile): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await Bun.write(path, JSON.stringify(data));
 }

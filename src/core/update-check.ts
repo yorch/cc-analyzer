@@ -1,6 +1,6 @@
-import { mkdirSync } from "node:fs";
-import { stateDir, updateCachePath } from "./paths.ts";
+import { updateCachePath } from "./paths.ts";
 import { compareVersions, fetchLatestVersion } from "./release.ts";
+import { writeStateFile } from "./state-files.ts";
 import { VERSION } from "./version.ts";
 
 /**
@@ -48,10 +48,9 @@ async function readCache(path: string): Promise<UpdateCache | undefined> {
   return undefined;
 }
 
-async function writeCache(path: string, cache: UpdateCache): Promise<void> {
+function writeCache(path: string, cache: UpdateCache): void {
   try {
-    mkdirSync(stateDir(), { recursive: true });
-    await Bun.write(path, JSON.stringify(cache));
+    writeStateFile(path, JSON.stringify(cache));
   } catch {
     // caching is best-effort
   }
@@ -72,13 +71,13 @@ export async function maybeNotifyUpdate(now: number = Date.now()): Promise<void>
     if (!cache || isStale(cache.lastCheck, now)) {
       try {
         latest = await fetchLatestVersion(1000);
-        await writeCache(path, { lastCheck: now, latest });
+        writeCache(path, { lastCheck: now, latest });
       } catch {
         // Offline or slow — keep any previously cached version (never fabricate
         // one; an empty string means "unknown" and shows no notice) and advance
         // lastCheck so an offline user doesn't pay the 1s timeout on every
         // subsequent command for the rest of the day.
-        await writeCache(path, { lastCheck: now, latest: latest ?? "" });
+        writeCache(path, { lastCheck: now, latest: latest ?? "" });
       }
     }
 

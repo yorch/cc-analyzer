@@ -7,7 +7,7 @@ import {
 } from "../core/index-refresh.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
 import type { ReindexResult } from "../core/indexer.ts";
-import { loadPricing } from "../core/pricing-source.ts";
+import { loadIndexPricing } from "../core/repricing.ts";
 import { App } from "./App.tsx";
 
 /** Print the outcome of the startup index refresh (stderr, before the TUI takes the screen). */
@@ -31,7 +31,7 @@ export async function runTui(): Promise<number> {
   }
   const db = openDb();
   try {
-    const { table } = await loadPricing();
+    const { table } = await loadIndexPricing(db);
     const refreshed = await refreshIndexIfNeeded(db, {
       pricing: table,
       onProgress: (done, total) => {
