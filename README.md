@@ -203,7 +203,8 @@ cc-analyzer export [--project <id>] [--session <id|path>]
                                      # reuses same builders as analyze; parquet deferred
 cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>] [--refresh] [--open]
                                      # launch the local web app
-cc-analyzer pricing update           # refresh the pricing cache
+cc-analyzer pricing update           # refresh the pricing cache; the next `index` re-prices
+                                     # sessions that were estimated or had no price
 cc-analyzer update [--check]         # self-update to the latest release (or just check)
 cc-analyzer version                  # print the version
 cc-analyzer telemetry [on|off|status]

@@ -15,13 +15,13 @@ import { LAST_SCAN_KEY, readReanalyzeKeys } from "./index-status.ts";
 import { streamSessionTree } from "./parser.ts";
 import { getArchiveDuringIndex } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
-import { loadPricing } from "./pricing-source.ts";
 import {
   aliasesForProjectPath,
   aliasNeedsReindex,
   projectAliasId,
   readProjectAliases,
 } from "./project-aliases.ts";
+import { loadIndexPricing, pathsPricedBetterNow } from "./repricing.ts";
 import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
 
 export interface SessionRow {
@@ -316,7 +316,7 @@ export interface ReindexOptions {
  */
 export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<ReindexResult> {
   const concurrency = opts.concurrency ?? 16;
-  const pricing = opts.pricing ?? (await loadPricing()).table;
+  const pricing = opts.pricing ?? (await loadIndexPricing(db)).table;
   const now = Date.now();
   const aliases = await readProjectAliases();
 
@@ -390,12 +390,13 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
   // own `project_alias` column) disagrees with the current map. Using the row
   // as ground truth means a run that failed partway, or a root that was
   // unreadable, can never leave a stale alias that a later run cannot see.
+  const repriced = await pathsPricedBetterNow(db, pricing);
   const toIngest = opts.rebuild
     ? files
     : files.filter((f) => {
         const prev = existing.get(f.path);
         if (!prev || prev.mtime_ms !== f.mtimeMs || prev.size_bytes !== f.sizeBytes) return true;
-        if (reingest.has(f.path)) return true;
+        if (reingest.has(f.path) || repriced.has(f.path)) return true;
         return aliasNeedsReindex(prev.project_path, prev.project_alias, aliases.byPath);
       });
   // Oldest first: when a continuation file and its parent land in the same

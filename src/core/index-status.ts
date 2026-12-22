@@ -3,7 +3,9 @@ import { listArchiveRoots } from "./archive.ts";
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
 import { planSessions, retainsMissingRows, scanRoots } from "./discover.ts";
 import type { IndexStatus } from "./index-status-types.ts";
+import type { PricingTable } from "./pricing.ts";
 import { aliasNeedsReindex, readProjectAliases } from "./project-aliases.ts";
+import { pathsPricedBetterNow } from "./repricing.ts";
 
 export const LAST_SCAN_KEY = "last_scan_at";
 
@@ -31,6 +33,7 @@ export async function inspectIndexStatus(
   db: Database,
   now = Date.now(),
   roots: ClaudeRoot[] = claudeRoots(),
+  pricing?: PricingTable,
 ): Promise<IndexStatus> {
   // Include archive roots exactly as the indexer does; `planSessions` then
   // drops archived copies of sessions that exist elsewhere, per session.
@@ -59,6 +62,7 @@ export async function inspectIndexStatus(
     retained,
     readReanalyzeKeys(db),
   );
+  const repriced = await pathsPricedBetterNow(db, pricing);
   const sourcePaths = new Set<string>();
   let added = 0;
   let changed = 0;
@@ -71,6 +75,7 @@ export async function inspectIndexStatus(
       row.mtime_ms !== file.mtimeMs ||
       row.size_bytes !== file.sizeBytes ||
       reingest.has(file.path) ||
+      repriced.has(file.path) ||
       // Same predicate the indexer uses, so `--check` reports exactly the work
       // `reindex` will do for alias edits.
       aliasNeedsReindex(row.project_path, row.project_alias, aliases.byPath)

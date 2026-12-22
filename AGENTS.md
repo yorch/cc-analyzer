@@ -626,7 +626,9 @@ own, flags the cost as `estimated`, but a **zero-token call never does** —
 Claude Code writes `<synthetic>`-model error stubs with empty usage, and one $0
 stub must not reclassify a session's real spend as heuristic. Calls not priced
 exactly are kept per model and speed as `SessionAnalysis.pricingGaps`
-(`pricing_gaps_json`, with their dollars in `estimated_cost`, so
+(`pricing_gaps_json`; `repricing.ts` re-analyzes a row once `pricedBetterNow()`
+says one of its gaps resolves better, for `reindex()` and `index --check` alike,
+while exactly priced rows keep their price until `--rebuild`; with their dollars in `estimated_cost`, so
 `estimatedShare` counts estimated dollars and never whole sessions). An
 `unpriced` gap counts as $0, which no share of cost can show, so every headline
 cost prints `unpricedNote()` (`cost-framing.ts`) and the `unpriced-model` rule
