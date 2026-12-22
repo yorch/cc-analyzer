@@ -45,7 +45,7 @@ function parse(hash: string): Route {
 
 /** Owns every history write and the scroll position of every entry: a new page
  *  starts at the top, Back and Forward return to where the reader was. */
-const scrollHistory = createScrollHistory(window as unknown as ScrollWindow);
+export const scrollHistory = createScrollHistory(window as unknown as ScrollWindow);
 
 /** History writes emit no `hashchange`, so a write announces itself here and
  *  every other hook on the same key re-reads the URL. */

@@ -6,6 +6,9 @@
 // history entry therefore carries a key in `history.state`, the last scroll
 // position is remembered against it, and going back re-applies that position as
 // the content grows tall enough.
+//
+// A list opened further with "Show more" would come back at its first chunk, too
+// short to hold the old position, so the entry carries those counts as well.
 
 type Listener = (event: { type: string }) => void;
 
@@ -27,6 +30,7 @@ export interface ScrollWindow {
 }
 
 const STATE_KEY = "ccEntry";
+const SHOWN_KEY = "ccShown";
 const STORAGE_KEY = "cc-scroll";
 /** How long Back keeps trying to reach the old position while content loads. */
 export const RESTORE_MS = 5000;
@@ -38,6 +42,10 @@ const keyOf = (state: unknown): string | undefined => {
   const key = (state as Record<string, unknown> | null)?.[STATE_KEY];
   return typeof key === "string" ? key : undefined;
 };
+const shownIn = (state: unknown): Record<string, number> => {
+  const shown = (state as Record<string, unknown> | null)?.[SHOWN_KEY];
+  return typeof shown === "object" && shown !== null ? (shown as Record<string, number>) : {};
+};
 const pathOf = (hash: string): string => hash.split("?")[0] ?? "";
 
 export interface ScrollHistory {
@@ -45,6 +53,10 @@ export interface ScrollHistory {
   push(hash: string): void;
   /** Rewrite the current entry's `hash`. */
   replace(hash: string): void;
+  /** How many rows of the list `name` this entry had open, or 0. */
+  shown(name: string): number;
+  /** Remember that the list `name` now shows `count` rows. */
+  setShown(name: string, count: number): void;
 }
 
 export function createScrollHistory(win: ScrollWindow): ScrollHistory {
@@ -140,12 +152,24 @@ export function createScrollHistory(win: ScrollWindow): ScrollHistory {
       restoring = null;
       current = newKey();
       positions[current] = y;
-      win.history.pushState({ [STATE_KEY]: current }, "", hash);
+      // Same page, new section: lists that stay on screen keep their rows, so
+      // the new entry has to know about them too.
+      const kept = pathOf(hash) === path ? shownIn(win.history.state) : {};
+      win.history.pushState({ [STATE_KEY]: current, [SHOWN_KEY]: kept }, "", hash);
       path = pathOf(hash);
     },
     replace(hash) {
       win.history.replaceState(win.history.state, "", hash);
       path = pathOf(hash);
+    },
+    shown(name) {
+      const count = shownIn(win.history.state)[name];
+      return typeof count === "number" ? count : 0;
+    },
+    setShown(name, count) {
+      const state = win.history.state as Record<string, unknown> | null;
+      const shown = { ...shownIn(state), [name]: count };
+      win.history.replaceState({ ...state, [SHOWN_KEY]: shown }, "");
     },
   };
 }
