@@ -32,6 +32,7 @@ import type {
 } from "./stats-types.ts";
 import {
   COMPACTION_MIN_SESSIONS,
+  CONTEXT_TAX_MIN_SESSIONS,
   CORRECTION_CAVEAT,
   shiftDay,
   THRASH_REREAD_MIN,
@@ -137,14 +138,20 @@ export const IDLE_RATIO_FACTOR = 0.5;
 
 export { COMPACTION_MIN_SESSIONS };
 
+/** How long this portfolio's cache writes live, going by the TTLs it wrote with. */
+function cacheLifetime({ write5mTokens, write1hTokens }: CacheTtlSplit): string {
+  if (write1hTokens === 0) return "5 minutes";
+  if (write5mTokens === 0) return "1 hour";
+  return "5 minutes (1 hour for 1-hour writes)";
+}
+
 /** Half a project's sessions compacting is chronic ceiling pressure; five
  * sessions keeps one long session in a three-session project from firing it. */
 export const COMPACTION_SHARE = 0.5;
 
 /** A 30k-token median floor is ~15% of a 200k window paid before the first
- * word; 50k (a quarter of the window) escalates to a warning. Five sessions so
- * a single continuation file can't set the median by itself. */
-export const CONTEXT_TAX_MIN_SESSIONS = 5;
+ * word; 50k (a quarter of the window) escalates to a warning. */
+export { CONTEXT_TAX_MIN_SESSIONS };
 export const CONTEXT_TAX_INFO_TOKENS = 30_000;
 export const CONTEXT_TAX_WARN_TOKENS = 50_000;
 
@@ -293,7 +300,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         `${formatUSD(cache.summary.writeCost)} paid to write cache, ${formatUSD(cache.summary.waste)} of it never read back.`,
       action:
         "Batch related work so the cache amortizes: avoid long idle gaps mid-task and finish " +
-        "related turns together — the prompt cache expires after 5 minutes.",
+        `related turns together — the prompt cache expires after ${cacheLifetime(cache.ttl)}.`,
       impact: cache.summary.waste,
     });
   }

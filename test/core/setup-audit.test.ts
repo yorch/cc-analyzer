@@ -638,3 +638,49 @@ describe("skills run as slash commands", () => {
     expect(run([typed("deploy")])).toEqual([]);
   });
 });
+
+describe("plugin MCP server tool names", () => {
+  const inv = inventory({
+    plugins: [plugin({ name: "design", mcpServers: ["slack"] })],
+  });
+  test("counts mcp__plugin_<plugin>_<server>__ calls as that plugin's server", () => {
+    const audit = buildSetupAudit(
+      inv,
+      usage({ tools: [toolRow("mcp__plugin_design_slack__send")] }),
+      TODAY,
+    );
+    expect(audit.plugins[0]?.mcpServersUsed).toBe(1);
+    expect(codes(audit.findings)).not.toContain("unused-plugin");
+  });
+  test("another plugin's server of the same name does not count", () => {
+    const audit = buildSetupAudit(
+      inv,
+      usage({ tools: [toolRow("mcp__plugin_other_slack__send")] }),
+      TODAY,
+    );
+    expect(codes(audit.findings)).toContain("unused-plugin");
+  });
+});
+
+describe("disabled plugins", () => {
+  test("are never reported as unused, nor are their components", () => {
+    const audit = buildSetupAudit(
+      inventory({
+        plugins: [
+          plugin({ name: "off", disabled: true, skills: ["a"], agents: ["b"] }),
+          plugin({ name: "half", disabled: true, skills: ["c", "d"] }),
+        ],
+        skills: ["a", "c", "d"].map((name) => ({
+          name,
+          source: name === "a" ? ("plugin:off" as const) : ("plugin:half" as const),
+        })),
+        agents: [{ name: "b", source: "plugin:off" }],
+      }),
+      // `half` has history from before it was switched off.
+      usage({ skills: [skillRow({ name: "half:c" })] }),
+      TODAY,
+    );
+    expect(audit.findings.filter((f) => f.code.startsWith("unused"))).toEqual([]);
+    expect(audit.plugins.every((p) => p.disabled)).toBe(true);
+  });
+});

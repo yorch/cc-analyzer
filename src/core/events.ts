@@ -58,7 +58,6 @@ export const contentBlockSchema = z.union([
 ]);
 export type ContentBlock = z.infer<typeof contentBlockSchema>;
 export type ToolUseBlock = z.infer<typeof toolUseBlockSchema>;
-export type ToolResultBlock = z.infer<typeof toolResultBlockSchema>;
 
 const baseMeta = {
   uuid: z.string().optional(),

@@ -193,7 +193,9 @@ shared by `cc-analyzer stats` and `/api/stats` is assembled only by
 `buildPortfolioStats()`, and `serve` memoizes aggregate responses against an
 index fingerprint (row count + newest `indexed_at`). The pure shapes and date
 helpers live in `stats-types.ts`, a bun-free module the web SPA imports directly
-so client and server types cannot drift. Several rollups are **session-scoped
+so client and server types cannot drift (the `serve` response envelopes and
+listing rows live beside it in `api-types.ts`, and the routes check their
+bodies with `satisfies`). Several rollups are **session-scoped
 and correlational** (permission-mode cost, branch cost, idle-vs-cache
 buckets): a session counts its full cost toward each label it carries. Keep the
 "correlational, not causal" caveat wherever they're rendered.
@@ -414,7 +416,7 @@ never `truncate()` a mandatory caveat.
 Claude root — `scanInventory(root)` per root, folded by `scanInventories()`
 (see the Claude-roots note below) — for `settings.json` (permission rule counts, hook events, a pinned
 `model`, any `mcpServers`), `skills/<name>/SKILL.md`, `agents/<name>.md`, and a
-best-effort walk of `plugins/` — a dir counts as a plugin when it declares
+best-effort walk of `plugins/` (plugins that `settings.json` `enabledPlugins` switches off are marked `disabled` and draw no findings; subagents are named by their front-matter `name:`, subfolders included) — a dir counts as a plugin when it declares
 `.claude-plugin/plugin.json` or ships `skills`/`agents`/`commands`, and its own
 skills/agents/MCP servers are recorded against it (servers from the plugin's own
 `.mcp.json` or a manifest `mcpServers` field, inline or by path; they stay on
@@ -848,7 +850,7 @@ unique at **index time**: **every** root qualifies, uniformly, as
 `rootSlug(path)~<encodedName>` — including the first one. Qualification used to
 be conditional (the primary root's ids stayed bare), which made identity
 *positional*: reordering the configured list re-keyed a project, so a stored id,
-a bookmarked `/api/projects/:id`, or a scripted `sessions <id>` silently meant a
+a bookmarked `#/project/:id`, or a scripted `sessions <id>` silently meant a
 different project. Uniform qualification makes an id a fact about a directory,
 and it deleted the two mechanisms that special case had needed — the indexer's
 re-stamp `UPDATE` pass, and `discover.ts`'s `roots[0]` fallback for bare ids.

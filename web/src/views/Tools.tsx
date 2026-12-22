@@ -528,7 +528,10 @@ function PluginsTable({ rows }: { rows: PluginUsageRow[] }) {
           <tbody>
             {sort.sorted.map((p) => (
               <tr key={p.plugin}>
-                <td>{p.plugin}</td>
+                <td>
+                  {p.plugin}
+                  {p.disabled && <span className="muted"> (disabled)</span>}
+                </td>
                 <td className="num">
                   {p.skillsUsed}/{p.skillsShipped}
                 </td>

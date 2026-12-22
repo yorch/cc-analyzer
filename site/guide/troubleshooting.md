@@ -46,8 +46,9 @@ use `--claude-dir=<path>` on those direct-file commands.
 
 ## The TUI does not start
 
-The TUI needs an interactive terminal. Use `cc-analyzer stats` or
-`cc-analyzer serve --open` in scripts, CI, or terminals without a TTY.
+The TUI needs an interactive terminal. In scripts, CI,
+or terminals without a TTY, use `cc-analyzer stats`, `insights`, or `report`
+(each takes `--json`).
 
 ## A report is missing newer sessions
 

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
+import type { IndexedProject, IndexedSession, SessionWithProject } from "./api-types.ts";
 import { type ProjectRefMatch, resolveProjectRef } from "./project-labels.ts";
 
 /** SQL fragments summing the two token buckets shown next to cost. */
@@ -24,22 +25,7 @@ export const LAST_ACTIVITY_MS =
 export const GROUP_CLAUDE_DIR =
   "CASE WHEN COUNT(DISTINCT claude_dir) = 1 THEN MAX(claude_dir) ELSE '' END";
 
-export interface IndexedProject {
-  projectId: string;
-  projectAlias?: string | null;
-  projectPath: string | null;
-  /** The Claude data dir this project lives under — what tells two same-named
-   *  projects from different roots apart in a list. '' = an alias group that
-   *  spans several roots. */
-  claudeDir: string;
-  sessions: number;
-  cost: number;
-  ioTokens: number;
-  cacheTokens: number;
-  lastActivityMs: number;
-  /** Own main-chain compactions across the project's sessions (schema v7). */
-  compactions: number;
-}
+export type { IndexedProject, IndexedSession, SessionWithProject };
 
 export interface IndexedProjectMatch {
   projectId: string;
@@ -52,27 +38,6 @@ function canonicalPath(path: string): string {
   } catch {
     return resolve(path);
   }
-}
-
-export interface IndexedSession {
-  sessionId: string | null;
-  path: string;
-  title: string | null;
-  cost: number;
-  costEstimated: boolean;
-  ioTokens: number;
-  cacheTokens: number;
-  startTime: string | null;
-  turns: number;
-  apiCalls: number;
-  toolCalls: number;
-  /** When the session was last active (`LAST_ACTIVITY_MS`), not the raw file mtime. */
-  mtimeMs: number;
-}
-
-/** A session row that also carries its project path, for cross-project listings. */
-export interface SessionWithProject extends IndexedSession {
-  projectPath: string | null;
 }
 
 /** Session columns shared by the cross-project queries below. */

@@ -870,3 +870,19 @@ describe("ranking", () => {
     );
   });
 });
+
+describe("cache-leaky cache lifetime", () => {
+  const action = (write5mTokens: number, write1hTokens: number) => {
+    const s = signals({
+      summary: { cacheWriteTokens: 1_000_000, cacheReadTokens: 500_000 },
+      cacheSummary: { writeCost: 20, waste: 5 },
+    });
+    s.cache.ttl = { write5mTokens, write1hTokens, writeCost: 20 };
+    return buildPortfolioDiagnostics(s).find((d) => d.code === "cache-leaky")?.action;
+  };
+  test("follows the TTLs the portfolio actually wrote with", () => {
+    expect(action(1, 0)).toContain("expires after 5 minutes.");
+    expect(action(0, 1)).toContain("expires after 1 hour.");
+    expect(action(1, 1)).toContain("5 minutes (1 hour for 1-hour writes)");
+  });
+});

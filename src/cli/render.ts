@@ -594,7 +594,7 @@ export function renderSetupAudit(raw: SetupAudit, options: RenderOptions = {}): 
       table(
         ["plugin", "skills", "subagents", "invocations", "turn $", "last used"],
         audit.plugins.map((p) => [
-          truncate(p.plugin, 28),
+          `${truncate(p.plugin, 28)}${p.disabled ? " (disabled)" : ""}`,
           `${p.skillsUsed}/${p.skillsShipped}`,
           `${p.agentsUsed}/${p.agentsShipped}`,
           formatCount(p.invocations),

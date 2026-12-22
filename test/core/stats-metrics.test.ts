@@ -222,6 +222,18 @@ describe("JSON rollups", () => {
     ]);
   });
 
+  test("versions last seen on the same day list newest version first", () => {
+    const db = fresh();
+    for (const v of ["1.2.0", "1.10.0", "1.3.0"]) {
+      insert(db, { path: v, day: "2026-01-01", versions_json: JSON.stringify([v]) });
+    }
+    expect(analyticsRollup(db).versions.map((v) => v.version)).toEqual([
+      "1.10.0",
+      "1.3.0",
+      "1.2.0",
+    ]);
+  });
+
   test("permission modes, stop reasons, versions, branches", () => {
     const db = fresh();
     insert(db, {

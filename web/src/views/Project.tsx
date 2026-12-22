@@ -197,7 +197,7 @@ export function Project({ id }: { id: string }) {
                   <SortTh label="Tokens" col="tokens" sort={sort} className="num" />
                   <SortTh label="Turns" col="turns" sort={sort} className="num" />
                   <SortTh label="Tools" col="tools" sort={sort} className="num" />
-                  <SortTh label="Modified" col="modified" sort={sort} />
+                  <SortTh label="Last active" col="modified" sort={sort} />
                 </tr>
               </thead>
               <tbody>

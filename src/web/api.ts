@@ -3,6 +3,15 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { analyzeSession } from "../core/analyze.ts";
+import type {
+  AnalyticsResponse,
+  IndexedProject,
+  InsightsResponse,
+  PrefsResponse,
+  SessionInsightsPayload,
+  StatsResponse,
+  TrendsResponse,
+} from "../core/api-types.ts";
 import {
   CLAUDE_NOT_FOUND_MESSAGE,
   isValidModel,
@@ -251,7 +260,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     // part of buildPortfolioStats — that stays a pure, core-only shape) so
     // flipping it with `cc-analyzer cost-basis` is reflected immediately,
     // even though the underlying rollup stays memoized.
-    return c.json({ ...stats, costBasis: getCostBasis() });
+    return c.json({ ...stats, costBasis: getCostBasis() } satisfies StatsResponse);
   });
 
   // Cost-basis preference: the only write endpoint in this API. It never
@@ -260,7 +269,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // data is untouched. It's safe as a plain, unauthenticated write because the
   // server binds to loopback by default (runServe in server.ts) and is meant
   // for a single local user; the Host-header guard in createApp applies on top.
-  const prefsPayload = () => ({ costBasis: getCostBasis(), analysisModel: getAnalysisModel() });
+  const prefsPayload = (): PrefsResponse => ({
+    costBasis: getCostBasis(),
+    analysisModel: getAnalysisModel(),
+  });
   api.get("/api/prefs", (c) => c.json(prefsPayload()));
   // PUT is the primary write verb (replacing the whole prefs resource); POST
   // is accepted too since a JSON body handler is trivial to share in Hono and
@@ -295,7 +307,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return c.json(prefsPayload());
   });
 
-  api.get("/api/projects", (c) => c.json(listIndexedProjects(db)));
+  api.get("/api/projects", (c) => c.json(listIndexedProjects(db) satisfies IndexedProject[]));
 
   // Cache-efficiency insights: projects ranked by un-amortized cache-write $,
   // plus a portfolio summary; drill into one project's sessions. The TTL split
@@ -316,7 +328,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         ttl: s.cache.ttl,
         idleBuckets: s.cache.idleBuckets,
         diagnostics: portfolioDiagnostics(today),
-      };
+      } satisfies InsightsResponse;
     });
   });
 
@@ -354,15 +366,20 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // concurrency lanes, weekly error rate, sidechain trend, and the
   // cost/duration/prompt scatter points.
   api.get("/api/trends", (c) =>
-    cachedJson(c, "trends", fingerprint(), () => ({
-      daily: spendByDay(db),
-      heatmap: activityHeatmap(db),
-      modelMix: modelMixByDay(db),
-      concurrency: concurrency(db),
-      errorWeekly: errorRateByWeek(db),
-      sidechainDaily: sidechainByDay(db),
-      scatter: withRefs(sessionScatter(db)),
-    })),
+    cachedJson(
+      c,
+      "trends",
+      fingerprint(),
+      (): TrendsResponse => ({
+        daily: spendByDay(db),
+        heatmap: activityHeatmap(db),
+        modelMix: modelMixByDay(db),
+        concurrency: concurrency(db),
+        errorWeekly: errorRateByWeek(db),
+        sidechainDaily: sidechainByDay(db),
+        scatter: withRefs(sessionScatter(db)),
+      }),
+    ),
   );
 
   // Tool/skill/subagent usage analytics plus shell commands, retries, web
@@ -373,15 +390,20 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // costs one payload instead of two more round trips. Parse coverage rides
   // along for the same reason — it is one more scan of the same rows.
   api.get("/api/analytics", (c) =>
-    cachedJson(c, "analytics", fingerprint(), () => ({
-      ...rollup(),
-      webTools: webToolUsage(db),
-      sidechain: { summary: sidechainSummary(db), byProject: sidechainByProject(db) },
-      compactions: compactionUsage(db),
-      contextTax: contextTax(db),
-      whatIf: whatIfRepricing(db, pricing),
-      parseCoverage: parseCoverage(db),
-    })),
+    cachedJson(
+      c,
+      "analytics",
+      fingerprint(),
+      (): AnalyticsResponse => ({
+        ...rollup(),
+        webTools: webToolUsage(db),
+        sidechain: { summary: sidechainSummary(db), byProject: sidechainByProject(db) },
+        compactions: compactionUsage(db),
+        contextTax: contextTax(db),
+        whatIf: whatIfRepricing(db, pricing),
+        parseCoverage: parseCoverage(db),
+      }),
+    ),
   );
 
   // Setup audit: the installed inventory (scanned live off the Claude dir)
@@ -554,7 +576,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       projectId,
       ref: withRefs([row])[0]?.ref,
       parentMissing: parsed.parentMissing,
-      insights: { whatIf: sessionWhatIf(analysis.models, pricing), rank },
+      insights: {
+        whatIf: sessionWhatIf(analysis.models, pricing),
+        rank,
+      } satisfies SessionInsightsPayload,
     });
   });
 
