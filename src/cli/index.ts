@@ -38,7 +38,7 @@ import {
 } from "../core/claude-roots.ts";
 import { indexErrorMessage, isDamaged, openDb, replaceIfDamaged } from "../core/db.ts";
 import { buildDigestMarkdown, isDayString, withoutRenderAids } from "../core/digest.ts";
-import { buildWeeklyDigest } from "../core/digest-signals.ts";
+import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import {
   findProject,
   findSessionById,
@@ -177,8 +177,10 @@ Usage:
                                        Portfolio or current-project analytics (needs an index)
   cc-analyzer audit [--json]           Cross-reference your installed setup with observed usage
   cc-analyzer insights [--json]        Ranked, actionable findings across the whole portfolio
-  cc-analyzer report [--week YYYY-MM-DD] [--md|--json]
-                                       Weekly digest: last complete week vs the week before
+  cc-analyzer report [--week YYYY-MM-DD] [--md|--json] [--redact]
+                                       Weekly digest: last complete week vs the week before.
+                                       It names projects, paths and skills; --redact replaces
+                                       them, keeping spend, counts, dates and model names
   cc-analyzer export [--project <id|path>] [--session <id|path>]
                                      [--format json,csv,md,html|all] [--out <dir>]
                                      [--redact|--split] [--include-transcript] [--zip]
@@ -1574,6 +1576,7 @@ async function cmdInsights(json: boolean): Promise<number> {
  * stdout (never a file — users redirect); `--json` prints the plain digest.
  *
  * An empty index has nothing to report, so it exits 1 like `stats`/`insights`.
+ * `--redact` gives any of the three in the shareable form.
  * A period with zero sessions is NOT an error: "you didn't use Claude Code last
  * week" is a legitimate answer, and the prior week still renders.
  */
@@ -1583,6 +1586,7 @@ async function cmdReport(
   week: string | null | undefined,
 ): Promise<number> {
   if (week === null) {
+  redact: boolean,
     console.error("error: missing value for --week (expected a YYYY-MM-DD day inside the week).");
     return 2;
   }
@@ -1602,7 +1606,8 @@ async function cmdReport(
     const { table: pricing } = await loadPricing();
     // Cost framing is read here, at the CLI's presentation boundary — the digest
     // builder never touches the prefs file.
-    digest = buildWeeklyDigest(db, pricing, { week, costBasis: getCostBasis() });
+    const build = redact ? buildRedactedDigest : buildWeeklyDigest;
+    digest = build(db, pricing, { week, costBasis: getCostBasis() });
   } finally {
     db.close();
   }
@@ -1950,7 +1955,7 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
         console.error("error: --md and --json cannot be used together.");
         return 2;
       }
-      return cmdReport(json, md, weekArg(rest));
+      return cmdReport(json, md, weekArg(rest), rest.includes("--redact"));
     }
     case "export":
       return cmdExport(rest);

@@ -528,6 +528,18 @@ describe("CLI dispatch & exit codes", () => {
     expect("knownLabels" in parsed).toBe(false);
   });
 
+  test("report --redact names no project in any of its three forms", async () => {
+    const full = await run(["report", "--week", FIXTURE_WEEK, "--md"]);
+    expect(full.stdout).toContain("Private: includes project names and paths");
+    for (const form of [[], ["--md"], ["--json"]]) {
+      const r = await run(["report", "--week", FIXTURE_WEEK, "--redact", ...form]);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stdout).toContain("Project 1");
+      expect(r.stdout).not.toContain(tmpDir);
+      expect(r.stdout).not.toContain("proj-");
+    }
+  });
+
   test("report defaults to the last complete week; an empty one is not an error", async () => {
     const r = await run(["report"]);
     expect(r.code, r.stderr).toBe(0);

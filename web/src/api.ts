@@ -317,11 +317,17 @@ export const api = {
   },
   /** One week's digest. `insights: false` asks the server to skip the
    * current-state insight snapshot — the dashboard card renders none of it, and
-   * assembling those signals is the expensive half of the response. */
-  report: (week?: string, opts: { insights?: boolean } = {}, signal?: AbortSignal) => {
+   * assembling those signals is the expensive half of the response.
+   * `redact: true` asks for the shareable form, findings included. */
+  report: (
+    week?: string,
+    opts: { insights?: boolean; redact?: boolean } = {},
+    signal?: AbortSignal,
+  ) => {
     const params = new URLSearchParams();
     if (week) params.set("week", week);
     if (opts.insights === false) params.set("insights", "0");
+    if (opts.redact) params.set("redact", "1");
     const query = params.toString();
     return get<WeeklyDigest>(query ? `/api/report?${query}` : "/api/report", signal);
   },

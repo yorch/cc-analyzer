@@ -22,7 +22,7 @@ import {
 import type { CostBasis } from "../core/cost-framing.ts";
 import { indexErrorMessage } from "../core/db.ts";
 import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
-import { buildWeeklyDigest } from "../core/digest-signals.ts";
+import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
 import { exportBundle, parseFormats, zipExport } from "../core/export.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
@@ -423,10 +423,20 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // plus the current-state insight snapshot (shared with /api/insights through
   // the memo above, so the two routes assemble those signals once between
   // them). `insights=0` drops that snapshot — the dashboard card renders none
-  // of it and shouldn't pay for the signal assembly on first paint.
+  // of it and shouldn't pay for the signal assembly on first paint. `redact=1`
+  // answers with the shareable form instead, findings always included.
   //
   // The period is resolved BEFORE the memo, so each ISO week gets its own slot:
   // two days of the same week share one entry, and asking for an older week
+  // One reading of an on/off query param for the export and digest routes. Anything else is
+  // refused rather than read as "off": `redact=yes` must never return a private
+  // file to someone about to share it.
+  const boolParam = (c: Context, name: string): boolean | undefined => {
+    const v = c.req.query(name)?.toLowerCase();
+    if (v === "1" || v === "true") return true;
+    return v === undefined || v === "" || v === "0" || v === "false" ? false : undefined;
+  };
+
   // doesn't evict the default one. The cost-basis preference rides in the memo
   // KEY rather than being patched over a cached digest: it is baked into the
   // digest (the framing sentence, and the markdown the SPA copies), and
@@ -446,18 +456,27 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     // weeks and drop the rest — a dropped week costs one rebuild, nothing more.
     const body = cachedJson(
       c,
-      `report:${period.start}:${withInsights ? "full" : "light"}`,
+      `report:${period.start}:${redact ? "redacted" : withInsights ? "full" : "light"}`,
+    const redact = boolParam(c, "redact");
+    if (redact === undefined) return c.json({ error: "redact takes 1/true or 0/false" }, 400);
       `${fingerprint()}:${today}:${costBasis}`,
       () =>
         // `knownLabels` is a render aid (one pair per indexed project); the SPA
         // derives the same pairs from `/api/projects` for its markdown copy.
         withoutRenderAids(
-          buildWeeklyDigest(db, pricing, {
-            week,
-            today,
-            costBasis,
-            insights: withInsights ? portfolioDiagnostics(today) : [],
-          }),
+          redact
+            ? buildRedactedDigest(db, pricing, {
+                week,
+                today,
+                costBasis,
+                signals: signals(today),
+              })
+            : buildWeeklyDigest(db, pricing, {
+                week,
+                today,
+                costBasis,
+                insights: withInsights ? portfolioDiagnostics(today) : [],
+              }),
         ),
     );
     capSlots("report:", MAX_REPORT_SLOTS);
@@ -593,14 +612,6 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return c.json(buildTranscript(parsed.events));
   });
 
-  // One reading of an on/off query param for both export routes. Anything else is
-  // refused rather than read as "off": `redact=yes` must never return a private
-  // file to someone about to share it.
-  const boolParam = (c: Context, name: string): boolean | undefined => {
-    const v = c.req.query(name)?.toLowerCase();
-    if (v === "1" || v === "true") return true;
-    return v === undefined || v === "" || v === "0" || v === "false" ? false : undefined;
-  };
   const badBoolParam = { error: "redact, transcript and split take 1/true or 0/false" };
 
   // Shareable per-session export — markdown / html / json, single-file, no server needed

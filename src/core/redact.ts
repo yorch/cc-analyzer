@@ -25,6 +25,8 @@
 
 import type { SessionAnalysis } from "./analyze.ts";
 import type { CostBasis } from "./cost-framing.ts";
+import type { WeeklyDigest } from "./digest.ts";
+import { buildPortfolioDiagnostics, type PortfolioSignals } from "./portfolio-diagnostics.ts";
 import type { SessionHealthReport } from "./session-health.ts";
 import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
 import type { TranscriptItem } from "./transcript.ts";
@@ -119,6 +121,16 @@ export const BUILTIN_AGENT_TYPES: ReadonlySet<string> = new Set([
   "Glob",
 ]);
 
+/** Tools Claude Code itself ships. Any other name was chosen by someone. */
+const BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  ...["Agent", "AskUserQuestion", "Bash", "BashOutput", "Edit", "EnterPlanMode", "ExitPlanMode"],
+  ...["EnterWorktree", "ExitWorktree", "Glob", "Grep", "KillShell", "KillBash", "LS", "LSP"],
+  ...["ListMcpResourcesTool", "ReadMcpResourceTool", "Monitor", "MultiEdit", "NotebookEdit"],
+  ...["NotebookRead", "PowerShell", "Read", "SendMessage", "Skill", "SlashCommand", "Task"],
+  ...["TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoRead"],
+  ...["TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Workflow", "Write"],
+]);
+
 /** Compaction triggers Claude Code writes. */
 export const KNOWN_COMPACT_TRIGGERS: ReadonlySet<string> = new Set(["auto", "manual"]);
 /** Anthropic API stop reasons. */
@@ -172,10 +184,11 @@ function emptyNames(): Names {
   return { skills: new Map(), mcp: new Map(), agents: new Map() };
 }
 
+/** `file-1`, `skill-2`, and for names a sentence uses, `Project 3`. */
 function alias(map: Map<string, string>, name: string, prefix: string): string {
   let v = map.get(name);
   if (v === undefined) {
-    v = `${prefix}-${map.size + 1}`;
+    v = `${prefix}${/^[A-Z]/.test(prefix) ? " " : "-"}${map.size + 1}`;
     map.set(name, v);
   }
   return v;
@@ -319,6 +332,103 @@ const AGGREGATE_SAFE_KEYS: ReadonlySet<string> = new Set([
  */
 export function redactAggregate<T>(value: T): T {
   return scrub(value, "", emptyNames(), AGGREGATE_SAFE_KEYS) as T;
+}
+
+/**
+ * String keys the weekly digest and its insight signals keep as they are: dates,
+ * model ids, and values from fixed vocabularies in our own code.
+ */
+const DIGEST_KEPT_STRING_KEYS: ReadonlySet<string> = new Set([
+  "start",
+  "end",
+  "today",
+  "week",
+  "model",
+  "bestModel",
+  "bucket",
+  "severity",
+  "code",
+  "costBasis",
+]);
+
+/** Pseudonyms of one digest: a name reads the same everywhere in it. */
+interface DigestNames extends Names {
+  projects: Map<string, string>;
+  roots: Map<string, string>;
+  files: Map<string, string>;
+  models: Map<string, string>;
+}
+
+function digestString(value: string, key: string, names: DigestNames): string {
+  // A Bedrock ARN is configured as a model id but holds an account and a name.
+  if ((key === "model" || key === "bestModel") && /^arn:/i.test(value))
+    return alias(names.models, value, "model");
+  if (DIGEST_KEPT_STRING_KEYS.has(key)) return value;
+  if (key === "version") return VERSION_PATTERN.test(value) ? value : REDACTED;
+  // '' is an alias group that spans several roots, not a name.
+  if (key === "claudeDir") return value === "" ? "" : alias(names.roots, value, "Root");
+  if (key === "file") return alias(names.files, value, "file");
+  if (key === "tool") {
+    // The tool half of an MCP name is as user-chosen as the server half.
+    const server = MCP_TOOL.exec(value)?.[1];
+    if (server) return `a tool of ${alias(names.mcp, server, "mcp-server")}`;
+    return BUILTIN_TOOLS.has(value) ? value : "a custom tool";
+  }
+  return REDACTED;
+}
+
+/** The digest counterpart of `scrub`: every string is looked up by its key, and
+ *  one with no rule becomes `REDACTED`. */
+function scrubDigest(value: unknown, key: string, names: DigestNames): unknown {
+  if (typeof value === "string") return digestString(value, key, names);
+  if (Array.isArray(value)) return value.map((v) => scrubDigest(v, key, names));
+  if (!isPlainObject(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = scrubDigest(v, k, names);
+  if (typeof value.projectId === "string") {
+    // The alias is what every renderer shows; the id and the path only name it.
+    const name = alias(names.projects, value.projectId, "Project");
+    out.projectId = name;
+    out.projectAlias = name;
+    if ("projectPath" in value) out.projectPath = null;
+  }
+  if (key === "skills" && typeof value.name === "string")
+    out.name = alias(names.skills, value.name, "skill");
+  if (key === "findings" && typeof value.subject === "string") {
+    // A setup-audit finding: its texts quote names, its code says what it is.
+    if (value.code === "unused-mcp-server")
+      out.subject = alias(names.mcp, value.subject, "mcp-server");
+    out.title = value.code;
+  }
+  return out;
+}
+
+/**
+ * The shareable form of a weekly digest: spend, counts, dates and model names
+ * stay; projects, data directories, skills, MCP servers and files become
+ * pseudonyms that are stable within this one document.
+ *
+ * The findings are free text that quotes such names, so they are not edited:
+ * the rules run again over redacted `signals`, which leaves nothing private for
+ * any of them to quote, however their wording changes.
+ */
+export function redactDigest(digest: WeeklyDigest, signals: PortfolioSignals): WeeklyDigest {
+  const names: DigestNames = {
+    ...emptyNames(),
+    projects: new Map(),
+    roots: new Map(),
+    files: new Map(),
+    models: new Map(),
+  };
+  // `knownLabels` names every indexed project and serves no purpose once the
+  // names are unique by construction.
+  const { insights: _insights, knownLabels: _known, ...period } = digest;
+  const redacted = scrubDigest(period, "", names) as Omit<WeeklyDigest, "insights">;
+  return {
+    ...redacted,
+    insights: buildPortfolioDiagnostics(scrubDigest(signals, "", names) as PortfolioSignals),
+    redacted: true,
+  };
 }
 
 /** Cap a transcript at the shared item/body limits (never mutates the input). */

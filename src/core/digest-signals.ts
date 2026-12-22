@@ -19,11 +19,12 @@ import type { CostBasis } from "./cost-framing.ts";
 import type { WeeklyDigest } from "./digest.ts";
 import { digestDelta, lastCompleteWeek, priorPeriod, weekPeriod } from "./digest.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
-import { buildPortfolioDiagnostics } from "./portfolio-diagnostics.ts";
+import { buildPortfolioDiagnostics, type PortfolioSignals } from "./portfolio-diagnostics.ts";
 import { assemblePortfolioSignals } from "./portfolio-signals.ts";
 import type { PricingTable } from "./pricing.ts";
 import { projectDisplayName } from "./project-labels.ts";
 import { knownProjectLabels } from "./queries.ts";
+import { redactDigest } from "./redact.ts";
 import {
   analyticsRollup,
   CACHE_TOKENS,
@@ -210,6 +211,7 @@ export function buildWeeklyDigest(
       buildPortfolioDiagnostics(assemblePortfolioSignals(db, pricing, { audit: opts.audit })),
     // Display-only framing; never changes a number, only its wording.
     costBasis: opts.costBasis ?? "api",
+    redacted: false,
     // The whole index's (label, root) pairs, so the top-5 table's root column
     // is decided over every root, not just the slice.
     knownLabels: knownProjectLabels(db).map((p) => ({
@@ -217,4 +219,21 @@ export function buildWeeklyDigest(
       root: p.claudeDir,
     })),
   };
+}
+
+/**
+ * The same digest in its shareable form (`redactDigest`). It takes the signals
+ * rather than finished findings, because the findings are re-derived from
+ * redacted signals.
+ */
+export function buildRedactedDigest(
+  db: Database,
+  pricing: PricingTable,
+  opts: Omit<WeeklyDigestOptions, "insights"> & { signals?: PortfolioSignals } = {},
+): WeeklyDigest {
+  const { signals, ...rest } = opts;
+  return redactDigest(
+    buildWeeklyDigest(db, pricing, { ...rest, insights: [] }),
+    signals ?? assemblePortfolioSignals(db, pricing, { audit: opts.audit }),
+  );
 }

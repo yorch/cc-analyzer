@@ -1498,6 +1498,21 @@ p.muted {
 
 .loading {
   color: var(--muted);
+.digest-actions .seg {
+  margin: 0;
+}
+.digest-actions .seg button {
+  border: none;
+  padding: 4px 10px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.digest-actions .seg button.active {
+  color: var(--bg);
+}
+.digest-contents {
+  margin-top: 8px;
+}
   padding: 56px 0;
   font-size: 12px;
   letter-spacing: 0.16em;
