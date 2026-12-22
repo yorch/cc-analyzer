@@ -98,7 +98,8 @@ or indexed `session=<id>`, `redact=1`, `split=1`, and `transcript=1`, then
 streams a ZIP when the system `zip` command is available. Project and session
 scopes are mutually exclusive; `redact`, `split`, and `transcript` accept `1`,
 `true`, `0`, or `false`, and any other value is a `400` rather than a private export; unknown or ambiguous projects return `404`/`409`,
-and an unindexed session is not read from an arbitrary path. This route is
+and an unindexed session is not read from an arbitrary path. A `HEAD` request
+validates the parameters and returns the download's headers without exporting. This route is
 unauthenticated and answers `403` unless the server is bound to loopback; add your
 own access control before exposing the rest of the server to a network.
 

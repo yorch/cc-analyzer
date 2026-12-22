@@ -35,8 +35,10 @@ archive; ZIP export requires the system `zip` command.
 
 An export never mixes with older files. If the `--out` folder is not empty, or
 the `.zip` already exists, the command stops. Pass `--force` to replace an earlier
-export: cc-analyzer removes the files it wrote before and leaves your own files
-alone. Exported files are readable only by you.
+export: cc-analyzer removes the files that export wrote and nothing else. If it
+finds other files where an export goes (your own page in `html/`, or an exported
+file you edited), it names them and stops without changing anything. Choose
+another `--out`, or move those files first. Exported files are readable only by you.
 
 The local web dashboard exposes the same export builders through the **Export**
 button in the header of the dashboard, each project and each session. It defaults

@@ -709,6 +709,24 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         `export requested from non-loopback host ${host} — bulk export contains portfolio data; consider using ?redact=1 or restricting --host`,
       );
     }
+    const setDownloadHeaders = (): void => {
+      const suffix =
+        scope.kind === "project"
+          ? `-${scope.projectId.slice(0, 8)}`
+          : scope.kind === "session"
+            ? `-${sanitizeFilename(sessionBasename(scope.idOrPath)).slice(0, 8)}`
+            : "";
+      const privacy = split ? "-split" : redact ? "-redacted" : "";
+      const name = `cc-analyzer-export${suffix}${privacy}-${new Date().toISOString().slice(0, 10)}.zip`;
+      c.header("Content-Type", "application/zip");
+      c.header("Content-Disposition", `attachment; filename="${name}"`);
+    };
+    // Hono answers HEAD with this handler and drops the body, so the stream that
+    // removes the temp files and frees the export slot would never run.
+    if (c.req.method === "HEAD") {
+      setDownloadHeaders();
+      return c.body(null);
+    }
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join: joinPath } = await import("node:path");
@@ -734,16 +752,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         // no `zip` command here, or it failed: the manifest fallback below
       }
       if (zipped) {
-        const suffix =
-          scope.kind === "project"
-            ? `-${scope.projectId.slice(0, 8)}`
-            : scope.kind === "session"
-              ? `-${sanitizeFilename(sessionBasename(scope.idOrPath)).slice(0, 8)}`
-              : "";
-        const privacy = split ? "-split" : redact ? "-redacted" : "";
-        const name = `cc-analyzer-export${suffix}${privacy}-${new Date().toISOString().slice(0, 10)}.zip`;
-        c.header("Content-Type", "application/zip");
-        c.header("Content-Disposition", `attachment; filename="${name}"`);
+        setDownloadHeaders();
         // Stream file to avoid loading whole 400MB zip into heap (P0 DoS)
         return stream(c, async (s) => {
           const fileStream = Bun.file(zipPath).stream();

@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +26,8 @@ interface Scenario {
   /** HTTP status of the SHA256SUMS request; 0 = no answer. */
   status: number;
   sums?: string;
+  /** install.sh only: the hashing tools on PATH (default: whatever is there). */
+  hashTools?: string[];
 }
 interface Outcome {
   code: number;
@@ -98,10 +101,26 @@ esac
 `,
   );
   chmodSync(curl, 0o755);
+  let path = process.env.PATH as string;
+  if (s.hashTools) {
+    // The same PATH, folder by folder, holding only these commands.
+    const needed = ["uname", "sed", "mktemp", "awk", "head", "rm", "mkdir", "chmod", "mv", "cat"];
+    path = path
+      .split(":")
+      .map((folder, i) => {
+        const mirror = join(dir, `path-${i}`);
+        mkdirSync(mirror, { recursive: true });
+        for (const tool of [...needed, ...(s.hashTools ?? [])])
+          if (existsSync(join(folder, tool)) && !existsSync(join(mirror, tool)))
+            symlinkSync(join(folder, tool), join(mirror, tool));
+        return mirror;
+      })
+      .join(":");
+  }
   return finish(
-    ["sh", join(SITE, "install.sh")],
+    [Bun.which("sh") as string, join(SITE, "install.sh")],
     {
-      PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+      PATH: `${join(dir, "bin")}:${path}`,
       CC_ANALYZER_VERSION: s.version ?? "latest",
     },
     "cc-analyzer",
@@ -184,3 +203,40 @@ for (const [name, run, available] of [
     }, 30_000);
   });
 }
+
+describe.skipIf(process.platform === "win32")("install.sh without a sha256 command", () => {
+  const asset = `cc-analyzer-${process.platform}-${process.arch}`;
+
+  test("installs nothing when no tool can verify the download", async () => {
+    for (const hash of [HASH, "0".repeat(64)]) {
+      const r = await runSh({ status: 200, hashTools: [], sums: manifest(asset, hash) });
+      expect(r.output).toMatch(/no sha256sum, shasum or openssl.*nothing was installed/);
+      expect(r.code).not.toBe(0);
+      expect(r.installed).toBeUndefined();
+      expect(r.leftovers).toEqual([]);
+    }
+  }, 30_000);
+
+  test("a release from before the manifest needs no tool", async () => {
+    const r = await runSh({ status: 404, version: "v0.2.0", hashTools: [] });
+    expect(r.code).toBe(0);
+    expect(r.installed).toBe(BINARY);
+  }, 30_000);
+
+  test.skipIf(!Bun.which("openssl"))(
+    "falls back to openssl",
+    async () => {
+      const bad = await runSh({
+        status: 200,
+        hashTools: ["openssl"],
+        sums: manifest(asset, "f".repeat(64)),
+      });
+      expect(bad.output).toContain("checksum mismatch");
+      expect(bad.installed).toBeUndefined();
+      const good = await runSh({ status: 200, hashTools: ["openssl"] });
+      expect(good.output).toContain("checksum verified");
+      expect(good.installed).toBe(BINARY);
+    },
+    30_000,
+  );
+});

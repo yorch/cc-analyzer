@@ -1043,9 +1043,18 @@ later is redacted by default — a canary test fails if a fixture string survive
 × 2000 chars) feed the CLI, TUI, web export, and the Markdown/HTML builders
 identically, through one composition: `sessionExporter()` in `session-export.ts`.
 A capped transcript always says so (`transcriptTotal`/`transcriptTruncated` in
-JSON). `exportBundle` refuses a used folder or `.zip`; `force` removes only
-`BUNDLE_ENTRIES`, and only from a folder whose manifest shows we wrote it. Export
-files are written through `writePrivateFile` (0600). Text from a transcript
+JSON). `exportBundle` refuses a used folder or `.zip`; `force` replaces an earlier
+export and **never removes or overwrites a file it cannot prove an export wrote**
+(`export-target.ts`), because older versions wrote into any folder and the names are
+generic (`html/`, `csv/`). Proof is the SHA-256 that each tree's `manifest.json`
+records under `files`; a manifest without that list (up to 0.27, or an interrupted
+run) falls back to name **and** content (`EXPORT_FILES`, which must keep recognizing
+older releases' files). Any other file or link in the places an export writes to
+refuses the whole run, naming the files, before the first deletion; a file outside
+those places is left alone, and so is a Finder `.DS_Store`. The folder is walked
+without following links and the manifest is only looked up, never iterated, so no
+path in it can direct a deletion. An existing `.zip` passes the same check on its
+entries (`zip-read.ts`). Export files are created 0600. Text from a transcript
 reaches a terminal only through `terminal-text.ts` (bun-free: `stripControl`,
 `singleLine`, `terminalSafe`, `terminalJson`); never print a title, path, tool name, or
 command raw. The TUI prints through its own `components/Text.tsx`, which strips every string
@@ -1068,7 +1077,8 @@ needs a DNS name), the `--host` value and the machine's hostname with its `.loca
 form; `--allow-host=<name>` (repeatable) adds names. A request that arrives under
 an allowed non-loopback name is read-only even on a loopback bind, since it came
 through a proxy. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
-another page cannot trigger an export. The SPA document's CSP (`spaCsp()` in
+another page cannot trigger an export. Hono answers `HEAD` with the `GET` handler and drops
+the body, so `/api/export` answers it before exporting: its cleanup runs in the body stream. The SPA document's CSP (`spaCsp()` in
 `server.ts`) allows inline scripts **by hash of the served HTML**, computed after
 telemetry injection; a new outside connection from the SPA needs a `connect-src`
 entry there. API errors are always JSON `{ error }` with a sentence the SPA can
@@ -1207,7 +1217,8 @@ from source refuses. `update-check.ts` prints a passive, once-a-day cached "upda
 available" notice — gated off in CI, non-TTY, `--json`, and via
 `CC_ANALYZER_NO_UPDATE_CHECK`; it never affects exit codes. The install scripts
 in `site/public/install.{sh,ps1}` verify the same way and **fail closed** too: any
-fetch failure or a manifest without the asset installs nothing. The only exemption
+fetch failure, a manifest without the asset, or (`install.sh`) no `sha256sum`,
+`shasum` or `openssl` to check with installs nothing. The only exemption
 is a pinned version older than v0.3.0 (the first release with a manifest) whose
 manifest is a real 404. `test/site/install.test.ts` runs both scripts against a
 stubbed network (the PowerShell half needs `pwsh`, which GitHub's runners have).
