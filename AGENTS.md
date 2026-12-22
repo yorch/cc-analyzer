@@ -1204,7 +1204,8 @@ from source refuses. `update-check.ts` prints a passive, once-a-day cached "upda
 available" notice — gated off in CI, non-TTY, `--json`, and via
 `CC_ANALYZER_NO_UPDATE_CHECK`; it never affects exit codes. The install scripts
 in `site/public/install.{sh,ps1}` verify the same way and **fail closed** too: any
-fetch failure or a manifest without the asset installs nothing. The only exemption
+fetch failure, a manifest without the asset, or (`install.sh`) no `sha256sum`,
+`shasum` or `openssl` to check with installs nothing. The only exemption
 is a pinned version older than v0.3.0 (the first release with a manifest) whose
 manifest is a real 404. `test/site/install.test.ts` runs both scripts against a
 stubbed network (the PowerShell half needs `pwsh`, which GitHub's runners have).

@@ -68,7 +68,8 @@ $CURL -fSL --progress-bar "$url" -o "$tmp" ||
 
 # --- verify checksum -------------------------------------------------------
 # Fails closed, like `cc-analyzer update`: when the manifest cannot be fetched or
-# does not list the asset, nothing is installed. The one exemption is a pinned
+# does not list the asset, or no tool here can hash the download, nothing is
+# installed. The one exemption is a pinned
 # release older than v0.3.0, the first to publish SHA256SUMS, and only when the
 # server really answers 404.
 predates_manifest() {
@@ -93,9 +94,10 @@ verify_checksum() {
     actual=$(sha256sum "$tmp" | awk '{print $1}')
   elif command -v shasum >/dev/null 2>&1; then
     actual=$(shasum -a 256 "$tmp" | awk '{print $1}')
+  elif command -v openssl >/dev/null 2>&1; then
+    actual=$(openssl dgst -sha256 <"$tmp" | awk '{print $NF}')
   else
-    info "warning: no sha256sum or shasum found; the download was NOT verified"
-    return 0
+    err "no sha256sum, shasum or openssl found, so the download cannot be verified; nothing was installed. Install one of them and run this again"
   fi
   [ "$actual" = "$expected" ] ||
     err "checksum mismatch for ${asset} (expected ${expected}, got ${actual})"

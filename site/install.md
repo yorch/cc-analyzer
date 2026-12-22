@@ -15,7 +15,7 @@ lives under `$CC_ANALYZER_STATE_DIR`, then `$XDG_CONFIG_HOME/cc-analyzer`, then
 
 The installer detects your OS and architecture, downloads the matching binary
 from the [latest release](https://github.com/yorch/cc-analyzer/releases/latest),
-checks its checksum when the release publishes a manifest, and installs it.
+verifies its checksum, and installs it.
 
 ::: code-group
 
