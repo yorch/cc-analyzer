@@ -759,10 +759,11 @@ th.num {
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
+/* No font-size here: it is set per chart in viewBox units so the label renders
+   at CHART_TEXT_PX whatever width the chart paints at (see useChartFrame). */
 .y-tick {
   fill: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10px;
 }
 /* Every series' first point sits at exactly x = pad, which is where the y-axis
    labels are drawn — so the line, area or dots painted over the label and made
@@ -1117,6 +1118,9 @@ p.muted {
   color: var(--ink);
   max-height: 340px;
   overflow: auto;
+}
+.item[id] {
+  scroll-margin-top: 12px;
 }
 .k-prompt {
   border-left-color: var(--signal);
@@ -1530,6 +1534,8 @@ p.muted {
 }
 .chart-data summary {
   width: max-content;
+  /* 24px tall in all: the smallest comfortable pointer target. */
+  padding-block: 4px;
   cursor: pointer;
   font-size: 11px;
   letter-spacing: 0.1em;
@@ -1699,7 +1705,9 @@ p.muted {
   .theme-toggle button,
   .digest-actions button,
   .loadmore button,
-  .export-button,
+  .export-menu > summary,
+  .export-field select,
+  .export-check,
   .chart-reset {
     min-height: 44px;
   }
@@ -1774,7 +1782,6 @@ p.muted {
 .cal-month {
   fill: var(--muted);
   font-family: var(--font-mono);
-  font-size: 9px;
 }
 .cal-legend {
   display: flex;
@@ -2055,6 +2062,7 @@ button.legend-item.interactive {
 }
 
 .timelinewrap {
+  margin: 0;
   max-height: 480px;
   overflow: auto;
   border: 1px solid var(--border);
@@ -2067,9 +2075,16 @@ button.legend-item.interactive {
    into invisible specks. */
 .timeline {
   width: 100%;
-  min-width: 560px;
   height: auto;
   display: block;
+}
+.tl-label {
+  fill: var(--muted);
+  font-family: var(--font-mono);
+}
+.tl-hot {
+  fill: var(--signal);
+  opacity: 0.1;
 }
 .tl-turn {
   fill: var(--border-strong);
@@ -2107,47 +2122,112 @@ button.legend-item.interactive {
   font-size: 12px;
 }
 
-/* export panel */
-.export-row {
-  display: flex;
+/* Export disclosure: a button in the page header whose panel floats over the
+   page, so closed it costs one line and open it moves nothing. */
+.export-menu {
+  position: relative;
+  margin-left: auto;
+}
+.export-menu > summary {
+  display: inline-block;
+  padding: 7px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  color: var(--ink);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  list-style: none;
+  cursor: pointer;
+}
+.export-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.export-menu > summary::after {
+  content: "▾";
+  margin-left: 0.6em;
+}
+.export-menu[open] > summary,
+.export-menu > summary:hover {
+  border-color: var(--signal);
+  color: var(--signal-text);
+}
+.export-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: grid;
   gap: 12px;
-  flex-wrap: wrap;
-  align-items: end;
+  width: 420px;
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.export-panel .digest-actions {
+  margin-top: 0;
 }
 .export-field {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
 }
-.export-select {
-  padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--panel);
+.export-field select {
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--bg-2);
   color: var(--ink);
   font: inherit;
+  font-size: 13px;
 }
 .export-check {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-bottom: 6px;
-}
-.export-button {
-  padding: 8px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-.export-button:disabled {
-  opacity: 0.6;
-  cursor: progress;
+  gap: 8px;
+  min-height: 24px;
 }
 .export-hint {
-  margin-top: 8px;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  /* No room to float: the panel opens in place under its button. */
+  .export-menu {
+    width: 100%;
+    margin-left: 0;
+  }
+  .export-menu > summary {
+    display: inline-flex;
+    align-items: center;
+  }
+  .export-panel {
+    position: static;
+    width: auto;
+    margin-top: 8px;
+  }
+}
+/* A page without a title row (the dashboard) keeps its actions on their own. */
+.page-actions {
+  display: flex;
+  margin: -12px 0 4px;
+}
+
+/* A running, billable analysis seen from another tab. */
+.claude-running {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 18px;
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--signal);
+  background: var(--panel);
+  font-size: 12px;
 }
 
 /* Session-id lookup: SearchField beside its submit button. */

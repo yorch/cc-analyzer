@@ -31,7 +31,7 @@ import {
   usePointerIndex,
 } from "../chart-hover.tsx";
 import { copyText } from "../clipboard.ts";
-import { ExportPanel } from "../ExportPanel.tsx";
+import { ExportMenu } from "../ExportMenu.tsx";
 import { maxOf } from "../extent.ts";
 import { count, date, duration, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
@@ -46,7 +46,7 @@ import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { Seg } from "../Seg.tsx";
 import { SortTh } from "../SortTh.tsx";
-import { CHART_PAD, CHART_W, chartBox, YAxis } from "../trend-charts.tsx";
+import { CHART_PAD, CHART_W, chartBox, useChartFrame, YAxis } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
@@ -138,6 +138,9 @@ export function Dashboard() {
 
   return (
     <>
+      <div className="page-actions">
+        <ExportMenu />
+      </div>
       <section className="hero">
         <div className="hero-main">
           {/* The basis never changes the number — only the noun for it. */}
@@ -190,8 +193,6 @@ export function Dashboard() {
       <GlobalSearch />
 
       <WeeklyDigestCard costBasis={data.costBasis} />
-
-      <ExportPanel />
 
       <StatCards data={data} />
 
@@ -385,7 +386,7 @@ export function Dashboard() {
  */
 function MonthBarChart({ rows }: { rows: MonthRow[] }) {
   const n = rows.length;
-  const H = 160;
+  const { ref, scale, H } = useChartFrame(160);
   const max = maxOf(
     rows.map((r) => r.cost),
     1e-9,
@@ -403,6 +404,7 @@ function MonthBarChart({ rows }: { rows: MonthRow[] }) {
     <>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -411,7 +413,7 @@ function MonthBarChart({ rows }: { rows: MonthRow[] }) {
           {...bind}
         >
           <title>Spend by month</title>
-          <YAxis max={max} y={y} format={usd} />
+          <YAxis max={max} y={y} format={usd} scale={scale} />
           {rows.map((r, i) => {
             const h = r.cost > 0 ? Math.max((r.cost / max) * (H - CHART_PAD * 2), 1.5) : 0;
             const bx = CHART_PAD + i * slot + gap / 2;

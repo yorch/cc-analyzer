@@ -186,6 +186,9 @@ export type SessionResponse = SessionAnalysis & {
   /** The session's project, by globally unique id. `projectPath` alone is
    *  ambiguous when two Claude roots hold a project for the same directory. */
   projectId?: string;
+  /** The session's own transcript file is gone and only its subagents' are
+   *  left, which is why it has a cost but no turns. */
+  parentMissing?: boolean;
   insights?: SessionInsightsPayload;
 };
 

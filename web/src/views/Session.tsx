@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   api,
@@ -31,27 +31,22 @@ import {
   WHATIF_CAVEAT,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
-import { copyText } from "../clipboard.ts";
 import { DiagnosticList } from "../DiagnosticList.tsx";
-import { ExportPanel } from "../ExportPanel.tsx";
-import { maxOf, minOf } from "../extent.ts";
+import { ExportMenu } from "../ExportMenu.tsx";
 import { cacheOf, count, duration, ioOf, tokensOf, usd } from "../format.ts";
 import { link, useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import { SessionCharts } from "../SessionCharts.tsx";
-import { ChartData, chartBox } from "../trend-charts.tsx";
+import { ClaudeRunNotice, SessionClaude, useClaudeRun } from "../SessionClaude.tsx";
+import { SessionTimeline } from "../SessionTimeline.tsx";
 import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
+import { useWindowed } from "../useWindowed.tsx";
 import { ViewPanel, ViewTabs } from "../ViewTabs.tsx";
 
 type Tab = "summary" | "charts" | "timeline" | "turns" | "transcript" | "claude";
 const SESSION_TABS = ["summary", "charts", "timeline", "turns", "transcript", "claude"] as const;
-
-/** One-click model choices for "Analyze with Claude Code". Mirrors
- *  `ANALYSIS_MODELS` in `src/core/claude-handoff.ts` (bun-side, not importable
- *  here); a persisted custom default is added to this list at render time. */
-const MODEL_OPTIONS = ["sonnet", "opus", "haiku", "fable"];
 
 /** A turn the page was asked to reveal. The nonce makes a repeat request for
  *  the same turn a new event, so clicking the same anchor twice still scrolls. */
@@ -60,12 +55,39 @@ interface TurnFocus {
   nonce: number;
 }
 
+/**
+ * Bring the requested turn's anchor into view and hand it the keyboard, once
+ * per request. Focus matters as much as the scroll: the control that asked is
+ * gone with its tab, and without this the next Tab press starts over at the top
+ * of the page. `handled` lives in the page, not in the tab, so coming back to a
+ * tab later does not replay an old jump. Runs after every render because a deep
+ * link arrives before its anchor exists (data still loading, window not yet
+ * widened).
+ */
+function useTurnFocus(
+  focus: TurnFocus | null | undefined,
+  handled: RefObject<TurnFocus | null>,
+  anchorId: (turnIndex: number) => string,
+) {
+  useEffect(() => {
+    if (!focus || handled.current === focus) return;
+    const el = document.getElementById(anchorId(focus.turn));
+    if (!el) return;
+    handled.current = focus;
+    el.scrollIntoView({ block: "start" });
+    el.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  });
+}
+
 /** The anchor id every turn header carries, so charts and tables elsewhere in
  *  the page can point at one turn. */
 export const turnAnchorId = (turnIndex: number): string => `turn-${turnIndex + 1}`;
 
 export function Session({ id }: { id: string }) {
   const [tab, setTab] = useHashParam<Tab>("tab", "summary", SESSION_TABS);
+  const claude = useClaudeRun(id);
+  const handledFocus = useRef<TurnFocus | null>(null);
+  const handledTranscriptFocus = useRef<TurnFocus | null>(null);
   const [focus, setFocus] = useState<TurnFocus | null>(null);
   // Cross-tab navigation: switch to Turns, then let `Turns` widen its window to
   // cover the turn and scroll to it once it has actually rendered.
@@ -145,7 +167,16 @@ export function Session({ id }: { id: string }) {
       )}
       <header className="top">
         <h1>{a.title ?? a.sessionId ?? "(untitled)"}</h1>
+        <ExportMenu sessionId={id} />
       </header>
+      {a.parentMissing && (
+        <div className="notice empty-notice" role="note">
+          <strong>The main transcript of this session is gone.</strong> Only its subagent
+          transcripts are left on disk, so there are no prompts and no turns to show. The cost and
+          tokens below are what those subagents used. If the main file comes back, run{" "}
+          <code>cc-analyzer index</code> and the full session returns.
+        </div>
+      )}
 
       <div className="cards">
         <Card label="Cost" value={usd(c.total)} sub={c.estimated ? "estimated" : undefined} />
@@ -169,9 +200,6 @@ export function Session({ id }: { id: string }) {
         )}
       </div>
 
-      <SessionExport id={id} />
-      <ExportPanel sessionId={id} />
-
       <ViewTabs
         items={SESSION_TABS}
         value={tab}
@@ -181,6 +209,8 @@ export function Session({ id }: { id: string }) {
         className="tabs"
       />
 
+      {tab !== "claude" && <ClaudeRunNotice run={claude} onOpen={() => setTab("claude")} />}
+
       <ViewPanel id="session" view={tab}>
         {tab === "summary" && (
           <Summary a={a} onGoToTurn={goToTurn} onGoToTranscript={goToTranscript} />
@@ -188,8 +218,10 @@ export function Session({ id }: { id: string }) {
         {tab === "charts" && (
           <SessionCharts a={a} onGoToTurn={goToTurn} onGoToTranscript={goToTranscript} />
         )}
-        {tab === "timeline" && <Timeline a={a} />}
-        {tab === "turns" && <Turns a={a} focus={focus} onGoToTranscript={goToTranscript} />}
+        {tab === "timeline" && <SessionTimeline a={a} />}
+        {tab === "turns" && (
+          <Turns a={a} focus={focus} handled={handledFocus} onGoToTranscript={goToTranscript} />
+        )}
         {tab === "transcript" && (
           <Transcript
             loading={transcriptLoading}
@@ -197,193 +229,15 @@ export function Session({ id }: { id: string }) {
             retry={transcript.retry}
             items={transcript.data ?? []}
             focus={transcriptFocus}
+            handled={handledTranscriptFocus}
             turns={a.turns}
             sessionCost={a.totals.cost.total}
             onGoToTurn={goToTurn}
           />
         )}
-        {tab === "claude" && <SessionClaude id={id} />}
+        {tab === "claude" && <SessionClaude run={claude} />}
       </ViewPanel>
     </>
-  );
-}
-
-function SessionExport({ id }: { id: string }) {
-  const [redact, setRedact] = useState(false);
-  const [includeTranscript, setIncludeTranscript] = useState(false);
-  const [copied, setCopied] = useState<"idle" | "ok" | "failed">("idle");
-
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  const doCopy = async () => {
-    try {
-      const text = await api.sessionReportText(id, { redact, transcript: includeTranscript });
-      setCopied((await copyText(text)) ? "ok" : "failed");
-    } catch {
-      setCopied("failed");
-    }
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopied("idle"), 2000);
-  };
-
-  const doDownload = (format: "md" | "html" | "json") => {
-    const { url } = api.sessionReport(id, { format, redact, transcript: includeTranscript });
-    // Use a hidden anchor so the browser honors Content-Disposition without leaving the SPA.
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  };
-
-  return (
-    <div className="digest-actions my-2">
-      <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} />{" "}
-        redact
-      </label>
-      <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-        <input
-          type="checkbox"
-          checked={includeTranscript}
-          onChange={(e) => setIncludeTranscript(e.target.checked)}
-        />{" "}
-        transcript
-      </label>
-      <button type="button" onClick={doCopy}>
-        Copy as Markdown
-      </button>
-      <span className="status" role="status" aria-live="polite">
-        {copied === "ok" ? "Copied!" : copied === "failed" ? "Copy failed" : ""}
-      </span>
-      <button type="button" onClick={() => doDownload("md")}>
-        Download MD
-      </button>
-      <button type="button" onClick={() => doDownload("html")}>
-        HTML
-      </button>
-      <button type="button" onClick={() => doDownload("json")}>
-        JSON
-      </button>
-    </div>
-  );
-}
-
-/**
- * "Analyze with Claude Code": spawns a local `claude` headless (server-side) and
- * streams a read-only retrospective of this session, grounded in cc-analyzer's
- * own metrics. Explicitly opt-in — nothing runs until Analyze is clicked, since
- * the run is a real (billable) Claude Code session.
- */
-function SessionClaude({ id }: { id: string }) {
-  const prefs = useAsync(() => api.prefs(), []);
-  const [model, setModel] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
-  const [output, setOutput] = useState("");
-  const [cost, setCost] = useState<number | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-
-  // Adopt the persisted default once prefs load, before the user picks.
-  const defaultModel = prefs.data?.analysisModel ?? "sonnet";
-  const selected = model ?? defaultModel;
-  const options = MODEL_OPTIONS.includes(selected) ? MODEL_OPTIONS : [selected, ...MODEL_OPTIONS];
-
-  const onModelChange = (next: string) => {
-    setModel(next);
-    // Persist as the new default; best-effort, never blocks the run.
-    api.setAnalysisModel(next).catch(() => {});
-  };
-
-  // Abort an in-flight run when the tab unmounts or the route changes, so a
-  // navigated-away analysis stops streaming into (and billing for) nothing.
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), []);
-
-  const run = async () => {
-    controller.current?.abort();
-    const ctl = new AbortController();
-    controller.current = ctl;
-    setRunning(true);
-    setOutput("");
-    setCost(undefined);
-    setError(null);
-    setDone(false);
-    let streamed = false;
-    let ended = false; // saw a terminal `result` or `error` event
-    try {
-      await api.analyze(
-        id,
-        selected,
-        (event) => {
-          if (event.type === "text") {
-            streamed = true;
-            setOutput((prev) => prev + event.delta);
-          } else if (event.type === "result") {
-            ended = true;
-            if (!streamed && event.text) setOutput(event.text);
-            setCost(event.costUsd);
-          } else {
-            ended = true;
-            setError(event.message);
-          }
-        },
-        ctl.signal,
-      );
-      if (!ended && !ctl.signal.aborted) {
-        setError("The analysis stream ended without a result. The run may have been interrupted.");
-      }
-    } catch (err) {
-      if (!ctl.signal.aborted) setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!ctl.signal.aborted) {
-        setRunning(false);
-        setDone(true);
-      }
-    }
-  };
-
-  return (
-    <div className="claude-analyze">
-      <p className="muted">
-        Runs the Claude Code CLI on your machine over this session (read-only), grounded in the
-        metrics above. It’s a real Claude Code run and costs tokens, so it only starts when you
-        click Analyze.
-      </p>
-      <div className="digest-actions">
-        <label>
-          Model{" "}
-          <select
-            value={selected}
-            onChange={(event) => onModelChange(event.target.value)}
-            disabled={running}
-          >
-            {options.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" onClick={run} disabled={running}>
-          {running ? "Analyzing…" : done ? "Analyze again" : "Analyze with Claude Code"}
-        </button>
-        {cost !== undefined && <span className="muted">Run cost: {usd(cost)}</span>}
-      </div>
-      {error && (
-        <p className="muted" role="alert">
-          {error}
-        </p>
-      )}
-      {/* Announce only the run's state — a streaming <pre> with aria-live would
-          re-read every delta. */}
-      <span className="sr-only" role="status">
-        {running ? "Analysis running" : done && !error ? "Analysis finished" : ""}
-      </span>
-      {output && <pre className="claude-output">{output}</pre>}
-      {running && !output && <p className="muted">Waiting for Claude Code…</p>}
-    </div>
   );
 }
 
@@ -800,163 +654,9 @@ function Row({ k, v }: { k: string; v: string }) {
   );
 }
 
-interface TimedTurn {
-  turn: Turn;
-  startMs: number;
-  endMs: number;
-  calls: { ms: number; hasError: boolean; ci: number }[];
-}
-
-const TIMELINE_WINDOW = 200;
-
-/** Gantt: one lane per turn across the session's wall clock; dots are API
- * calls (teal = sidechain, red ring = a tool error inside the call). */
-function Timeline({ a }: { a: SessionAnalysis }) {
-  // Geometry is parsed once per session — huge sessions have tens of
-  // thousands of calls, and Date.parse per render would jank every re-render.
-  const timed = useMemo<TimedTurn[]>(
-    () =>
-      a.turns.flatMap((turn) => {
-        const startMs = turn.startTime ? Date.parse(turn.startTime) : Number.NaN;
-        const endMs = turn.endTime ? Date.parse(turn.endTime) : Number.NaN;
-        if (Number.isNaN(startMs) || Number.isNaN(endMs)) return [];
-        const calls = turn.apiCalls.flatMap((call, ci) => {
-          const ms = call.timestamp ? Date.parse(call.timestamp) : Number.NaN;
-          if (Number.isNaN(ms)) return [];
-          return [{ ms, hasError: call.steps.some((s) => s.status === "error"), ci }];
-        });
-        return [{ turn, startMs, endMs, calls }];
-      }),
-    [a],
-  );
-  const { limit, more } = useWindowed(timed.length, TIMELINE_WINDOW);
-  if (timed.length === 0) return <EmptyNotice>No timed turns in this session.</EmptyNotice>;
-  const t0 = minOf(timed.map((t) => t.startMs));
-  const t1 = maxOf(timed.map((t) => t.endMs));
-  const span = Math.max(t1 - t0, 1);
-  const shown = timed.slice(0, limit);
-  const W = 900;
-  const rowH = 16;
-  const H = shown.length * rowH + 8;
-  const x = (ms: number) => ((ms - t0) / span) * (W - 16) + 8;
-  const offset = (ms: number) => duration(ms - t0);
-  return (
-    <section>
-      <p className="muted">
-        {duration(span)} wall · {duration(a.totals.activeMs)} active · one lane per turn, dots are
-        API calls
-        {timed.length > limit ? ` · showing ${limit}/${timed.length} turns` : ""}
-      </p>
-      <div className="legend">
-        <span className="legend-item">
-          <span className="legend-swatch tl-turn" />
-          turn lane
-        </span>
-        <span className="legend-item">
-          <span className="legend-swatch tl-turn-flagged" />
-          interrupted or correction turn
-        </span>
-        <span className="legend-item">
-          <span className="legend-swatch tl-call" />
-          API call
-        </span>
-        <span className="legend-item">
-          <span className="legend-swatch tl-call-side" />
-          subagent (sidechain) call
-        </span>
-        <span className="legend-item">
-          <span className="legend-swatch tl-call-err" />
-          tool error in that call
-        </span>
-      </div>
-      <div className="timelinewrap">
-        <svg
-          className="timeline"
-          viewBox={`0 0 ${W} ${H}`}
-          style={chartBox(W, H)}
-          role="img"
-          aria-label={`Session timeline showing ${shown.length} turns and their API calls`}
-        >
-          <title>Session timeline</title>
-          {shown.map((t, i) => {
-            const y = i * rowH + 4;
-            const sx = x(t.startMs);
-            const ex = x(t.endMs);
-            // Deliberately the user-intervention subset, not the full
-            // `turnFlags` thrash predicate: a red lane means "the human
-            // stepped in here"; tool errors already mark their own call dots.
-            const flags = [
-              ...(t.turn.interrupted ? ["interrupted"] : []),
-              ...(t.turn.correction ? ["correction prompt"] : []),
-            ];
-            return (
-              <g key={t.turn.index}>
-                <rect
-                  className={`tl-turn${flags.length > 0 ? " flagged" : ""}`}
-                  x={sx}
-                  y={y + 2}
-                  width={Math.max(ex - sx, 2)}
-                  height={8}
-                  rx={2}
-                >
-                  <title>{`#${t.turn.index + 1} +${offset(t.startMs)} · ${usd(t.turn.cost.total)} · ${t.turn.apiCalls.length} calls${flags.length > 0 ? ` · ⚠ ${flags.join(" · ")}` : ""}\n${t.turn.prompt.slice(0, 160)}`}</title>
-                </rect>
-                {t.calls.map(({ ms, hasError, ci }) => {
-                  const call = t.turn.apiCalls[ci] as Turn["apiCalls"][number];
-                  const cls = `tl-call${call.isSidechain ? " side" : ""}${hasError ? " err" : ""}`;
-                  return (
-                    <circle
-                      key={`${t.turn.index}.${ci}`}
-                      className={cls}
-                      cx={x(ms)}
-                      cy={y + 6}
-                      r={3}
-                    >
-                      <title>{`+${offset(ms)} · ${call.model ?? "?"} · ${usd(call.cost.total)}${call.stopReason ? ` · ${call.stopReason}` : ""}${call.isSidechain ? " · sidechain" : ""}${hasError ? " · tool error" : ""}`}</title>
-                    </circle>
-                  );
-                })}
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-      <div className="axis">
-        <span>start</span>
-        <span>{duration(span)}</span>
-      </div>
-      <ChartData
-        labelHeading="Turn"
-        valueHeading="Cost"
-        labels={shown.map((t) => `#${t.turn.index + 1} · +${offset(t.startMs)}`)}
-        values={shown.map((t) => t.turn.cost.total)}
-        format={usd}
-      />
-      {more}
-    </section>
-  );
-}
-
 const TURNS_WINDOW = 100;
-
-/** Reveal a long list in `step`-sized chunks; returns the current slice length
- *  and a "Show more / Show all" control (or null when everything fits).
- *  `atLeast` lets a caller demand a minimum window — how a deep link to turn
- *  #480 reveals it without the reader clicking "Show more" five times. */
-function useWindowed(total: number, step: number, atLeast = 0): { limit: number; more: ReactNode } {
-  const [visible, setVisible] = useState(step);
-  const limit = Math.min(Math.max(visible, atLeast), total);
-  const more =
-    total > limit ? (
-      <div className="loadmore">
-        <button type="button" onClick={() => setVisible((v) => v + step)}>
-          Show more
-        </button>
-        <span className="muted">{count(total - limit)} remaining</span>
-      </div>
-    ) : null;
-  return { limit, more };
-}
+/** API calls shown per expanded turn: one autonomous turn can hold thousands. */
+const CALLS_WINDOW = 100;
 
 /** Wall-clock span of a turn, when both ends are timestamped. */
 function turnWallMs(t: Turn): number | undefined {
@@ -978,10 +678,12 @@ const TURN_ACCESSORS: Accessors<Turn> = {
 function Turns({
   a,
   focus,
+  handled,
   onGoToTranscript,
 }: {
   a: SessionAnalysis;
   focus?: TurnFocus | null;
+  handled: RefObject<TurnFocus | null>;
   onGoToTranscript?: (turnIndex: number) => void;
 }) {
   const [open, setOpen] = useState<Set<number>>(new Set());
@@ -1010,10 +712,7 @@ function Turns({
   // number: under a cost sort turn #480 can be the first row.
   const focusPos = focus ? rows.findIndex((t) => t.index === focus.turn) : -1;
   const { limit, more } = useWindowed(rows.length, TURNS_WINDOW, focusPos + 1);
-  useEffect(() => {
-    if (!focus) return;
-    document.getElementById(turnAnchorId(focus.turn))?.scrollIntoView({ block: "start" });
-  }, [focus]);
+  useTurnFocus(focus, handled, turnAnchorId);
   const toggle = (i: number) =>
     setOpen((prev) => {
       const next = new Set(prev);
@@ -1022,6 +721,8 @@ function Turns({
       return next;
     });
 
+  if (a.turns.length === 0)
+    return <EmptyNotice>No turns: this session holds no prompt from you.</EmptyNotice>;
   return (
     <div>
       <div className="trend-head">
@@ -1083,30 +784,43 @@ function Turns({
                 read in transcript →
               </button>
             )}
-            {expanded && (
-              <div className="turncalls">
-                {t.apiCalls.map((call, ci) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: API calls within a turn have no stable id; order is fixed
-                  <div key={`${t.index}.${ci}`} className="callblock">
-                    <div className="calldivider">
-                      <span className="muted">{call.model ?? "?"}</span>
-                      <span className="muted">
-                        {usd(call.cost.total)} · {tokensOf(call.tokens)}
-                        <ContextGrowthTag entry={growthByCall.get(`${t.index}.${ci}`)} />
-                      </span>
-                    </div>
-                    {call.steps.map((step, si) => (
-                      <StepRow key={step.toolUseId ?? `${t.index}.${ci}.${si}`} step={step} />
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )}
+            {expanded && <TurnCalls turn={t} growthByCall={growthByCall} />}
           </div>
         );
       })}
       {more}
       {growth.entries.length > 0 && <p className="muted">{CONTEXT_GROWTH_CAVEAT}</p>}
+    </div>
+  );
+}
+
+/** The API calls of one expanded turn, in chunks. */
+function TurnCalls({
+  turn,
+  growthByCall,
+}: {
+  turn: Turn;
+  growthByCall: Map<string, ContextGrowthEntry>;
+}) {
+  const { limit, more } = useWindowed(turn.apiCalls.length, CALLS_WINDOW);
+  return (
+    <div className="turncalls">
+      {turn.apiCalls.slice(0, limit).map((call, ci) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: API calls within a turn have no stable id; order is fixed
+        <div key={`${turn.index}.${ci}`} className="callblock">
+          <div className="calldivider">
+            <span className="muted">{call.model ?? "?"}</span>
+            <span className="muted">
+              {usd(call.cost.total)} · {tokensOf(call.tokens)}
+              <ContextGrowthTag entry={growthByCall.get(`${turn.index}.${ci}`)} />
+            </span>
+          </div>
+          {call.steps.map((step, si) => (
+            <StepRow key={step.toolUseId ?? `${turn.index}.${ci}.${si}`} step={step} />
+          ))}
+        </div>
+      ))}
+      {more}
     </div>
   );
 }
@@ -1219,6 +933,7 @@ function Transcript({
   retry,
   items,
   focus,
+  handled,
   turns,
   sessionCost,
   onGoToTurn,
@@ -1228,6 +943,7 @@ function Transcript({
   retry: () => void;
   items: TranscriptItem[];
   focus?: TurnFocus | null;
+  handled: RefObject<TurnFocus | null>;
   turns: Turn[];
   sessionCost: number;
   onGoToTurn?: (turnIndex: number) => void;
@@ -1246,22 +962,12 @@ function Transcript({
   }, [items]);
   const focusPos = focus ? (turnStarts.get(focus.turn) ?? -1) : -1;
   const { limit, more } = useWindowed(items.length, TRANSCRIPT_WINDOW, focusPos + 1);
-  // Scroll once per focus request, as soon as its anchor is actually in the DOM:
-  // a deep link arrives before the transcript has loaded (or before the window
-  // has widened to the turn), so the effect re-runs as those change and the
-  // handled ref keeps "show more" from yanking the page back afterwards.
-  const handledFocus = useRef<TurnFocus | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: loading/items/limit are the "anchor may exist now" triggers
-  useEffect(() => {
-    if (!focus || handledFocus.current === focus) return;
-    const el = document.getElementById(transcriptTurnAnchorId(focus.turn));
-    if (!el) return;
-    handledFocus.current = focus;
-    el.scrollIntoView({ block: "start" });
-  }, [focus, loading, items.length, limit]);
+  useTurnFocus(focus, handled, transcriptTurnAnchorId);
   if (loading) return <LoadingNotice>Loading transcript…</LoadingNotice>;
   if (error)
     return <ErrorNotice error={error} retry={retry} label="Couldn’t load the transcript." />;
+  if (items.length === 0)
+    return <EmptyNotice>The transcript of this session is empty.</EmptyNotice>;
   const shown = items.slice(0, limit);
   return (
     <section>

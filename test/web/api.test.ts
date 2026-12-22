@@ -304,6 +304,31 @@ describe("web API", () => {
     expect(body.heatmap[0]?.sessions).toBeGreaterThan(0);
   });
 
+  test("GET /api/sessions/:id says when only the subagent transcripts are left", async () => {
+    const orphan = tempClaudeDir("cc-analyzer-orphan");
+    const orphanDb = openDb(":memory:");
+    try {
+      const dir = join(orphan.dir, "projects", "proj-o");
+      const subagents = join(dir, "gone", "subagents");
+      mkdirSync(subagents, { recursive: true });
+      const content = await Bun.file(fixture).text();
+      writeFileSync(join(subagents, "agent-a1.jsonl"), content);
+      writeFileSync(join(dir, "whole.jsonl"), content);
+      await reindex(orphanDb, { pricing });
+      const paths = orphanDb.query("SELECT path FROM sessions ORDER BY path").all();
+      expect(paths).toHaveLength(2);
+      const app = createApi(orphanDb, pricing);
+      const flag = async (id: string) =>
+        ((await (await app.request(`/api/sessions/${id}`)).json()) as { parentMissing: boolean })
+          .parentMissing;
+      expect(await flag("gone")).toBe(true);
+      expect(await flag("whole")).toBe(false);
+    } finally {
+      orphanDb.close();
+      orphan.cleanup();
+    }
+  });
+
   test("GET /api/analytics returns tool/skill/subagent usage", async () => {
     const res = await api.request("/api/analytics");
     expect(res.status).toBe(200);
