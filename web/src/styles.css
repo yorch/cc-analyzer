@@ -2451,6 +2451,16 @@ label:has(> input[type="checkbox"]) {
     color: HighlightText;
     border-color: Highlight;
   }
+  /* Read-only: greyed out, with the selected option outlined. */
+  .seg:disabled button,
+  .seg:disabled button.active {
+    forced-color-adjust: none;
+    color: GrayText;
+    background: Canvas;
+  }
+  .seg:disabled button.active {
+    box-shadow: inset 0 0 0 2px GrayText;
+  }
   /* A transparent underline is painted here, which underlined every tab. */
   .tabs button:not([aria-selected="true"]) {
     border-color: Canvas;

@@ -219,6 +219,9 @@ function PortfolioInsights({
 function CostOptimization() {
   const known = useProjects().data;
   const { data } = useAsync(() => api.analytics(), [], "analytics");
+  // Here too: these sections can arrive after the page's last render, and only
+  // this component renders again then.
+  useSectionFocus();
   if (!data) return null;
   return (
     <>

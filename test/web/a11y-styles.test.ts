@@ -39,6 +39,10 @@ describe("focus clear of sticky bars", () => {
 describe("forced colors", () => {
   const block = media("(forced-colors: active)");
 
+  test("a disabled segmented control looks disabled", () => {
+    expect(block).toMatch(/\.seg:disabled button\.active \{[^}]*color: GrayText;/);
+  });
+
   test("selected states use the system highlight pair", () => {
     for (const selector of [
       ".seg button.active",

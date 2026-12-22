@@ -110,7 +110,11 @@ export function Sessions() {
             key={field}
             type="button"
             className="row-button"
-            onClick={() => clear[field]("")}
+            onClick={() => {
+              clear[field]("");
+              // This button is about to disappear; do not drop the focus with it.
+              document.getElementById("signal-select")?.focus();
+            }}
             title={`Remove this filter: ${label}`}
           >
             {/* One flex item, so a long path wraps on a phone and keeps its ×. */}
