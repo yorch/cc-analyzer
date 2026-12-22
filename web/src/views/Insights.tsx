@@ -7,6 +7,8 @@ import {
 } from "../AsyncNotice.tsx";
 import {
   api,
+  CACHE_VERDICT_NOTE,
+  CACHE_WASTE_NOTE,
   type ContextTax,
   cacheVerdict,
   costFramingNote,
@@ -32,8 +34,8 @@ import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 
-function Verdict({ ratio }: { ratio: number }) {
-  const v = cacheVerdict(ratio);
+function Verdict({ row }: { row: Parameters<typeof cacheVerdict>[0] }) {
+  const v = cacheVerdict(row);
   return <span className={`verdict ${v}`}>{v}</span>;
 }
 
@@ -80,8 +82,8 @@ export function Insights() {
       <header className="top">
         <h1>Insights</h1>
         <span className="muted">
-          {usd(s.writeCost)} spent writing cache · {usd(s.waste)} of it never paid back by reuse (
-          {wastePct}% of total spend)
+          {usd(s.writeCost)} spent writing cache · about {usd(s.waste)} of it wasted ({wastePct}% of
+          total spend)
         </span>
       </header>
       {framingNote && <p className="muted">{framingNote}</p>}
@@ -94,21 +96,16 @@ export function Insights() {
       />
 
       <h2 className="section-h">Cache efficiency</h2>
-      <p className="muted">
-        Projects ranked by cache-write $ that wasn't read back — writes you paid a premium for but
-        didn't reuse. A high read:write ratio means the writes amortized.
-      </p>
+      <p className="muted">Projects ranked by wasted cache-write $. {CACHE_WASTE_NOTE}</p>
       <p className="insight-callout">
         <strong>What to look for:</strong> projects marked “leaky” repeatedly pay to rebuild cache
-        without reading enough of it back.
+        that was already there, or that nothing reads back.
       </p>
       <p className="muted">
         Write TTL mix: {count(data.ttl.write5mTokens)} tokens @5m · {count(data.ttl.write1hTokens)}{" "}
         tokens @1h (1h writes are priced ~2× input, 5m ~1.25×).
       </p>
-      <p className="muted">
-        R:W is the cache read-to-write ratio: efficient ≥2×, ok 1–2×, leaky &lt;1×.
-      </p>
+      <p className="muted">R:W is the cache read-to-write token ratio. {CACHE_VERDICT_NOTE}</p>
 
       <IdleBuckets rows={data.idleBuckets} />
 
@@ -143,7 +140,7 @@ export function Insights() {
                 <td className="num">{usd(p.waste)}</td>
                 <td className="num">{p.ratio.toFixed(1)}×</td>
                 <td>
-                  <Verdict ratio={p.ratio} />
+                  <Verdict row={p} />
                 </td>
                 <td className="num">{usd(p.writeCost)}</td>
                 <td className="num">{usd(p.readCost)}</td>
@@ -487,7 +484,7 @@ export function InsightsProject({ id }: { id: string }) {
                 <td className="num">{usd(s.waste)}</td>
                 <td className="num">{s.ratio.toFixed(1)}×</td>
                 <td>
-                  <Verdict ratio={s.ratio} />
+                  <Verdict row={s} />
                 </td>
                 <td className="num">{usd(s.writeCost)}</td>
                 <td className="num">{usd(s.readCost)}</td>

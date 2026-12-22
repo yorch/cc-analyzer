@@ -52,6 +52,7 @@ export const REDACT_KEPT_STRING_KEYS: ReadonlySet<string> = new Set([
   "stopReason",
   "trigger",
   "timestamp",
+  "day",
   "startTime",
   "endTime",
   "permissionMode",

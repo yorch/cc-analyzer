@@ -68,6 +68,11 @@ export interface SessionRow {
   prompt_chars: number;
   retries: number;
   compactions: number;
+  /** Calls that paid again for an already cached prefix, and what that cost. */
+  cache_rewrites: number;
+  cache_rewrite_cost: number;
+  /** `cache_rewrite_cost` plus the writes nothing read back. */
+  cache_waste: number;
   first_prompt_tokens: number | null;
   parse_lines: number;
   parse_errors: number;
@@ -99,6 +104,27 @@ export interface SessionRow {
   size_bytes: number;
   mtime_ms: number;
   indexed_at: number;
+}
+
+/** One `session_usage` row: a session's usage in one local hour, by model. */
+export interface SessionUsageRow {
+  day: string;
+  hour: number;
+  model: string;
+  api_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  cache_read: number;
+  cost_input: number;
+  cost_output: number;
+  cost_cache_write: number;
+  cost_cache_read: number;
+  cost_total: number;
+  sidechain_calls: number;
+  sidechain_cost: number;
+  cache_waste: number;
 }
 
 /**
@@ -159,6 +185,9 @@ export function toSessionRow(
     retries: analysis.retries,
     // Own main-chain compactions only — the countable rollup signal.
     compactions: analysis.compactions.filter((c) => !c.isSidechain && !c.inherited).length,
+    cache_rewrites: analysis.cacheWaste.rewrites,
+    cache_rewrite_cost: analysis.cacheWaste.rewriteCost,
+    cache_waste: analysis.cacheWaste.rewriteCost + analysis.cacheWaste.unreadCost,
     // Null (not 0) when the session made no main-chain API call — there is no
     // baseline to report, and 0 would drag every percentile down.
     first_prompt_tokens: analysis.firstPromptTokens ?? null,
@@ -197,6 +226,68 @@ export function toSessionRow(
   };
 }
 
+/**
+ * A session's usage split by the local day and hour of each call: what every
+ * spend series and the digest read, so their days sum to the row's own totals.
+ *
+ * A session with no usable timestamp at all is dated by its file, the same
+ * fallback "last activity" uses, so its money still lands on some day. And the
+ * day a session started is always present, with zeros if its first call came
+ * after midnight: the session was active then.
+ */
+export function toUsageRows(
+  analysis: SessionAnalysis,
+  info: SessionInfo,
+  now: number,
+): SessionUsageRow[] {
+  const fallbackMs = isPlausibleMs(info.mtimeMs) ? info.mtimeMs : now;
+  const rows = analysis.usageByHour.map(
+    (u): SessionUsageRow => ({
+      day: u.day ?? localDayOfMs(fallbackMs),
+      hour: u.day === null ? new Date(fallbackMs).getHours() : u.hour,
+      model: u.model,
+      api_calls: u.apiCalls,
+      input_tokens: u.tokens.inputTokens,
+      output_tokens: u.tokens.outputTokens,
+      cache_write_5m: u.tokens.cacheWrite5mTokens,
+      cache_write_1h: u.tokens.cacheWrite1hTokens,
+      cache_read: u.tokens.cacheReadTokens,
+      cost_input: u.cost.input,
+      cost_output: u.cost.output,
+      cost_cache_write: u.cost.cacheWrite,
+      cost_cache_read: u.cost.cacheRead,
+      cost_total: u.cost.total,
+      sidechain_calls: u.sidechainApiCalls,
+      sidechain_cost: u.sidechainCost,
+      cache_waste: u.cacheWaste,
+    }),
+  );
+  const start = analysis.startTime ? new Date(analysis.startTime) : undefined;
+  const startDay = start && localDayOfMs(start.getTime());
+  if (start && startDay && !rows.some((r) => r.day === startDay)) {
+    rows.push({
+      day: startDay,
+      hour: start.getHours(),
+      model: "",
+      api_calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_write_5m: 0,
+      cache_write_1h: 0,
+      cache_read: 0,
+      cost_input: 0,
+      cost_output: 0,
+      cost_cache_write: 0,
+      cost_cache_read: 0,
+      cost_total: 0,
+      sidechain_calls: 0,
+      sidechain_cost: 0,
+      cache_waste: 0,
+    });
+  }
+  return rows;
+}
+
 const COLUMNS: (keyof SessionRow)[] = [
   "path",
   "claude_dir",
@@ -233,6 +324,9 @@ const COLUMNS: (keyof SessionRow)[] = [
   "prompt_chars",
   "retries",
   "compactions",
+  "cache_rewrites",
+  "cache_rewrite_cost",
+  "cache_waste",
   "first_prompt_tokens",
   "parse_lines",
   "parse_errors",
@@ -270,6 +364,33 @@ function upsertStatement(db: Database) {
   const cols = COLUMNS.join(", ");
   const placeholders = COLUMNS.map(() => "?").join(", ");
   return db.query(`INSERT OR REPLACE INTO sessions (${cols}) VALUES (${placeholders})`);
+}
+
+const USAGE_COLUMNS: (keyof SessionUsageRow)[] = [
+  "day",
+  "hour",
+  "model",
+  "api_calls",
+  "input_tokens",
+  "output_tokens",
+  "cache_write_5m",
+  "cache_write_1h",
+  "cache_read",
+  "cost_input",
+  "cost_output",
+  "cost_cache_write",
+  "cost_cache_read",
+  "cost_total",
+  "sidechain_calls",
+  "sidechain_cost",
+  "cache_waste",
+];
+
+function insertUsageStatement(db: Database) {
+  const placeholders = USAGE_COLUMNS.map(() => "?").join(", ");
+  return db.query(
+    `INSERT INTO session_usage (path, ${USAGE_COLUMNS.join(", ")}) VALUES (?, ${placeholders})`,
+  );
 }
 
 function rowValues(row: SessionRow): (string | number | null)[] {
@@ -512,7 +633,10 @@ async function scanOnce(
         detail: false,
         claimUsage: claimFor(info.path),
       });
-      return toSessionRow(analysis, info, now, aliases.byPath);
+      return {
+        ...toSessionRow(analysis, info, now, aliases.byPath),
+        usage: toUsageRows(analysis, info, now),
+      };
     } catch (error) {
       failed.push({
         path: info.path,
@@ -534,6 +658,8 @@ async function scanOnce(
   // analysis/upsert path, so alias changes update row keys too.
   const upsert = upsertStatement(db);
   const deleteStmt = db.query("DELETE FROM sessions WHERE path = ?");
+  const insertUsage = insertUsageStatement(db);
+  const deleteUsage = db.query("DELETE FROM session_usage WHERE path = ?");
   const deleteKeysStmt = db.query("DELETE FROM usage_keys WHERE path = ?");
   const insertKeyStmt = db.query("INSERT OR REPLACE INTO usage_keys (key, path) VALUES (?, ?)");
 
@@ -606,6 +732,8 @@ async function scanOnce(
         }
       }
       upsert.run(...rowValues(row));
+      deleteUsage.run(row.path);
+      for (const u of row.usage) insertUsage.run(row.path, ...USAGE_COLUMNS.map((c) => u[c]));
       okPaths.add(row.path);
       deleteKeysStmt.run(row.path);
     }
@@ -619,6 +747,7 @@ async function scanOnce(
       // the ledger); any that were not (a failed analysis, an unreadable
       // retained root) are recorded as debt below.
       deleteStmt.run(path);
+      deleteUsage.run(path);
       deleteKeysStmt.run(path);
       doneDelete.run(path);
       prunedKeys.add(sessionRowKey(path));

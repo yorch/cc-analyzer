@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { type Compaction, isTestCommand } from "./analyze.ts";
 import { dedupeCompactions, summarizeCompactions } from "./chart-series.ts";
 import type { PricingTable, TokenCounts } from "./pricing.ts";
-import { cacheTokens, ioTokens, zeroTokens } from "./pricing.ts";
+import { cacheTokens, ioTokens } from "./pricing.ts";
 import { GROUP_CLAUDE_DIR, sessionRowById } from "./queries.ts";
 import { compareVersions } from "./release.ts";
 import { repriceModelMixes } from "./session-insights.ts";
@@ -72,6 +72,19 @@ export * from "./stats-types.ts";
 export const IO_TOKENS = "input_tokens + output_tokens";
 export const CACHE_TOKENS = "cache_write_5m + cache_write_1h + cache_read";
 
+/**
+ * `FROM` source for anything bucketed by time: one row per session, local hour
+ * and model, dated by when its API calls were made. The token and cost columns
+ * are named as in `sessions` and sum to them, so one expression serves both.
+ * Activity (turns, tools, corrections) has no such split and stays on the day
+ * its session started; `ATTRIBUTION_NOTE` says so to the reader.
+ */
+export const USAGE = `(SELECT u.*, s.project_id, s.project_alias, s.project_path, s.claude_dir
+    FROM session_usage u JOIN sessions s ON s.path = u.path)`;
+
+/** Sessions active in a group of `USAGE` rows, each counted once. */
+const ACTIVE_SESSIONS = "COUNT(DISTINCT path)";
+
 /** `AND day BETWEEN ? AND ?` when a period is given — pair with the period's
  * two bind values, appended after any project scope. */
 const periodScope = (period?: DayRange): string => (period ? "AND day BETWEEN ? AND ?" : "");
@@ -127,8 +140,6 @@ export function portfolioSummary(db: Database, projectId?: string): PortfolioSum
     ot: number;
     cw: number;
     cr: number;
-    first_day: string | null;
-    last_day: string | null;
   }>(
     db,
     `SELECT
@@ -139,10 +150,13 @@ export function portfolioSummary(db: Database, projectId?: string): PortfolioSum
         COALESCE(SUM(input_tokens), 0) AS it,
         COALESCE(SUM(output_tokens), 0) AS ot,
         COALESCE(SUM(cache_write_5m + cache_write_1h), 0) AS cw,
-        COALESCE(SUM(cache_read), 0) AS cr,
-        MIN(day) AS first_day,
-        MAX(day) AS last_day
+        COALESCE(SUM(cache_read), 0) AS cr
       FROM sessions WHERE 1 = 1 ${projectScope(projectId)}`,
+    projectId,
+  );
+  const days = scopedGet<{ first: string | null; last: string | null }>(
+    db,
+    `SELECT MIN(day) AS first, MAX(day) AS last FROM ${USAGE} WHERE 1 = 1 ${projectScope(projectId)}`,
     projectId,
   );
   return {
@@ -155,28 +169,26 @@ export function portfolioSummary(db: Database, projectId?: string): PortfolioSum
     outputTokens: r.ot,
     cacheWriteTokens: r.cw,
     cacheReadTokens: r.cr,
-    firstDay: r.first_day,
-    lastDay: r.last_day,
+    firstDay: days.first,
+    lastDay: days.last,
   };
 }
 
 export function spendByMonth(db: Database, projectId?: string): MonthRow[] {
   return scopedAll<MonthRow>(
     db,
-    `SELECT month,
+    `SELECT substr(day, 1, 7) AS month,
         SUM(cost_total) AS cost,
-        COUNT(*) AS sessions,
+        ${ACTIVE_SESSIONS} AS sessions,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens
-      FROM sessions WHERE month IS NOT NULL ${projectScope(projectId)}
-      GROUP BY month ORDER BY month`,
+      FROM ${USAGE} WHERE 1 = 1 ${projectScope(projectId)}
+      GROUP BY 1 ORDER BY 1`,
     projectId,
   );
 }
 
-/** Projects ranked by spend, optionally restricted to one day range (a session
- * counts toward the period containing its start day — the weekly digest's
- * attribution, and the only one the index supports). */
+/** Projects ranked by spend, optionally only what was spent in one day range. */
 export function spendByProject(db: Database, limit = 20, period?: DayRange): ProjectRow[] {
   return db
     .query(
@@ -185,10 +197,10 @@ export function spendByProject(db: Database, limit = 20, period?: DayRange): Pro
         MAX(project_path) AS projectPath,
         ${GROUP_CLAUDE_DIR} AS claudeDir,
         SUM(cost_total) AS cost,
-        COUNT(*) AS sessions,
+        ${ACTIVE_SESSIONS} AS sessions,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens
-      FROM sessions WHERE 1 = 1 ${periodScope(period)}
+      FROM ${period ? USAGE : "sessions"} WHERE 1 = 1 ${periodScope(period)}
       GROUP BY project_id ORDER BY cost DESC LIMIT ?`,
     )
     .all(...periodBinds(period), limit) as ProjectRow[];
@@ -212,44 +224,12 @@ export function topSessions(db: Database, limit = 10, projectId?: string): Sessi
   );
 }
 
-interface JsonTokens {
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheWrite5mTokens?: number;
-  cacheWrite1hTokens?: number;
-  cacheReadTokens?: number;
-}
-
-/** Per-model totals folded out of `models_json`: calls, indexed cost, and the
- * full four-category token mix (what repricing needs). */
+/** Per-model totals: calls, indexed cost, and the full token mix (what
+ * repricing needs). */
 export interface ModelTotals {
   calls: number;
   cost: number;
   tokens: TokenCounts;
-}
-
-/** Fold one row's `models_json` into per-model totals. Shared by `spendByModel`,
- * `whatIfRepricing`, and the period-scoped digest model mix so none of them can
- * disagree about a model's mix. */
-export function addModelTotalsRow(acc: Map<string, ModelTotals>, modelsJson: string | null): void {
-  const models = parseJson<
-    Record<string, { apiCalls?: number; cost?: { total?: number }; tokens?: JsonTokens }>
-  >(modelsJson, {});
-  for (const [model, usage] of Object.entries(models)) {
-    let m = acc.get(model);
-    if (!m) {
-      m = { calls: 0, cost: 0, tokens: zeroTokens() };
-      acc.set(model, m);
-    }
-    m.calls += usage.apiCalls ?? 0;
-    m.cost += usage.cost?.total ?? 0;
-    const t = usage.tokens ?? {};
-    m.tokens.inputTokens += t.inputTokens ?? 0;
-    m.tokens.outputTokens += t.outputTokens ?? 0;
-    m.tokens.cacheWrite5mTokens += t.cacheWrite5mTokens ?? 0;
-    m.tokens.cacheWrite1hTokens += t.cacheWrite1hTokens ?? 0;
-    m.tokens.cacheReadTokens += t.cacheReadTokens ?? 0;
-  }
 }
 
 /**
@@ -263,18 +243,25 @@ export function modelTotals(
   projectId?: string,
   period?: DayRange,
 ): Map<string, ModelTotals> {
-  const rows = scopedAll<{ models_json: string | null }>(
+  const rows = scopedAll<{ model: string; calls: number; cost: number } & TokenCounts>(
     db,
-    `SELECT models_json FROM sessions WHERE 1 = 1 ${projectScope(projectId)} ${periodScope(period)}`,
+    `SELECT model, SUM(api_calls) AS calls, SUM(cost_total) AS cost,
+        SUM(input_tokens) AS inputTokens,
+        SUM(output_tokens) AS outputTokens,
+        SUM(cache_write_5m) AS cacheWrite5mTokens,
+        SUM(cache_write_1h) AS cacheWrite1hTokens,
+        SUM(cache_read) AS cacheReadTokens
+      FROM ${USAGE} WHERE model <> '' ${projectScope(projectId)} ${periodScope(period)}
+      GROUP BY model ORDER BY model`,
     projectId,
     ...periodBinds(period),
   );
-  const acc = new Map<string, ModelTotals>();
-  for (const row of rows) addModelTotalsRow(acc, row.models_json);
-  return acc;
+  return new Map(
+    rows.map(({ model, calls, cost, ...tokens }) => [model, { calls, cost, tokens }] as const),
+  );
 }
 
-/** Aggregate per-model spend across all sessions (models live in a JSON column). */
+/** Aggregate per-model spend across all sessions. */
 export function spendByModel(db: Database, projectId?: string): ModelRow[] {
   return [...modelTotals(db, projectId).entries()]
     .map(([model, v]) => ({
@@ -288,12 +275,6 @@ export function spendByModel(db: Database, projectId?: string): ModelRow[] {
 }
 
 const CACHE_WRITE = "cache_write_5m + cache_write_1h";
-/** Per-session un-amortized cache-write cost: the write $ not read back.
- * Exported so period-scoped consumers (the weekly digest) reuse the exact same
- * SQL expression instead of re-deriving "waste" a second way. */
-export const CACHE_WASTE_EXPR = `cost_cache_write * max(0.0, 1.0 - min(1.0, CASE
-  WHEN (${CACHE_WRITE}) > 0 THEN CAST(cache_read AS REAL) / (${CACHE_WRITE})
-  ELSE 1.0 END))`;
 
 const withRatio = <T extends { writeTokens: number; readTokens: number }>(
   r: T,
@@ -304,20 +285,21 @@ const withRatio = <T extends { writeTokens: number; readTokens: number }>(
 
 /** Portfolio-wide cache totals for the insights header — or one period's, when
  * a day range is given (the weekly digest's cache section is this same query
- * with the `day` filter, so the two can't disagree about waste). */
+ * with the `day` filter). `cache_waste` is worked out per call at index time
+ * (see `CacheWaste` in cache-rewrites.ts). */
 export function cacheSummary(db: Database, period?: DayRange): CacheSummary {
   return db
     .query(
       `SELECT COALESCE(SUM(cost_cache_write), 0) AS writeCost,
         COALESCE(SUM(cost_cache_read), 0) AS readCost,
-        COALESCE(SUM(${CACHE_WASTE_EXPR}), 0) AS waste,
+        COALESCE(SUM(cache_waste), 0) AS waste,
         COALESCE(SUM(cost_total), 0) AS totalCost
-      FROM sessions WHERE 1 = 1 ${periodScope(period)}`,
+      FROM ${period ? USAGE : "sessions"} WHERE 1 = 1 ${periodScope(period)}`,
     )
     .get(...periodBinds(period)) as CacheSummary;
 }
 
-/** Projects ranked by un-amortized cache-write spend (worst offenders first). */
+/** Projects ranked by cache waste (worst offenders first). */
 export function cacheWasteByProject(db: Database, limit = 50): ProjectCacheRow[] {
   const rows = db
     .query(
@@ -333,7 +315,9 @@ export function cacheWasteByProject(db: Database, limit = 50): ProjectCacheRow[]
         SUM(cost_input) AS inputCost,
         SUM(cost_output) AS outputCost,
         SUM(cost_total) AS totalCost,
-        SUM(${CACHE_WASTE_EXPR}) AS waste
+        COALESCE(SUM(cache_waste), 0) AS waste,
+        COALESCE(SUM(cache_rewrites), 0) AS rewrites,
+        COALESCE(SUM(cache_rewrite_cost), 0) AS rewriteCost
       FROM sessions
       GROUP BY project_id
       HAVING SUM(${CACHE_WRITE}) > 0
@@ -344,7 +328,7 @@ export function cacheWasteByProject(db: Database, limit = 50): ProjectCacheRow[]
   return rows.map(withRatio);
 }
 
-/** Sessions in one project ranked by un-amortized cache-write spend. */
+/** Sessions in one project ranked by cache waste. */
 export function cacheWasteBySession(
   db: Database,
   projectId: string,
@@ -364,7 +348,9 @@ export function cacheWasteBySession(
         cost_input AS inputCost,
         cost_output AS outputCost,
         cost_total AS totalCost,
-        (${CACHE_WASTE_EXPR}) AS waste
+        COALESCE(cache_waste, 0) AS waste,
+        COALESCE(cache_rewrites, 0) AS rewrites,
+        COALESCE(cache_rewrite_cost, 0) AS rewriteCost
       FROM sessions
       WHERE project_id = ? AND (${CACHE_WRITE}) > 0
       ORDER BY waste DESC, cost_cache_write DESC
@@ -374,29 +360,59 @@ export function cacheWasteBySession(
   return rows.map(withRatio);
 }
 
-/** Daily spend/activity series for the burn charts (optionally one project),
- * oldest day first. */
+/**
+ * Daily spend series for the burn charts (optionally one project), oldest day
+ * first. `sessions` are the sessions active that day, so one running past
+ * midnight is on both; `repeat` says how many of them a wider bucket has already
+ * counted, which is what lets `bucketSeries` count each session once.
+ */
 export function spendByDay(db: Database, projectId?: string): DayRow[] {
-  const query = `SELECT day,
-      SUM(cost_total) AS cost,
-      COUNT(*) AS sessions,
-      SUM(${IO_TOKENS}) AS ioTokens,
-      SUM(${CACHE_TOKENS}) AS cacheTokens
-    FROM sessions WHERE day IS NOT NULL ${projectScope(projectId)}
-    GROUP BY day ORDER BY day`;
-  return scopedAll<DayRow>(db, query, projectId);
+  interface Row extends Omit<DayRow, "repeat"> {
+    inWeek: number;
+    inMonth: number;
+    ever: number;
+  }
+  // `prev` is the session's previous active day. In the same week (or month) as
+  // this one, it means an earlier day of that bucket holds the session already.
+  const rows = scopedAll<Row>(
+    db,
+    `WITH per_day AS (
+        SELECT path, day,
+          LAG(day) OVER (PARTITION BY path ORDER BY day) AS prev,
+          SUM(cost_total) AS cost,
+          SUM(${IO_TOKENS}) AS io,
+          SUM(${CACHE_TOKENS}) AS cached
+        FROM ${USAGE} WHERE 1 = 1 ${projectScope(projectId)}
+        GROUP BY path, day)
+      SELECT day,
+        SUM(cost) AS cost,
+        COUNT(*) AS sessions,
+        SUM(io) AS ioTokens,
+        SUM(cached) AS cacheTokens,
+        COALESCE(SUM(prev >= date(day, 'weekday 0', '-6 days')), 0) AS inWeek,
+        COALESCE(SUM(substr(prev, 1, 7) = substr(day, 1, 7)), 0) AS inMonth,
+        COUNT(prev) AS ever
+      FROM per_day GROUP BY day ORDER BY day`,
+    projectId,
+  );
+  return rows.map(({ inWeek, inMonth, ever, ...row }) =>
+    ever > 0 ? { ...row, repeat: { week: inWeek, month: inMonth, all: ever } } : row,
+  );
 }
 
-/** Sessions and cost bucketed by local weekday × hour for the activity heatmap.
- * `localtime` converts the stored UTC start_time to the machine's timezone. */
+/** Local weekday × hour cells for the activity heatmap: sessions by when they
+ * started, cost by when its API calls were made. `localtime` converts the stored
+ * UTC start_time to the machine's timezone. */
 export function activityHeatmap(db: Database): HeatCell[] {
   return db
     .query(
-      `SELECT CAST(strftime('%w', start_time, 'localtime') AS INTEGER) AS weekday,
-        CAST(strftime('%H', start_time, 'localtime') AS INTEGER) AS hour,
-        COUNT(*) AS sessions,
-        SUM(cost_total) AS cost
-      FROM sessions WHERE start_time IS NOT NULL
+      `SELECT weekday, hour, SUM(sessions) AS sessions, SUM(cost) AS cost FROM (
+        SELECT CAST(strftime('%w', start_time, 'localtime') AS INTEGER) AS weekday,
+          CAST(strftime('%H', start_time, 'localtime') AS INTEGER) AS hour,
+          1 AS sessions, 0.0 AS cost
+        FROM sessions WHERE start_time IS NOT NULL
+        UNION ALL
+        SELECT CAST(strftime('%w', day) AS INTEGER), hour, 0, cost_total FROM session_usage)
       GROUP BY weekday, hour`,
     )
     .all() as HeatCell[];
@@ -515,8 +531,7 @@ export function costDistribution(db: Database, projectId?: string): CostDistribu
 export function streaks(db: Database, today: string, projectId?: string): StreakSummary {
   const rows = scopedAll<{ day: string }>(
     db,
-    `SELECT DISTINCT day FROM sessions
-    WHERE day IS NOT NULL ${projectScope(projectId)} ORDER BY day`,
+    `SELECT DISTINCT day FROM ${USAGE} WHERE 1 = 1 ${projectScope(projectId)} ORDER BY day`,
     projectId,
   );
   const days = rows.map((r) => r.day);
@@ -567,7 +582,7 @@ export function runRate(db: Database, today: string, projectId?: string): RunRat
   const sum = (from: string, to: string): number =>
     scopedGet<{ c: number }>(
       db,
-      `SELECT COALESCE(SUM(cost_total), 0) AS c FROM sessions
+      `SELECT COALESCE(SUM(cost_total), 0) AS c FROM ${USAGE}
       WHERE 1 = 1 ${projectScope(projectId)} AND day >= ? AND day <= ?`,
       projectId,
       from,
@@ -673,9 +688,9 @@ export function sidechainByDay(db: Database): SidechainDayRow[] {
   return db
     .query(
       `SELECT day,
-        COALESCE(SUM(sidechain_cost), 0) AS sidechainCost,
+        SUM(sidechain_cost) AS sidechainCost,
         SUM(cost_total) AS totalCost
-      FROM sessions WHERE day IS NOT NULL
+      FROM session_usage
       GROUP BY day ORDER BY day`,
     )
     .all() as SidechainDayRow[];
@@ -730,58 +745,34 @@ export function hotFiles(db: Database, projectId?: string, limit = 30): HotFileR
 /**
  * Daily spend per model (top `topN` models by total cost; the rest fold into
  * "other"), for the model-mix stacked chart, optionally for one project.
- * Attribution is by session day.
  */
-interface ModelMixFold {
-  perDay: Map<string, Map<string, number>>;
-  totals: Map<string, number>;
-}
-
-const newModelMixFold = (): ModelMixFold => ({ perDay: new Map(), totals: new Map() });
-
-function addModelMixRow(acc: ModelMixFold, day: string | null, modelsJson: string | null): void {
-  if (!day) return;
-  const models = parseJson<Record<string, { cost?: { total?: number } }>>(modelsJson, {});
-  for (const [model, usage] of Object.entries(models)) {
-    const cost = usage.cost?.total ?? 0;
-    if (cost <= 0) continue;
-    let d = acc.perDay.get(day);
-    if (!d) {
-      d = new Map();
-      acc.perDay.set(day, d);
-    }
-    d.set(model, (d.get(model) ?? 0) + cost);
-    acc.totals.set(model, (acc.totals.get(model) ?? 0) + cost);
-  }
-}
-
-/** Top-N models keep their names; the rest fold into "other", per day. */
-function modelMixRows(acc: ModelMixFold, topN: number): ModelDayRow[] {
+export function modelMixByDay(db: Database, topN = 6, projectId?: string): ModelDayRow[] {
   const top = new Set(
-    [...acc.totals.entries()]
-      .sort((a, b) => b[1] - a[1])
+    [...modelTotals(db, projectId).entries()]
+      .sort((a, b) => b[1].cost - a[1].cost)
       .slice(0, topN)
-      .map(([m]) => m),
+      .map(([model]) => model),
+  );
+  const rows = scopedAll<ModelDayRow>(
+    db,
+    `SELECT day, model, SUM(cost_total) AS cost FROM ${USAGE}
+      WHERE model <> '' ${projectScope(projectId)}
+      GROUP BY day, model HAVING SUM(cost_total) > 0 ORDER BY day, model`,
+    projectId,
   );
   const out: ModelDayRow[] = [];
-  for (const [day, models] of [...acc.perDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-    let other = 0;
-    for (const [model, cost] of models) {
-      if (top.has(model)) out.push({ day, model, cost });
-      else other += cost;
+  let other: ModelDayRow | undefined;
+  for (const row of rows) {
+    if (other && other.day !== row.day) {
+      out.push(other);
+      other = undefined;
     }
-    if (other > 0) out.push({ day, model: "other", cost: other });
+    if (top.has(row.model)) out.push(row);
+    else if (other) other.cost += row.cost;
+    else other = { ...row, model: "other" };
   }
+  if (other) out.push(other);
   return out;
-}
-
-export function modelMixByDay(db: Database, topN = 6, projectId?: string): ModelDayRow[] {
-  const query = `SELECT day, models_json AS j FROM sessions
-    WHERE day IS NOT NULL ${projectScope(projectId)}`;
-  const rows = scopedAll<{ day: string; j: string | null }>(db, query, projectId);
-  const acc = newModelMixFold();
-  for (const r of rows) addModelMixRow(acc, r.day, r.j);
-  return modelMixRows(acc, topN);
 }
 
 const DEPTH_BUCKETS: { label: string; max: number }[] = [
@@ -884,35 +875,30 @@ export function turnDepthStats(db: Database, projectId?: string): TurnDepthStats
   return depthStats(acc);
 }
 
-/** Everything the project page charts need, in one bundle. The three
- * JSON-blob series (model mix, tools, turn depth) fold in ONE pass over the
- * project's rows; the SQL aggregates (daily, scatter, distribution) stay in
- * SQLite where they're cheapest. */
+/** Everything the project page charts need, in one bundle. The two JSON-blob
+ * series (tools, turn depth) fold in ONE pass over the project's rows; the rest
+ * are SQL aggregates and stay in SQLite where they're cheapest. */
 export function projectTrends(db: Database, projectId: string): ProjectTrends {
   const rows = db
     .query(
-      `SELECT day, month, models_json, tools_json, tool_errors_json, turn_depths_json
+      `SELECT month, tools_json, tool_errors_json, turn_depths_json
       FROM sessions WHERE project_id = ?`,
     )
     .all(projectId) as {
-    day: string | null;
     month: string | null;
-    models_json: string | null;
     tools_json: string | null;
     tool_errors_json: string | null;
     turn_depths_json: string | null;
   }[];
-  const mixFold = newModelMixFold();
   const toolFold = newToolFold();
   const depthFold = newDepthFold();
   for (const r of rows) {
-    addModelMixRow(mixFold, r.day, r.models_json);
     addToolRow(toolFold, r.tools_json, r.tool_errors_json);
     addDepthRow(depthFold, r.turn_depths_json, r.month);
   }
   return {
     daily: spendByDay(db, projectId),
-    modelMix: modelMixRows(mixFold, 6),
+    modelMix: modelMixByDay(db, 6, projectId),
     scatter: sessionScatter(db, 500, projectId),
     distribution: costDistribution(db, projectId),
     turnDepth: depthStats(depthFold),
@@ -1126,7 +1112,7 @@ export function idleVsCache(db: Database): IdleCacheBucket[] {
         (${CACHE_WRITE}) AS w,
         cache_read AS r,
         cost_cache_write AS wc,
-        (${CACHE_WASTE_EXPR}) AS waste
+        COALESCE(cache_waste, 0) AS waste
       FROM sessions
       WHERE duration_ms > 0 AND (${CACHE_WRITE}) > 0`,
     )
@@ -1431,8 +1417,8 @@ export function sessionCostRank(db: Database, sessionId: string): SessionCostRan
  * Fold every per-session JSON blob into the portfolio rollup in one table scan.
  * Optionally scoped to a project and/or an inclusive day range: the range
  * filters on the `day` column (a session's START day), so a session counts
- * wholly toward the period it began in — the attribution the weekly digest
- * reports, and the only one the index supports.
+ * its activity toward the period it began in. Spend for the same period comes
+ * from `USAGE` and is dated by call.
  */
 export function analyticsRollup(
   db: Database,

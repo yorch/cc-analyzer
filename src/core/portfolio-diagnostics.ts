@@ -32,6 +32,7 @@ import type {
   WhatIfRepricing,
 } from "./stats-types.ts";
 import {
+  CACHE_WASTE_SHARE,
   COMPACTION_MIN_SESSIONS,
   CONTEXT_TAX_MIN_SESSIONS,
   CORRECTION_CAVEAT,
@@ -97,7 +98,7 @@ export interface PortfolioSignals {
     summary: CacheSummary;
     ttl: CacheTtlSplit;
     idleBuckets: IdleCacheBucket[];
-    /** Ranked worst-first by un-amortized write $, as `cacheWasteByProject` returns. */
+    /** Ranked worst-first by wasted write $, as `cacheWasteByProject` returns. */
     projects: ProjectCacheRow[];
   };
   /** `compactionUsage()`. */
@@ -126,9 +127,8 @@ export interface PortfolioSignals {
  * error. */
 export const CACHE_LEAKY_MIN_WRITE_COST = 5;
 
-/** A fifth of cache-write spend never read back is a real inefficiency, but
+/** `CACHE_WASTE_SHARE` of cache-write spend wasted is a real inefficiency, but
  * only once the absolute number clears a floor — 20% of $2 is noise. */
-export const CACHE_WASTE_SHARE = 0.2;
 export const CACHE_WASTE_MIN_COST = 10;
 
 /** Idle-bucket comparison needs a handful of sessions per bucket, and the
@@ -303,7 +303,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
       title: "Cache writes are not being read back",
       evidence:
         `Portfolio read:write token ratio is ${ratio.toFixed(1)}× — ` +
-        `${formatUSD(cache.summary.writeCost)} paid to write cache, ${formatUSD(cache.summary.waste)} of it never read back.`,
+        `${formatUSD(cache.summary.writeCost)} paid to write cache, about ${formatUSD(cache.summary.waste)} of it wasted.`,
       action:
         "Batch related work so the cache amortizes: avoid long idle gaps mid-task and finish " +
         `related turns together — the prompt cache expires after ${cacheLifetime(cache.ttl)}.`,
@@ -321,14 +321,15 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
     findings.push({
       code: "cache-waste-heavy",
       severity: "warning",
-      title: "A large share of cache-write spend never amortized",
+      title: "A large share of cache-write spend was wasted",
       evidence:
-        `${formatUSD(cache.summary.waste)} of ${formatUSD(cache.summary.writeCost)} cache-write spend ` +
-        `(${pct(cache.summary.waste / cache.summary.writeCost)}) was never read back` +
+        `About ${formatUSD(cache.summary.waste)} of ${formatUSD(cache.summary.writeCost)} cache-write spend ` +
+        `(${pct(cache.summary.waste / cache.summary.writeCost)}) went to writing an already cached ` +
+        "prefix again or was never read back" +
         (top ? `; the top wasting project alone accounts for ${formatUSD(top.waste)}.` : "."),
       action:
-        "Start with the worst project in the cache hit-list: its sessions rebuild cache they " +
-        "then abandon — shorter, more focused sessions usually fix it.",
+        "Start with the worst project in the cache hit-list and open its worst session: the " +
+        "session's findings say whether idle gaps or a changing prompt made it rewrite its cache.",
       ...(top
         ? {
             projectId: top.projectId,

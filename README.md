@@ -644,9 +644,11 @@ choice.
 
 The default period is the **last complete ISO week** (Monday–Sunday) — a
 half-finished current week would always read as a decline; `--week YYYY-MM-DD`
-reports the week containing any given day. Sessions are attributed to their
-**start day**, so one running past midnight counts entirely in the period it
-began (the digest says so wherever it renders). The insight snapshot is
+reports the week containing any given day. Spend, tokens, cache figures and
+session counts go by the **day of each API call**, here and in every burn chart,
+so a session running past midnight is split and counts as active on both days.
+Active time, turns, tools, corrections and skills go by the day the session
+started (the digest says so wherever it renders). The insight snapshot is
 deliberately **not** period-scoped — it is current state across the whole
 portfolio, because one week rarely carries enough evidence to fire those
 thresholds honestly. The same digest is served at `/api/report` and summarized
@@ -670,14 +672,16 @@ so you know when to run `cc-analyzer index`.
 The views:
 
 - **Projects preview** — spend/tokens/activity vitals, per-project chart lines, a
-  **cache-efficiency** line (verdict, read:write ratio, un-amortized waste $), a
+  **cache-efficiency** line (verdict, read:write ratio, wasted $), a
   **findings** line counting the portfolio-insight findings scoped to that
   project (the same signals the web Projects page shows as columns), and a top-3
   **hot files** teaser. On short terminals it drops its lowest-priority blocks
   rather than overflowing.
-- **Insights** — a cache-efficiency hit-list: projects ranked by un-amortized
-  cache-write spend (cache you paid to write but didn't read back), with a
-  read:write verdict, drilling into the leakiest sessions. Its header opens with
+- **Insights** — a cache-efficiency hit-list: projects ranked by wasted
+  cache-write spend: an estimate of what it cost to write an already cached prefix
+  again (after an idle gap, or because the prompt kept changing), plus writes
+  nothing read back. Each row has a verdict that counts both, not only the
+  read:write ratio, drilling into the leakiest sessions. Its header opens with
   the top **portfolio insight** findings (severity glyph + title; full evidence
   in `cc-analyzer insights`), plus the portfolio **context tax** (median/p90
   tokens spent before you type) and the cheapest single model your token mix

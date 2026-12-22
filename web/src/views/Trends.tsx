@@ -1,6 +1,7 @@
 import { memo, type SyntheticEvent, useMemo, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
+  ATTRIBUTION_NOTE,
   api,
   type ConcurrencyDayRow,
   type ConcurrencySummary,
@@ -477,6 +478,7 @@ export function Trends() {
         <h1>Trends</h1>
         <span className="muted">spend over time and when you work</span>
       </header>
+      <p className="muted">{ATTRIBUTION_NOTE}</p>
       <section className="trend-summary" aria-labelledby="trend-summary-heading">
         <h2 id="trend-summary-heading">At a Glance</h2>
         <div className="cards trend-kpis">

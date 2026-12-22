@@ -19,6 +19,7 @@ import {
   heatGrid,
   metricValue,
   RAMP,
+  seriesTotal,
   sparkline,
   WEEKDAY_LABELS,
 } from "../charts.ts";
@@ -270,7 +271,7 @@ function BurnPanel({
 }) {
   const series = useMemo(() => bucketSeries(daily, granularity), [daily, granularity]);
   const values = series.map((p) => metricValue(p, metric));
-  const total = values.reduce((s, v) => s + v, 0);
+  const total = seriesTotal(daily, metric);
   const peakIdx = values.reduce((best, v, i) => (v > (values[best] ?? -1) ? i : best), 0);
   const peak = values[peakIdx] ?? 0;
   const avg = values.length ? total / values.length : 0;

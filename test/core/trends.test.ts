@@ -19,17 +19,19 @@ function insert(
 }
 
 let db: Database;
+let heat: Database;
 beforeAll(() => {
   db = openDb(":memory:");
-  // Daily burn rows (keyed on the `day` column; no start_time → not in the heatmap).
+  heat = openDb(":memory:");
+  // Daily burn rows (keyed on the `day` column; no start_time).
   insert(db, { path: "d1", day: "2026-07-01", cost: 5, io: 100, cache: 1000 });
   insert(db, { path: "d2", day: "2026-07-01", cost: 3, io: 50, cache: 500 });
   insert(db, { path: "d3", day: "2026-07-03", cost: 10, io: 200, cache: 2000 });
-  // Heatmap rows (start_time only). h1 & h2 share a UTC hour → always one bucket,
+  // Heatmap rows, in an index of their own: h1 & h2 share a UTC hour → always one bucket,
   // regardless of the machine timezone; h3 is a different hour.
-  insert(db, { path: "h1", startTime: "2026-07-06T14:00:00.000Z", cost: 1 });
-  insert(db, { path: "h2", startTime: "2026-07-06T14:30:00.000Z", cost: 2 });
-  insert(db, { path: "h3", startTime: "2026-07-07T09:00:00.000Z", cost: 4 });
+  insert(heat, { path: "h1", startTime: "2026-07-06T14:00:00.000Z", cost: 1 });
+  insert(heat, { path: "h2", startTime: "2026-07-06T14:30:00.000Z", cost: 2 });
+  insert(heat, { path: "h3", startTime: "2026-07-07T09:00:00.000Z", cost: 4 });
 });
 
 describe("spendByDay", () => {
@@ -43,7 +45,7 @@ describe("spendByDay", () => {
 
 describe("activityHeatmap", () => {
   test("buckets sessions/cost by weekday×hour (timezone-independent invariants)", () => {
-    const cells = activityHeatmap(db);
+    const cells = activityHeatmap(heat);
     // two same-hour sessions collapse into one cell; the third is its own cell
     expect(cells).toHaveLength(2);
     expect(cells.reduce((s, c) => s + c.sessions, 0)).toBe(3);

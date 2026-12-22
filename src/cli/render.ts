@@ -42,6 +42,7 @@ import type {
   WhatIfRepricing,
 } from "../core/stats.ts";
 import {
+  ATTRIBUTION_NOTE,
   CONTEXT_GROWTH_CAVEAT,
   CORRECTION_CAVEAT,
   type CorrectionStats,
@@ -784,7 +785,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
           [
             "cache",
             `${formatUSD(d.cache.writeCost)} written · ${formatUSD(d.cache.readCost)} read · ` +
-              `${formatUSD(d.cache.waste)} never read back`,
+              `about ${formatUSD(d.cache.waste)} wasted`,
           ],
           [
             "tool calls",
@@ -842,8 +843,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
 
   lines.push(
     `\n${muted(
-      "Sessions are attributed to their start day; insights above are current state, not " +
-        "period-scoped.",
+      `${ATTRIBUTION_NOTE} Insights above are current state, not period-scoped.`,
       options,
     )}`,
   );

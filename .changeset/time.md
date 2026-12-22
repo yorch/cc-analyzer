@@ -1,0 +1,11 @@
+---
+"cc-analyzer": minor
+---
+
+Spend now counts on the day it was spent, and cache waste counts the rewrites you actually paid for.
+
+- **Spend by day.** Burn charts, the calendar, peak day, spend by month, model mix, subagent share, project trends and the weekly report date every dollar and token by its API call. A session that ran past midnight is split between the days instead of landing whole on the day it started, so days add up to weeks and to the total. Session counts mean sessions active in the period. Active time, turns, tools, corrections and skills still go by the day a session started, and the report, Dashboard and Trends say so.
+- **Cache waste.** Waste used to be judged from a whole session's reads and writes, so a session that kept rewriting its cache could show $0.00 and "efficient". It now adds up each rewrite of an already cached prompt, subagents included, plus writes nothing read back. Compactions, model switches and new content do not count. Insights, the weekly report, the TUI and the session page use the same figures, and the efficient / ok / leaky verdict takes them into account.
+- **New session finding.** A session that rewrites its cache over and over without an idle gap is named, with the turn, the number of calls and the dollars.
+
+The index is rebuilt once after the update.

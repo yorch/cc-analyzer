@@ -72,7 +72,7 @@ interface Props {
 }
 
 /**
- * Cache-efficiency hit-list: projects ranked by un-amortized cache-write $,
+ * Cache-efficiency hit-list: projects ranked by wasted cache-write $,
  * drilling into a project's sessions. Self-contained two-level drill (like the
  * detail screen) so App only routes to it.
  */
@@ -187,7 +187,7 @@ function InsightsBody({
       )}
       <Text color={role.muted} wrap="truncate-end">
         cache: <Text color={role.body}>{formatUSD(summary.writeCost)}</Text> written ·{" "}
-        <Text color={role.cost}>{formatUSD(summary.waste)}</Text> un-amortized · {wastePct}% of
+        <Text color={role.cost}>{formatUSD(summary.waste)}</Text> wasted (est.) · {wastePct}% of
         spend
       </Text>
       <ContextTaxLine
@@ -401,7 +401,7 @@ function CacheHitList<T extends CacheMetrics>({
           onReverseSort={sort.reverse}
           filterText={filterText}
           renderItem={(r, sel) => {
-            const verdict = cacheVerdict(r.ratio);
+            const verdict = cacheVerdict(r);
             return (
               <Text wrap="truncate-end" {...selection(sel)}>
                 {gutter(sel)}

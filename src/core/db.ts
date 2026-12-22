@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   prompt_chars INTEGER,
   retries INTEGER,
   compactions INTEGER,
+  cache_rewrites INTEGER,
+  cache_rewrite_cost REAL,
+  cache_waste REAL,
   first_prompt_tokens INTEGER,
   parse_lines INTEGER,
   parse_errors INTEGER,
@@ -85,6 +88,30 @@ CREATE INDEX IF NOT EXISTS idx_sessions_claude_dir ON sessions(claude_dir);
 CREATE INDEX IF NOT EXISTS idx_sessions_month ON sessions(month);
 CREATE INDEX IF NOT EXISTS idx_sessions_day ON sessions(day);
 CREATE INDEX IF NOT EXISTS idx_sessions_session_id ON sessions(session_id);
+
+CREATE TABLE IF NOT EXISTS session_usage (
+  path TEXT NOT NULL,
+  day TEXT NOT NULL,
+  hour INTEGER NOT NULL,
+  model TEXT NOT NULL,
+  api_calls INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  cache_write_5m INTEGER NOT NULL,
+  cache_write_1h INTEGER NOT NULL,
+  cache_read INTEGER NOT NULL,
+  cost_input REAL NOT NULL,
+  cost_output REAL NOT NULL,
+  cost_cache_write REAL NOT NULL,
+  cost_cache_read REAL NOT NULL,
+  cost_total REAL NOT NULL,
+  sidechain_calls INTEGER NOT NULL,
+  sidechain_cost REAL NOT NULL,
+  cache_waste REAL NOT NULL,
+  PRIMARY KEY (path, day, hour, model)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_session_usage_day ON session_usage(day);
 
 CREATE TABLE IF NOT EXISTS usage_keys (
   key TEXT PRIMARY KEY,
@@ -229,7 +256,13 @@ CREATE TABLE IF NOT EXISTS reanalyze_done (
 // price), which `pricedBetterNow` reads to re-price a row once they do.
 // `reanalyze_done` holds the rows that already did their part for a key still in
 // `reanalyze_keys`, while another row of the session cannot be read.
-export const SCHEMA_VERSION = "24";
+// v25: adds `session_usage` — each session's calls, tokens and cost per local day,
+// hour and model — so a dollar counts on the day its API call was made instead of
+// the day the session started, and the `cache_rewrites` / `cache_rewrite_cost` /
+// `cache_waste` columns: rewrites of an already cached prefix, which the old
+// session-wide read:write ratio could not see. Both come out of the per-call
+// analysis, so rows written by v24 have neither.
+export const SCHEMA_VERSION = "25";
 
 /** How long a statement waits for another process's write before "database is locked". */
 const BUSY_TIMEOUT_MS = 5000;
@@ -301,6 +334,7 @@ function openAndMigrate(path: string): Database {
           // the sessions table (with the current columns) so a rebuild fills it
           // accurately.
           db.exec("DROP TABLE IF EXISTS sessions;");
+          db.exec("DROP TABLE IF EXISTS session_usage;");
           db.exec("DROP TABLE IF EXISTS usage_keys;");
           db.exec("DROP TABLE IF EXISTS reanalyze_keys;");
           db.exec("DROP TABLE IF EXISTS reanalyze_done;");

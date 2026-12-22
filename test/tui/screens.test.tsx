@@ -241,6 +241,8 @@ describe("ProjectsView multi-root labels and enriched preview", () => {
       totalCost: 22.1,
       ratio: 0.1,
       waste: 18,
+      rewrites: 0,
+      rewriteCost: 0,
     };
     const finding: PortfolioDiagnostic = {
       code: "compaction-pressure",
@@ -266,7 +268,7 @@ describe("ProjectsView multi-root labels and enriched preview", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("cache eff.");
     expect(frame).toContain("leaky"); // verdict word, not just the color dot
-    expect(frame).toContain("$18.00"); // un-amortized waste
+    expect(frame).toContain("$18.00"); // wasted cache writes
     expect(frame).toContain("findings");
     expect(frame).toContain("compacts in most"); // top finding's title
     unmount();

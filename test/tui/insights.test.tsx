@@ -54,7 +54,7 @@ describe("InsightsView", () => {
     );
     await waitForFrame(lastFrame, "/p/leaky");
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("un-amortized"); // header + preview
+    expect(frame).toContain("wasted (est.)"); // header + preview
     expect(frame).toContain("/p/leaky"); // worst offender listed first
     expect(frame).toContain("leaky"); // verdict on the highlighted (leaky) project
     unmount();
@@ -150,11 +150,11 @@ describe("InsightsView", () => {
         onBack={noop}
       />,
     );
-    await waitForFrame(lastFrame, "never amortized");
-    await waitForFrame(lastFrame, "never amortized");
+    await waitForFrame(lastFrame, "was wasted");
+    await waitForFrame(lastFrame, "was wasted");
     const frame = lastFrame() ?? "";
     expect(frame).toContain("! "); // warning glyph
-    expect(frame).toContain("never amortized"); // cache-waste-heavy title
+    expect(frame).toContain("was wasted"); // cache-waste-heavy title
     unmount();
     wasteful.close();
   });

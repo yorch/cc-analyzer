@@ -252,7 +252,7 @@ describe("renderSessionSummary · turns table", () => {
   });
 
   test("names why a turn was expensive, with the shape legend under the table", () => {
-    // One turn whose cost is almost all cache writes: the prefix kept changing.
+    // The second call writes again what the first had just cached.
     const a = analyzeSession(
       [
         promptEvent("u0", at(0), "rewrite the config"),
@@ -272,7 +272,7 @@ describe("renderSessionSummary · turns table", () => {
     const out = renderSessionSummary(a);
     expect(out).toContain("shape");
     expect(out).toContain("cache churn");
-    expect(out).toContain("the cache was rewritten 2 times");
+    expect(out).toContain("the cache was rewritten 1 time in");
   });
 
   test("attributes context growth to the issuing call, with the caveat verbatim", () => {
