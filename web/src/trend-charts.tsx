@@ -348,7 +348,7 @@ export function LineChart({
   const fullMax = maxOf(present(values), 1e-9);
   const x = xScale(n);
   const y = valueScale(max, H);
-  const { hover, pinned, unpin, bind } = usePointerIndex(n, lineLocate(n));
+  const { hover, pinned, unpin, claim, bind } = usePointerIndex(n, lineLocate(n));
   // Guarded so a pin left over from before a brush-zoom can't index outside the
   // now-smaller window.
   const active = activeAt(hover, vValues, n, x);
@@ -366,12 +366,15 @@ export function LineChart({
 
   // Drag detection, composed with the hover hook on one svg: a drag past the
   // threshold is a brush (and suppresses hover); a plain click falls through to
-  // the hook's pin toggle. The drag lives in a ref so the pointerup decision is
+  // the hook's pin. The drag lives in a ref so the pointerup decision is
   // synchronous — never gated on the async `brush` state a fast flick can outrun.
   const BRUSH_MIN_PX = 10;
   const drag = useRef<{ start: number; moved: boolean } | null>(null);
   const [brush, setBrush] = useState<{ a: number; b: number } | null>(null);
+  /** The click that follows this pointer's release ended a brush. */
+  const brushed = useRef(false);
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    brushed.current = false;
     const px = viewBoxX(e, CHART_W);
     if (px === null) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -394,6 +397,7 @@ export function LineChart({
     const d = drag.current;
     drag.current = null;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
+    brushed.current = d?.moved === true;
     if (d?.moved) {
       // End at the release position, not the last move sample.
       const end = viewBoxX(e, CHART_W) ?? d.start;
@@ -408,7 +412,10 @@ export function LineChart({
       return;
     }
     setBrush(null);
-    bind.onClick(e); // a click, not a drag → pin toggle
+  };
+  const onClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (brushed.current) claim(e);
+    else bind.onClick(e);
   };
   // Don't abort an in-progress drag on leave (pointer capture normally keeps it
   // on the svg; without capture the drag survives until pointerup). Only clear
@@ -428,6 +435,7 @@ export function LineChart({
   return (
     <>
       <div className="chart-wrap">
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: pointer layer only; keyboard users read the data table below */}
         <svg
           ref={ref}
           className="burnchart hoverable"
@@ -442,6 +450,7 @@ export function LineChart({
           onPointerUp={onPointerUp}
           onPointerLeave={onPointerLeave}
           onPointerCancel={onPointerCancel}
+          onClick={onClick}
         >
           <title>{title}</title>
           <LineMarks values={vValues} max={max} H={H} area={area} />
@@ -894,7 +903,7 @@ export const Scatter = memo(function Scatter({
   const yOf = (v: number) => H - pad - Math.sqrt(v / maxY) * (H - pad * 2);
   // Nearest-point hit test: the reader only has to be closest, not dead-center
   // on a 3.5px dot. Hooks run before the empty-state early return.
-  const { hover, bind } = usePointerNearest(usable, x, y, W, H);
+  const { hover, pinned, bind } = usePointerNearest(usable, x, y, W, H);
   const hp = hover !== null ? usable[hover] : null;
   // Built once per series, not per hover; the active point is drawn on top.
   // biome-ignore lint/correctness/useExhaustiveDependencies: x/y are pure functions of these
@@ -939,12 +948,21 @@ export const Scatter = memo(function Scatter({
           <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} scale={scale} />
         </svg>
         {hp && (
-          <ChartTip x={x(hp)} width={W}>
+          <ChartTip
+            x={x(hp)}
+            width={W}
+            pinned={pinned}
+            // Away from the point, so a tap does not hide what it picked.
+            y={y(hp) < H / 2 ? { bottom: 0 } : undefined}
+          >
             <TipHead>{hp.title ?? hp.sessionId ?? "session"}</TipHead>
             <TipRow label="cost" value={usd(hp.cost)} color="var(--signal)" />
             <TipRow label="wall" value={duration(hp.durationMs)} />
             <TipRow label="active" value={duration(hp.activeMs)} />
             <TipRow label="turns" value={count(hp.turns)} />
+            {pinned && link.sessionRow(hp) ? (
+              <a href={link.sessionRow(hp)}>open session →</a>
+            ) : null}
           </ChartTip>
         )}
       </div>

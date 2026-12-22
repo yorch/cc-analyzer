@@ -230,7 +230,7 @@ function ContextChart({
   // Clamp the shared cursor to this chart's range: context and cache can differ
   // by a point at the edges, and a stale index from the sibling must not read
   // out of bounds.
-  const { hover, bind } = usePointerIndex(n, lineLocate(n), CHART_W, cursor);
+  const { hover, pinned, bind } = usePointerIndex(n, lineLocate(n), CHART_W, cursor);
   const active = activeAt(hover, points, n, x);
   if (n === 0) return <EmptyNotice>No main-chain API calls in this session.</EmptyNotice>;
   return (
@@ -292,13 +292,13 @@ function ContextChart({
           <YAxis max={max} y={y} format={formatTokens} scale={scale} />
           {active && (
             <>
-              <Crosshair x={active.x} bottom={H - CHART_PAD} />
+              <Crosshair x={active.x} bottom={H - CHART_PAD} pinned={pinned} />
               <ActiveDot cx={active.x} cy={y(active.p.contextTokens)} />
             </>
           )}
         </svg>
         {active && (
-          <ChartTip x={active.x}>
+          <ChartTip x={active.x} pinned={pinned}>
             <TipHead>{`call ${active.i + 1} · turn #${active.p.turnIndex + 1} · +${offset(
               active.p.ms,
             )}`}</TipHead>
@@ -345,7 +345,7 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
   const values = useMemo(() => points.map((p) => p.hitPct), [points]);
   const x = xScale(n);
   const y = valueScale(100, H);
-  const { hover, bind } = usePointerIndex(n, lineLocate(n), CHART_W, cursor);
+  const { hover, pinned, bind } = usePointerIndex(n, lineLocate(n), CHART_W, cursor);
   const active = activeAt(hover, points, n, x);
   if (n === 0) return <EmptyNotice>No main-chain API calls in this session.</EmptyNotice>;
   return (
@@ -368,13 +368,13 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
           <YAxis max={100} y={y} format={formatPct} scale={scale} />
           {active && (
             <>
-              <Crosshair x={active.x} bottom={H - CHART_PAD} />
+              <Crosshair x={active.x} bottom={H - CHART_PAD} pinned={pinned} />
               <ActiveDot cx={active.x} cy={y(active.p.hitPct)} />
             </>
           )}
         </svg>
         {active && (
-          <ChartTip x={active.x}>
+          <ChartTip x={active.x} pinned={pinned}>
             <TipHead>{`call ${active.i + 1} · turn #${active.p.turnIndex + 1}`}</TipHead>
             <TipRow label="hit rate" value={`${active.p.hitPct}%`} color="var(--signal)" />
             <TipRow label="cached" value={count(active.p.cached)} />
@@ -950,7 +950,7 @@ function ToolActivity({ turns }: { turns: TurnPoint[] }) {
           )}
           <YAxis max={max} y={y} format={formatTokens} scale={scale} />
         </svg>
-        {active && htotal > 0 && (
+        {active && (
           <ChartTip x={active.x} pinned={pinned}>
             <TipHead>{`turn #${active.p.index + 1} · ${htotal} steps`}</TipHead>
             {KIND_LEGEND.map((g, gi) =>

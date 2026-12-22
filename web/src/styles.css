@@ -2146,6 +2146,12 @@ button.legend-item.interactive {
   height: 2px;
   border-radius: 1px;
 }
+/* The one thing in a tooltip that can be pressed (a tapped scatter point). */
+.chart-tip a {
+  display: inline-block;
+  padding-block: 6px;
+  pointer-events: auto;
+}
 .chart-tip .tip-note {
   color: var(--muted);
   font-size: 10px;
