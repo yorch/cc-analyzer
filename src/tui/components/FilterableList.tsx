@@ -1,8 +1,9 @@
-import { Box, Text, useInput } from "ink";
+import { Box, useInput } from "ink";
 import { type ReactNode, useEffect, useState } from "react";
 import { setFilterTyping } from "../inputGuard.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
 import { palette, role } from "../theme.ts";
+import { Text } from "./Text.tsx";
 import { Empty, ScrollRange } from "./ui.tsx";
 
 export interface FilterableListProps<T> {

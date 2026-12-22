@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { Box, Text, useInput } from "ink";
+import { Box, useInput } from "ink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   errorRate,
@@ -65,6 +65,7 @@ import { singleLine, stripControl } from "../../core/terminal-text.ts";
 import { buildTranscript, type TranscriptItem } from "../../core/transcript.ts";
 import { brailleChart, markerRow, sparkline } from "../charts.ts";
 import { ScrollView } from "../components/ScrollView.tsx";
+import { Text } from "../components/Text.tsx";
 import { KeyBar, Lines, Loading, ScrollRange } from "../components/ui.tsx";
 import { clampWindow } from "../scroll.ts";
 import { masterRowWidth, masterWidth } from "../shell/MasterDetail.tsx";

@@ -1,6 +1,7 @@
-import { Box, Text } from "ink";
+import { Box } from "ink";
 import type { ReactNode } from "react";
 import { VERSION } from "../../core/version.ts";
+import { Text } from "../components/Text.tsx";
 import { KeyBar } from "../components/ui.tsx";
 import { cells, truncateStart } from "../text.ts";
 import { palette } from "../theme.ts";

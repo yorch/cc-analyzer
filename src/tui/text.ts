@@ -6,42 +6,20 @@
  * Everything the TUI fits into a fixed width goes through here.
  */
 
-import { truncate as cleanText } from "../cli/format.ts";
+import { cleanLine, graphemes, takeColumns, truncate } from "../cli/format.ts";
 import { stripControl } from "../core/terminal-text.ts";
 
-const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const graphemes = (s: string): string[] => Array.from(segmenter.segment(s), (g) => g.segment);
+export { truncate };
 
 /** Width of `s` in terminal cells. */
 export const cells = (s: string): number => Bun.stringWidth(s);
 
-/** The longest prefix of `parts` that fits `max` cells. */
-function take(parts: string[], max: number): string[] {
-  let used = 0;
-  let n = 0;
-  for (const part of parts) {
-    used += cells(part);
-    if (used > max) break;
-    n++;
-  }
-  return parts.slice(0, n);
-}
-
-/** One line of `s` (whitespace collapsed), cut at the end to at most `max` cells. */
-export function truncate(s: string, max: number): string {
-  // The CLI's helper owns what a clean single line is; only the measuring differs.
-  const clean = cleanText(s, Number.POSITIVE_INFINITY);
-  if (cells(clean) <= max) return clean;
-  if (max <= 0) return "";
-  return `${take(graphemes(clean), max - 1).join("")}…`;
-}
-
 /** Like `truncate`, but drops the start and keeps the end. */
 export function truncateStart(s: string, max: number): string {
-  const clean = cleanText(s, Number.POSITIVE_INFINITY);
+  const clean = cleanLine(s);
   if (cells(clean) <= max) return clean;
   if (max <= 0) return "";
-  return `…${take(graphemes(clean).reverse(), max - 1)
+  return `…${takeColumns(graphemes(clean).reverse(), max - 1)
     .reverse()
     .join("")}`;
 }
@@ -92,7 +70,7 @@ export function wrapText(text: string, width: number): string[] {
       }
       let rest = graphemes(word);
       while (cells(rest.join("").trimEnd()) > max) {
-        const head = take(rest, max);
+        const head = takeColumns(rest, max);
         // A character wider than the whole line still has to go somewhere.
         const n = Math.max(1, head.length);
         out.push(rest.slice(0, n).join(""));

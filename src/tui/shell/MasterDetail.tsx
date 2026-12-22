@@ -1,5 +1,6 @@
-import { Box, Text } from "ink";
+import { Box } from "ink";
 import type { ReactNode } from "react";
+import { Text } from "../components/Text.tsx";
 import { palette } from "../theme.ts";
 import { layoutMode } from "../useTermSize.ts";
 

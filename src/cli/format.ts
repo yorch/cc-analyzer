@@ -73,19 +73,33 @@ export function table(headers: string[], rows: string[][], options: TableOptions
   return [pad(headers), sep, ...safeRows.map(pad)].join("\n");
 }
 
-/** One sanitized, whitespace-collapsed line of at most `max` terminal columns.
- *  Cuts between code points, so an emoji is never split into a lone surrogate. */
-export function truncate(s: string, max: number): string {
-  const clean = singleLine(s).replace(/\s+/g, " ").trim();
-  if (Bun.stringWidth(clean) <= max) return clean;
-  let out = "";
-  let width = 0;
-  for (const ch of clean) {
-    width += Bun.stringWidth(ch);
-    if (width > max - 1) break;
-    out += ch;
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** What a reader sees as single characters: an emoji or an accented letter can
+ *  be several code points, and cutting inside one prints a broken glyph. */
+export const graphemes = (s: string): string[] =>
+  Array.from(segmenter.segment(s), (g) => g.segment);
+
+/** The longest prefix of `parts` that fits `max` terminal columns. */
+export function takeColumns(parts: string[], max: number): string[] {
+  let used = 0;
+  let n = 0;
+  for (const part of parts) {
+    used += Bun.stringWidth(part);
+    if (used > max) break;
+    n++;
   }
-  return `${out}…`;
+  return parts.slice(0, n);
+}
+
+/** One sanitized line with its whitespace collapsed. */
+export const cleanLine = (s: string): string => singleLine(s).replace(/\s+/g, " ").trim();
+
+/** `cleanLine`, cut at the end to at most `max` terminal columns. */
+export function truncate(s: string, max: number): string {
+  const clean = cleanLine(s);
+  if (Bun.stringWidth(clean) <= max) return clean;
+  if (max <= 0) return "";
+  return `${takeColumns(graphemes(clean), max - 1).join("")}…`;
 }
 
 /**

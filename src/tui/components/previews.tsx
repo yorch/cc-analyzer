@@ -1,4 +1,4 @@
-import { Box, Text } from "ink";
+import { Box } from "ink";
 import { formatCount, formatRelativeTime, formatTokens, formatUSD } from "../../cli/format.ts";
 import type { PortfolioDiagnostic } from "../../core/portfolio-diagnostics.ts";
 import { projectDisplayName } from "../../core/project-labels.ts";
@@ -12,6 +12,7 @@ import {
 import { sparkline } from "../charts.ts";
 import { plural, truncate, truncateLabel } from "../text.ts";
 import { palette, role, VERDICT_COLOR } from "../theme.ts";
+import { Text } from "./Text.tsx";
 
 /** A padded `label   value` line, shared by the preview panes. */
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

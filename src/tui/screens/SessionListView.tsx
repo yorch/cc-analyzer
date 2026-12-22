@@ -1,9 +1,9 @@
-import { Text } from "ink";
 import { useState } from "react";
 import { formatRelativeTime, formatUSD } from "../../cli/format.ts";
 import type { IndexedSession, SessionWithProject } from "../../core/queries.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { SessionPreview } from "../components/previews.tsx";
+import { Text } from "../components/Text.tsx";
 import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
 import { truncate } from "../text.ts";
 import { gutter, selection } from "../theme.ts";

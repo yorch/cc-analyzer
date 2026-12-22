@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { Box, Text, useInput } from "ink";
+import { Box, useInput } from "ink";
 import { useEffect, useMemo, useState } from "react";
 import { formatCount, formatUSD } from "../../cli/format.ts";
 import { knownLabelPairs } from "../../cli/known-labels.ts";
@@ -26,6 +26,7 @@ import {
 import { WHATIF_CAVEAT } from "../../core/stats-types.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { CachePreview } from "../components/previews.tsx";
+import { Text } from "../components/Text.tsx";
 import { Lines } from "../components/ui.tsx";
 import { shellBodyWidth } from "../shell/AppShell.tsx";
 import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";

@@ -1,4 +1,4 @@
-import { Box, Text } from "ink";
+import { Box } from "ink";
 import { formatCount, formatDuration, formatTokens, formatUSD } from "../../cli/format.ts";
 import type { CostBasis } from "../../core/cost-framing.ts";
 import { costFramingNote, unpricedNote } from "../../core/cost-framing.ts";
@@ -13,6 +13,7 @@ import { INDEXED_COST_CAVEAT } from "../../core/stats-types.ts";
 import { sparkline } from "../charts.ts";
 import { wrapText } from "../text.ts";
 import { palette, role } from "../theme.ts";
+import { Text } from "./Text.tsx";
 import { Lines } from "./ui.tsx";
 
 // theme.ts's old sparkline emitted one char per month with no downsampling —

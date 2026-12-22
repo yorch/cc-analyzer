@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { Box, Text, useApp, useInput } from "ink";
+import { Box, useApp, useInput } from "ink";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { claudeRoots } from "../core/claude-roots.ts";
 import type { IndexStatus } from "../core/index-status-types.ts";
@@ -31,6 +31,7 @@ import {
   streaks,
 } from "../core/stats.ts";
 import { ledeRows, PortfolioLede } from "./components/PortfolioLede.tsx";
+import { Text } from "./components/Text.tsx";
 import { HelpOverlay } from "./components/ui.tsx";
 import { isFilterTyping } from "./inputGuard.ts";
 import { keyIndex } from "./keys.ts";

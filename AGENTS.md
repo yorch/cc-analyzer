@@ -1041,8 +1041,10 @@ JSON). `exportBundle` refuses a used folder or `.zip`; `force` removes only
 `BUNDLE_ENTRIES`, and only from a folder whose manifest shows we wrote it. Export
 files are written through `writePrivateFile` (0600). Text from a transcript
 reaches a terminal only through `terminal-text.ts` (bun-free: `stripControl`,
-`singleLine`, `terminalSafe`, `terminalJson`), which the TUI shares; never print a
-title, path, tool name, or command raw. The HTML report carries no `<script>` and a
+`singleLine`, `terminalSafe`, `terminalJson`); never print a title, path, tool name, or
+command raw. The TUI prints through its own `components/Text.tsx`, which strips every string
+child (a test keeps Ink's `Text` out of `src/tui`), and the CLI and TUI share one
+`truncate` (`cli/format.ts`) that measures terminal columns. The HTML report carries no `<script>` and a
 `Content-Security-Policy` meta (`default-src 'none'`), and the web report route
 sends the same CSP header. Shareable `export` bundles carry **aggregates only**
 (no per-project rows, session titles, or shell commands). A valueless `--project`

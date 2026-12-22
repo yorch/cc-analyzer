@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { Box, Text, useInput } from "ink";
+import { Box, useInput } from "ink";
 import { useMemo, useState } from "react";
 import { formatCount, formatUSD } from "../../cli/format.ts";
 import { activityHeatmap, type ModelDayRow, modelMixByDay, spendByDay } from "../../core/stats.ts";
@@ -23,8 +23,9 @@ import {
   WEEKDAY_LABELS,
 } from "../charts.ts";
 import { ScrollView } from "../components/ScrollView.tsx";
+import { Text } from "../components/Text.tsx";
 import { shellBodyRows } from "../shell/AppShell.tsx";
-import { truncate } from "../text.ts";
+import { padCells, truncate } from "../text.ts";
 import { palette, role, selection } from "../theme.ts";
 
 type Panel = "burn" | "heatmap" | "calendar" | "models";
@@ -234,7 +235,7 @@ function ModelsPanel({ mix, columns }: { mix: ModelDayRow[]; columns: number }) 
       <Box marginTop={1} flexDirection="column">
         {rows.map((m) => (
           <Text key={m.model}>
-            <Text color={role.body}>{truncate(m.model, nameW).padEnd(nameW)} </Text>
+            <Text color={role.body}>{padCells(truncate(m.model, nameW), nameW)} </Text>
             <Text color={palette.amber}>{sparkline(m.weekly, sparkW, ceiling).padEnd(sparkW)}</Text>
             <Text color={role.cost}>{formatUSD(m.total).padStart(10)}</Text>
             <Text color={role.muted}>

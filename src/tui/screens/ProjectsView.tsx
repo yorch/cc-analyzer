@@ -1,5 +1,4 @@
 import type { Database } from "bun:sqlite";
-import { Text } from "ink";
 import { useMemo, useState } from "react";
 import { formatUSD } from "../../cli/format.ts";
 import type { PortfolioDiagnostic } from "../../core/portfolio-diagnostics.ts";
@@ -8,6 +7,7 @@ import type { IndexedProject } from "../../core/queries.ts";
 import { type ProjectCacheRow, projectPreviewStats } from "../../core/stats.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { ProjectPreview } from "../components/previews.tsx";
+import { Text } from "../components/Text.tsx";
 import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
 import { truncateLabel } from "../text.ts";
 import { gutter, selection } from "../theme.ts";

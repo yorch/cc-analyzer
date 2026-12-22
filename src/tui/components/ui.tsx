@@ -1,7 +1,8 @@
-import { Box, Text, useInput, useStdout } from "ink";
+import { Box, useInput, useStdout } from "ink";
 import { useMemo, useState } from "react";
 import { fitHints, wrapText } from "../text.ts";
 import { palette, role } from "../theme.ts";
+import { Text } from "./Text.tsx";
 
 /** The bottom hint bar, always exactly one line: `? help` is appended, and hints
  *  that do not fit are dropped rather than wrapped over the pane above. */

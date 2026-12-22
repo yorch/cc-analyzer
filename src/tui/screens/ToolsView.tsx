@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { Box, Text, useInput } from "ink";
+import { Box, useInput } from "ink";
 import { useMemo, useState } from "react";
 import { formatCount, formatUSD } from "../../cli/format.ts";
 import {
@@ -19,6 +19,7 @@ import {
 } from "../../core/stats.ts";
 import { sparkline, weeklySkillSeries } from "../charts.ts";
 import { ScrollView } from "../components/ScrollView.tsx";
+import { Text } from "../components/Text.tsx";
 import { Lines, ScrollRange } from "../components/ui.tsx";
 import { keyIndex } from "../keys.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
