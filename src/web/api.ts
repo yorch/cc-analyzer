@@ -504,7 +504,11 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       // (parent deleted, subagent transcripts surviving) is *not* this case:
       // it has real work to show and reads normally.
       if (!source.parentExists && source.subagentPaths.length === 0) return undefined;
-      return { ...(await parseSessionTree(sessionTree(source))), agentMeta: source.agentMeta };
+      return {
+        ...(await parseSessionTree(sessionTree(source))),
+        agentMeta: source.agentMeta,
+        parentMissing: !source.parentExists,
+      };
     } catch {
       return undefined;
     }
@@ -549,6 +553,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       ...analysis,
       projectId,
       ref: withRefs([row])[0]?.ref,
+      parentMissing: parsed.parentMissing,
       insights: { whatIf: sessionWhatIf(analysis.models, pricing), rank },
     });
   });

@@ -76,14 +76,42 @@ export interface SeriesPoint {
   cacheTokens: number;
 }
 
+/** Every YYYY-MM-DD from `from` to `to` inclusive, `step` days apart (7 walks
+ *  the Mondays `weekOf` returns). Empty when `from` is after `to`. */
+export function calendarDays(from: string, to: string, step = 1): string[] {
+  const out: string[] = [];
+  for (let day = from; day <= to; day = shiftDay(day, step)) out.push(day);
+  return out;
+}
+
+/**
+ * The daily series with every quiet day between its first and last row present
+ * as a zero. `spendByDay` only returns days that had sessions; charted as is, a
+ * two-week break takes the width of one day, and an average over the rows is
+ * per *active* day while reading as per day. Its length is also the number to
+ * hand to `fitGranularity`. Quantities only: a day with no calls has no error
+ * *rate*, so rates must leave a gap instead of a 0%.
+ */
+export function fillDailyGaps(daily: DayRow[]): DayRow[] {
+  const first = daily[0]?.day;
+  const last = daily[daily.length - 1]?.day;
+  if (first === undefined || last === undefined) return [];
+  const byDay = new Map(daily.map((d) => [d.day, d]));
+  return calendarDays(first, last).map(
+    (day) => byDay.get(day) ?? { day, cost: 0, sessions: 0, ioTokens: 0, cacheTokens: 0 },
+  );
+}
+
 /**
  * Regroup the daily series into day / week / month buckets, summing each metric.
- * Relies on `daily` being sorted ascending (as `spendByDay` returns it) so equal
- * bucket keys are contiguous.
+ * Quiet periods are kept as zero buckets (`fillDailyGaps`), so the points are
+ * evenly spaced in time and their mean is a calendar average. Relies on `daily`
+ * being sorted ascending (as `spendByDay` returns it).
  */
 export function bucketSeries(daily: DayRow[], granularity: Granularity): SeriesPoint[] {
+  const filled = fillDailyGaps(daily);
   if (granularity === "day") {
-    return daily.map((d) => ({
+    return filled.map((d) => ({
       label: d.day,
       cost: d.cost,
       sessions: d.sessions,
@@ -93,7 +121,7 @@ export function bucketSeries(daily: DayRow[], granularity: Granularity): SeriesP
   }
   const out: SeriesPoint[] = [];
   let curKey = "";
-  for (const d of daily) {
+  for (const d of filled) {
     const key = granularity === "month" ? d.day.slice(0, 7) : weekOf(d.day);
     let p = out[out.length - 1];
     if (!p || key !== curKey) {

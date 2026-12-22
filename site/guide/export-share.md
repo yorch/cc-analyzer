@@ -38,7 +38,10 @@ the `.zip` already exists, the command stops. Pass `--force` to replace an earli
 export: cc-analyzer removes the files it wrote before and leaves your own files
 alone. Exported files are readable only by you.
 
-The local web dashboard exposes the same export builders. Its bulk endpoint is
+The local web dashboard exposes the same export builders through the **Export**
+button in the header of the dashboard, each project and each session. It defaults
+to full content (prompts and paths included), so choose **Redacted, safe to
+share** before sending a file to someone. Its bulk endpoint is
 `GET /api/export`; a session report is
 `GET /api/sessions/:id/report?format=md|html|json`.
 

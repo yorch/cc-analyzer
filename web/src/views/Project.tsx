@@ -14,7 +14,7 @@ import {
   type ToolUsageRow,
   type TurnDepthStats,
 } from "../api.ts";
-import { ExportPanel } from "../ExportPanel.tsx";
+import { ExportMenu } from "../ExportMenu.tsx";
 import { plural, relTime, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
 import { PathText } from "../PathText.tsx";
@@ -125,6 +125,7 @@ export function Project({ id }: { id: string }) {
             : ""}
           {multiRoot && project ? ` · ${rootText(project.claudeDir)}` : ""}
         </span>
+        <ExportMenu projectId={id} />
       </header>
 
       <ViewTabs
@@ -134,8 +135,6 @@ export function Project({ id }: { id: string }) {
         value={view}
         onChange={setView}
       />
-
-      {view === "overview" && <ExportPanel projectId={id} />}
 
       {view === "overview" && (
         <ViewPanel id="project" view={view}>
