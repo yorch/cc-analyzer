@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { spendByProject } from "../../src/core/stats.ts";
 import { localDayOfMs } from "../../src/core/stats-types.ts";
 
 const USAGE_COLUMNS = [
@@ -118,4 +119,40 @@ export function insertSession(
     `INSERT INTO sessions (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`,
   ).run(...(Object.values(full) as (string | number | null)[]));
   insertUsage(db, full);
+}
+
+/**
+ * What must hold after ANY index run, failed files and retained rows included:
+ * `session_usage` splits exactly the rows of `sessions`, column by column, and
+ * grouping either table by project gives the same money.
+ */
+export function usageMismatches(db: Database): string[] {
+  const out: string[] = [];
+  const orphans = db
+    .query("SELECT DISTINCT path FROM session_usage WHERE path NOT IN (SELECT path FROM sessions)")
+    .all() as { path: string }[];
+  for (const o of orphans) out.push(`usage without a session: ${o.path}`);
+  for (const column of USAGE_COLUMNS) {
+    const rows = db
+      .query(
+        `SELECT s.path, COALESCE(s.${column}, 0) AS want, COALESCE(u.got, 0) AS got
+        FROM sessions s LEFT JOIN
+          (SELECT path, SUM(${column}) AS got FROM session_usage GROUP BY path) u ON u.path = s.path
+        WHERE ABS(COALESCE(s.${column}, 0) - COALESCE(u.got, 0)) > 1e-9`,
+      )
+      .all() as { path: string; want: number; got: number }[];
+    for (const r of rows)
+      out.push(`${column} of ${r.path}: ${r.want}, but its days sum to ${r.got}`);
+  }
+  const byDay = new Map(
+    spendByProject(db, -1, { start: "0000", end: "9999" }).map((p) => [p.projectId, p]),
+  );
+  for (const p of spendByProject(db, -1)) {
+    const d = byDay.get(p.projectId);
+    // A session without a call or a date has no day.
+    if (!d && p.cost === 0) continue;
+    if (!d || Math.abs(d.cost - p.cost) > 1e-9 || d.claudeDir !== p.claudeDir)
+      out.push(`project ${p.projectId}: ${JSON.stringify(p)} by day: ${JSON.stringify(d)}`);
+  }
+  return out;
 }

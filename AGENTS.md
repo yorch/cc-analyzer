@@ -537,7 +537,10 @@ never `sessions.day`: its sums equal the row's totals (undated calls take the ev
 before them, then the session's first dated one, then the file's mtime). A session
 counts as active on every day it has a row, plus its start day; use
 `COUNT(DISTINCT path)`, `DayRow.repeat` and `seriesTotal()` so a wider bucket counts it
-once. Activity (turns, tools, corrections, skills, active time) stays on the start day,
+once. Its rows are keyed by transcript `path` alone, and `USAGE` joins `sessions` for
+the project and the root columns, so re-grouping a row never touches them; a row and its
+days are written and deleted in one transaction (`usageMismatches()` in
+`test/helpers/sessions.ts` checks this after every archive and ledger-fuzz run). Activity (turns, tools, corrections, skills, active time) stays on the start day,
 and `ATTRIBUTION_NOTE` prints wherever the two meet.
 
 **The weekly digest is the one period-scoped surface.** Same two-layer split as

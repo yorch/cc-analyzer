@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -13,6 +14,8 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { renderWeeklyDigest } from "../../src/cli/render.ts";
+import { analyzeSession } from "../../src/core/analyze.ts";
 import {
   archiveSessions,
   keepArchiveMachine,
@@ -21,7 +24,10 @@ import {
 } from "../../src/core/archive.ts";
 import { type ClaudeRoot, rootSlug } from "../../src/core/claude-roots.ts";
 import { openDb } from "../../src/core/db.ts";
+import { buildDigestMarkdown, withoutRenderAids } from "../../src/core/digest.ts";
+import { buildRedactedDigest, buildWeeklyDigest } from "../../src/core/digest-signals.ts";
 import { findProject, listProjects } from "../../src/core/discover.ts";
+import { exportBundle } from "../../src/core/export.ts";
 import { inspectIndexStatus } from "../../src/core/index-status.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import { prefsConfigPath } from "../../src/core/paths.ts";
@@ -37,9 +43,13 @@ import {
   listIndexedProjects,
   resolveIndexedProject,
 } from "../../src/core/queries.ts";
+import { redactAnalysis } from "../../src/core/redact.ts";
+import { portfolioSummary, projectTrends, spendByDay } from "../../src/core/stats.ts";
+import { ATTRIBUTION_NOTE } from "../../src/core/stats-types.ts";
 import { singleLine } from "../../src/core/terminal-text.ts";
 import { type TempStateDir, tempStateDir } from "../helpers/claude-dir.ts";
 import { samplePricing } from "../helpers/pricing.ts";
+import { usageMismatches } from "../helpers/sessions.ts";
 
 setDefaultTimeout(30_000);
 
@@ -62,10 +72,18 @@ const rootAt = (name: string): ClaudeRoot => {
   const path = join(work, name);
   return { path, slug: rootSlug(path), source: "default" };
 };
+/** A session over two days of its own, so a day moved or lost shows. */
 const put = (name: string, at = root) => {
+  const day = (n: number) => `2026-07-${String(n).padStart(2, "0")}`;
+  const first = name.charCodeAt(0) - 96;
   const dir = join(at.path, "projects", PROJECT);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${name}.jsonl`), SAMPLE.replaceAll('"msg_', `"msg_${name}_`));
+  writeFileSync(
+    join(dir, `${name}.jsonl`),
+    SAMPLE.replaceAll('"msg_', `"msg_${name}_`)
+      .replaceAll("2026-07-01T10:00", `${day(first)}T10:00`)
+      .replaceAll("2026-07-01T10:01", `${day(first + 1)}T10:01`),
+  );
 };
 /** Claude Code's own cleanup. */
 const cleanUp = (name: string, at = root) =>
@@ -103,6 +121,7 @@ async function index(roots = [root]) {
   expect(result.deleted).toBe(before.deleted);
   expect(before.stale).toBe(result.indexed + result.regrouped + result.deleted > 0);
   expect((await inspectIndexStatus(db, Date.now(), roots)).stale).toBe(false);
+  expect(usageMismatches(db)).toEqual([]);
   return result;
 }
 
@@ -169,6 +188,50 @@ describe("sessions left only in this computer's archive stay in their project", 
     expect(resolveIndexedProject(db, apart)).toEqual({ status: "found", id: live().id });
     const roots = [root, ...(await listArchiveRoots(repo, [root]))];
     expect(await findProject(apart, roots)).toMatchObject({ project: { id: live().id } });
+  });
+
+  test("spend by day survives cleanup, re-key, unplug, replug and a rebuild in each state", async () => {
+    pullDesk(["d"], { roots: { "0123abcd": "/home/bob/.claude" } });
+    await index();
+    const days = () => spendByDay(db);
+    const money = () => ({ days: days(), totals: totals(), summary: portfolioSummary(db) });
+    const before = days();
+    const sums = totals();
+    expect(before.map((d) => [d.sessions, d.cost > 0])).toEqual(
+      [1, 2, 2, 2, 1].map((n) => [n, true]),
+    );
+    const id = me();
+    const away = `${repo}.away`;
+    const states: [string, () => void][] = [
+      ["cleanup", () => cleanUp("a")],
+      ["re-key", () => rmSync(join(state.dir, "archive-machine-id"))],
+      ["unplug", () => renameSync(repo, away)],
+      ["re-key while away", () => setArchiveMachineId(id)],
+      ["replug", () => renameSync(away, repo)],
+      [
+        "all live sessions gone",
+        () => rmSync(join(root.path, "projects", PROJECT), { recursive: true }),
+      ],
+    ];
+    for (const [name, change] of states) {
+      change();
+      await index();
+      expect([name, days(), totals()]).toEqual([name, before, sums]);
+      const incremental = money();
+      const own = projects();
+      await reindex(db, { pricing: samplePricing, roots: [root], rebuild: true });
+      expect(usageMismatches(db)).toEqual([]);
+      expect([name, money(), projects()]).toEqual([name, incremental, own]);
+      const trends = projects().map((p) => projectTrends(db, p.id).daily);
+      expect(trends.flat().reduce((s, d) => s + d.cost, 0)).toBeCloseTo(
+        portfolioSummary(db).cost,
+        9,
+      );
+    }
+    expect(projects().map((p) => [p.name, p.n])).toEqual([
+      [null, 3],
+      ["desk: .claude", 1],
+    ]);
   });
 
   test("a new identity (keep) leaves the old directory another computer's", async () => {
@@ -444,4 +507,64 @@ describe("a missing archive that was used before is never replaced silently", ()
     await keepArchiveMachine(repo);
     expect((await archiveSessions([root])).copied).toBe(1);
   });
+});
+
+test("what is shared names no computer, directory or project of an archive", async () => {
+  root = rootAt("PRIV-live");
+  for (const name of ["a", "b"]) put(name);
+  await archiveSessions([root]);
+  pullDesk(["d", "e"], { label: "PRIV-desk", roots: { "0123abcd": "/home/PRIV-bob/.claude" } });
+  cleanUp("a");
+  await index();
+  const opts = { week: "2026-07-01", today: "2026-07-20", audit: false };
+  const full = buildWeeklyDigest(db, samplePricing, opts);
+  const safe = buildRedactedDigest(db, samplePricing, opts);
+  const texts = (d: typeof full) => [
+    buildDigestMarkdown(d),
+    renderWeeklyDigest(d),
+    JSON.stringify(withoutRenderAids(d)),
+  ];
+  for (const text of texts(full).slice(0, 2)) expect(text).toContain("PRIV-desk: .claude");
+  const secrets = ["PRIV", DESK, me(), hostname(), work, CWD, PROJECT, root.slug];
+  const isClean = (text: string) => {
+    for (const secret of secrets) expect(text).not.toContain(secret);
+  };
+  for (const text of texts(safe)) {
+    isClean(text);
+    // Every string the digest has today has a rule of its own.
+    expect(text).not.toContain("[redacted]");
+  }
+  for (const text of texts(safe).slice(0, 2)) {
+    expect(text).toContain(ATTRIBUTION_NOTE);
+    expect(text).toContain("Root 1");
+    expect(text).toContain("Root 2");
+  }
+  expect(safe.projects.map((p) => [p.projectAlias, p.cost])).toEqual(
+    full.projects.map((p, i) => [`Project ${i + 1}`, p.cost]),
+  );
+
+  // A redacted bulk export, and the days in a redacted session.
+  const out = join(work, "out");
+  await exportBundle(db, samplePricing, {
+    scope: { kind: "portfolio" },
+    formats: new Set(["json", "csv", "md", "html"]),
+    outDir: out,
+    redact: true,
+    split: false,
+    includeTranscript: false,
+  });
+  const files = readdirSync(out, { recursive: true, withFileTypes: true }).filter((e) =>
+    e.isFile(),
+  );
+  expect(files.length).toBeGreaterThan(3);
+  for (const file of files) isClean(readFileSync(join(file.parentPath, file.name), "utf8"));
+  const session = redactAnalysis(
+    analyzeSession(
+      SAMPLE.trim()
+        .split("\n")
+        .map((l) => JSON.parse(l)),
+      samplePricing,
+    ),
+  );
+  expect(session.usageByHour.map((u) => u.day)).toEqual(["2026-07-01", "2026-07-01"]);
 });

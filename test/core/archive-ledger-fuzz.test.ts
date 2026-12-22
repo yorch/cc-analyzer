@@ -20,6 +20,7 @@ import { reindex } from "../../src/core/indexer.ts";
 import { setArchivePath } from "../../src/core/prefs.ts";
 import { type TempStateDir, tempStateDir } from "../helpers/claude-dir.ts";
 import { samplePricing } from "../helpers/pricing.ts";
+import { usageMismatches } from "../helpers/sessions.ts";
 
 /**
  * A SEEDED, deterministic fuzz of the cross-file usage ledger. Each scenario
@@ -44,6 +45,9 @@ import { samplePricing } from "../helpers/pricing.ts";
  *  (g) about one round in five runs with the archive repository gone: its rows
  *      are kept, and with every file readable a few runs must leave `--check`
  *      with nothing to report although the kept rows still owe a re-analysis.
+ *  (h) after EVERY run, those with failures and rebuilds included, each row's
+ *      `session_usage` days sum to the row's own totals and no day is left
+ *      behind by a deleted row.
  *
  * Tolerated on purpose (they are properties of the design, not defects):
  *  - While a file is unreadable its analysis fails and its old row keeps
@@ -250,6 +254,7 @@ test.skipIf(skipAsRoot)(
           ]);
           runs++;
           if (race) races++;
+          fail.push(...usageMismatches(db).map((m) => `${tag}: ${m}`));
           const predicted = before.added + before.changed;
           // The loser of a race re-plans and reports only what was left to do.
           if (!rebuild && !race) {
