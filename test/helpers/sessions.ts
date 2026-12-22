@@ -109,6 +109,12 @@ export function insertSession(
     compactions: 0,
   };
   const full = { ...defaults, ...row };
+  // The indexer writes the count and the records together.
+  if (Number(full.compactions) > 0 && full.compactions_json === undefined) {
+    full.compactions_json = JSON.stringify(
+      Array.from({ length: Number(full.compactions) }, () => ({})),
+    );
+  }
   // What the indexer stores for a session that never re-wrote its cache.
   const n = (col: string) => Number(full[col] ?? 0);
   const written = n("cache_write_5m") + n("cache_write_1h");

@@ -9,6 +9,7 @@
 
 import type { Database } from "bun:sqlite";
 import { isTestCommand } from "./analyze.ts";
+import { ownCompactions } from "./compactions.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
 import type { PricingGap } from "./pricing.ts";
 import { knownProjectLabels, LAST_ACTIVITY_MS, ROW_CLAUDE_DIR, sessionRefs } from "./queries.ts";
@@ -77,7 +78,8 @@ const COLUMNS: Record<SessionSignal, { v?: string; o?: string; a?: string; b?: s
   "re-reads": { v: "redundant_reads", a: "reread_files_json" },
   corrections: { v: "correction_turns", o: "turns" },
   interruptions: { v: "interruption_turns", o: "turns" },
-  compactions: { v: "compactions" },
+  // Counted by `ownCompactions`: a copied file repeats its original's.
+  compactions: {},
   "cache-waste": { v: "cache_waste", o: "cost_cache_write" },
   "context-tax": { v: "first_prompt_tokens" },
   subagents: { v: "sidechain_cost", o: "cost_total" },
@@ -177,6 +179,10 @@ export function sessionsBySignal(
     )
     .all(...binds) as Row[];
 
+  const compacted =
+    signal === "compactions"
+      ? new Map(ownCompactions(db).map((c) => [c.path, c.own.length]))
+      : undefined;
   const min = SIGNAL_INFO[signal].min ?? 0;
   const listed: SignalSession[] = [];
   const values: number[] = [];
@@ -192,7 +198,7 @@ export function sessionsBySignal(
     scanned += 1;
     written += row.written ?? 0;
     read += row.read ?? 0;
-    const m = measure(signal, row, tool);
+    const m = compacted ? { value: compacted.get(row.path) ?? 0 } : measure(signal, row, tool);
     total += m.value;
     if (signal === "test-streak") {
       // Out of the sessions that ran tests at all, as the rule judges it.

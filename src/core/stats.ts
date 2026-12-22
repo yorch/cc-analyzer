@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
-import { type Compaction, isTestCommand } from "./analyze.ts";
-import { dedupeCompactions, summarizeCompactions } from "./chart-series.ts";
+import { isTestCommand } from "./analyze.ts";
+import { ownCompactions } from "./compactions.ts";
+import { parseJson } from "./db.ts";
 import type { PricingTable, TokenCounts } from "./pricing.ts";
 import { cacheTokens, ioTokens } from "./pricing.ts";
 import { GROUP_CLAUDE_DIR, ROW_CLAUDE_DIR, sessionRowById } from "./queries.ts";
@@ -419,14 +420,7 @@ export function activityHeatmap(db: Database): HeatCell[] {
     .all() as HeatCell[];
 }
 
-export function parseJson<T>(s: string | null | undefined, fallback: T): T {
-  if (!s) return fallback;
-  try {
-    return JSON.parse(s) as T;
-  } catch {
-    return fallback;
-  }
-}
+export { parseJson };
 
 /* ————————————————————————————————————————————————————————————————————————
  * Duration, distribution, cadence
@@ -935,22 +929,11 @@ export function projectPreviewStats(db: Database, projectId: string): ProjectPre
 
 /**
  * Compaction pressure: which sessions/projects chronically hit the context
- * ceiling. The summary is single-sourced from `compactions_json` via the
- * shared `summarizeCompactions` split (own = not subagent, not inherited —
- * the same rule the indexer bakes into the `compactions` INT column, which
- * stays as a SUM-able convenience for the per-project rollup).
+ * ceiling. Own = not subagent, not inherited, not a copy's (`ownCompactions`);
+ * the `compactions` INT column is a per-row convenience that counts copies.
  */
 export function compactionUsage(db: Database, limit = 30): CompactionUsage {
   const totalSessions = (db.query("SELECT COUNT(*) AS n FROM sessions").get() as { n: number }).n;
-  // ORDER BY path: which row keeps a deduped record must not depend on scan
-  // order, or reruns could attribute the compaction to different sessions.
-  const rows = db
-    .query(
-      `SELECT compactions_json AS j FROM sessions
-      WHERE compactions_json IS NOT NULL AND compactions_json != '[]'
-      ORDER BY path`,
-    )
-    .all() as { j: string | null }[];
   let sessions = 0;
   let compactions = 0;
   let auto = 0;
@@ -958,13 +941,15 @@ export function compactionUsage(db: Database, limit = 30): CompactionUsage {
   let unknown = 0;
   let sidechain = 0;
   let inherited = 0;
-  // Dedupe by boundary uuid across ALL categories (a copied session file
-  // duplicates its subagent/inherited records too), then split with the one
-  // canonical summarizeCompactions — no second classification site.
-  const seen = new Set<string>();
-  for (const r of rows) {
-    const b = summarizeCompactions(dedupeCompactions(parseJson<Compaction[]>(r.j, []), seen));
-    if (b.own.length > 0) sessions += 1;
+  const perProject = new Map<string, { sessions: number; compactions: number }>();
+  for (const b of ownCompactions(db)) {
+    if (b.own.length > 0) {
+      sessions += 1;
+      const p = perProject.get(b.projectId) ?? { sessions: 0, compactions: 0 };
+      p.sessions += 1;
+      p.compactions += b.own.length;
+      perProject.set(b.projectId, p);
+    }
     compactions += b.own.length;
     auto += b.triggers.auto ?? 0;
     manual += b.triggers.manual ?? 0;
@@ -981,18 +966,21 @@ export function compactionUsage(db: Database, limit = 30): CompactionUsage {
           MAX(project_alias) AS projectAlias,
           MAX(project_path) AS projectPath,
           ${GROUP_CLAUDE_DIR} AS claudeDir,
-          COUNT(*) AS sessions,
-          COALESCE(SUM(compactions > 0), 0) AS sessionsWithCompaction,
-          COALESCE(SUM(compactions), 0) AS compactions
+          COUNT(*) AS sessions
         FROM sessions
-        GROUP BY project_id
-        HAVING SUM(compactions) > 0`,
+        GROUP BY project_id`,
     )
-    .all() as Omit<CompactionProjectRow, "share">[];
-  const withShare: CompactionProjectRow[] = projectRows.map((p) => ({
-    ...p,
-    share: p.sessions > 0 ? p.sessionsWithCompaction / p.sessions : 0,
-  }));
+    .all() as Omit<CompactionProjectRow, "share" | "sessionsWithCompaction" | "compactions">[];
+  const withShare: CompactionProjectRow[] = projectRows.flatMap((p) => {
+    const own = perProject.get(p.projectId);
+    if (!own) return [];
+    return {
+      ...p,
+      sessionsWithCompaction: own.sessions,
+      compactions: own.compactions,
+      share: own.sessions / p.sessions,
+    };
+  });
   // Half the budget each, so the union never exceeds `limit`. The share half
   // only ranks projects the rule can judge (COMPACTION_MIN_SESSIONS), or
   // one-session share-1.0 projects would crowd out every qualifying one.
