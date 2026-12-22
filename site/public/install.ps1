@@ -33,27 +33,36 @@ try {
   Write-Host "downloading $asset..."
   Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
 
-  # Verify checksum. Only the SHA256SUMS *fetch* may fail gracefully (releases
-  # predating the manifest); a hash mismatch always aborts. The fetch catch is
-  # generic because PowerShell 7 throws HttpResponseException, not WebException.
+  # Verify checksum. Fails closed, like `cc-analyzer update`: when the manifest
+  # cannot be fetched or does not list the asset, nothing is installed. The one
+  # exemption is a pinned release older than v0.3.0, the first to publish
+  # SHA256SUMS, and only when the server really answers 404.
   $sums = $null
   try {
     $sums = (Invoke-WebRequest -Uri $sumsUrl -UseBasicParsing).Content
   } catch {
-    Write-Host "no SHA256SUMS for this release; skipping checksum verification"
-  }
-  if ($sums) {
-    $line = ($sums -split "`n") | Where-Object { ($_ -replace '\*', '') -match "\s$([regex]::Escape($asset))\s*$" } | Select-Object -First 1
-    if ($line) {
-      $expected = (($line -split '\s+')[0]).ToLower()
-      $actual = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash.ToLower()
-      if ($actual -ne $expected) {
-        throw "checksum mismatch for $asset (expected $expected, got $actual)"
-      }
-      Write-Host "checksum verified"
-    } else {
-      Write-Host "no checksum listed for $asset; skipping verification"
+    # Windows PowerShell throws WebException, PowerShell 7 HttpResponseException;
+    # both carry the response, and neither does when there was no answer at all.
+    $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+    if (-not ($status -eq 404 -and $Version -match '^v0\.[012]\.')) {
+      throw "could not fetch SHA256SUMS ($($_.Exception.Message)), so the download cannot be verified; nothing was installed. Try again later. ($sumsUrl)"
     }
+    Write-Host "$Version predates SHA256SUMS; skipping checksum verification"
+  }
+  if ($null -ne $sums) {
+    # GitHub serves the manifest as application/octet-stream, for which .Content
+    # is a byte array rather than a string.
+    if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+    $line = ($sums -split "`n") | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?$([regex]::Escape($asset))\s*$" } | Select-Object -First 1
+    if (-not $line) {
+      throw "SHA256SUMS does not list $asset, so the download cannot be verified; nothing was installed"
+    }
+    $expected = (($line -split '\s+')[0]).ToLower()
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash.ToLower()
+    if ($actual -ne $expected) {
+      throw "checksum mismatch for $asset (expected $expected, got $actual)"
+    }
+    Write-Host "checksum verified"
   }
 
   Move-Item -Force $tmp $target

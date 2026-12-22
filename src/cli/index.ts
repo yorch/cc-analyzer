@@ -167,8 +167,10 @@ Usage:
                                        Export portfolio / project / session data.
                                        Formats are mixable (default json). Folder output;
                                        --zip writes a .zip, --split emits private/ + shareable/.
-  cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--refresh] [--open]
-                                       Launch the local web app
+  cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>]
+                    [--refresh] [--open]
+                                       Launch the local web app. --allow-host (repeatable)
+                                       accepts one more host name, e.g. a reverse proxy's
   cc-analyzer pricing update           Refresh the pricing cache
   cc-analyzer update [--check]         Update to the latest release (or just check)
   cc-analyzer version                  Print the version
@@ -782,6 +784,19 @@ function takeFlagValue(rest: string[], name: string): FlagTake {
   return { value, missing, rest: out };
 }
 
+/** `takeFlagValue` for a repeatable flag: every value, in order. */
+function takeFlagValues(rest: string[], name: string): string[] | null {
+  const values: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i] as string;
+    if (arg !== name && !arg.startsWith(`${name}=`)) continue;
+    const take = takeFlagValue(arg === name ? rest.slice(i, i + 2) : [arg], name);
+    if (take.missing || take.value === undefined) return null;
+    values.push(take.value);
+  }
+  return values;
+}
+
 /** Print the "needs a value" error for a valueless flag; returns exit code 2. */
 function needsValue(name: string): number {
   console.error(`error: ${name} needs a value.`);
@@ -808,7 +823,7 @@ const KNOWN_FLAGS: Record<string, readonly string[]> = {
   audit: ["--json"],
   insights: ["--json"],
   report: ["--week", "--md", "--json"],
-  serve: ["--port", "--host", "--refresh", "--open"],
+  serve: ["--port", "--host", "--allow-host", "--refresh", "--open"],
   update: ["--check"],
   archive: ["--force"],
 };
@@ -1718,10 +1733,19 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
       }
       const { value: host, missing: hostMissing } = takeFlagValue(rest1, "--host");
       if (hostMissing) return needsValue("--host");
+      const allowHosts = takeFlagValues(rest1, "--allow-host");
+      if (allowHosts === null) return needsValue("--allow-host");
+      const { hostName } = await import("../web/loopback.ts");
+      const badHost = allowHosts.find((h) => hostName(h) === undefined);
+      if (badHost !== undefined) {
+        console.error(`error: invalid --allow-host '${badHost}' (expected a host name).`);
+        return 2;
+      }
       const { runServe } = await import("../web/server.ts");
       return await runServe({
         port,
         host,
+        allowHosts,
         refresh: rest.includes("--refresh"),
         open: rest.includes("--open"),
       });

@@ -59,12 +59,14 @@ export DO_NOT_TRACK=1
 
 ## Web exposure
 
-The web server binds to `127.0.0.1` by default and applies a loopback Host
-guard. A non-loopback `--host` disables that protection and exposes the
-unauthenticated dashboard and transcript routes to the network (preference
+The web server binds to `127.0.0.1` by default. It checks the host name of every
+request, so a website you visit cannot reach it through its own domain name. A
+non-loopback `--host` exposes the unauthenticated dashboard and transcript routes to the network (preference
 writes, bulk export and the optional Claude handoff answer `403` on a
 non-loopback host). Use a trusted network and add your
-own access control if you intentionally expose it.
+own access control if you intentionally expose it. On such a server, open the UI
+by IP address or by the machine's hostname; `--allow-host=<name>` (repeatable)
+accepts another name, such as a reverse proxy's.
 
 See the [Web/API implementation reference](/docs/5-web-server-and-api) for
 the detailed route and host-guard behavior.

@@ -134,7 +134,7 @@ Domain terms used throughout `cc-analyzer` and this wiki, grounded in the code t
 
 **Update check** — A passive, once-a-day cached "update available" notice printed after quick commands; disabled in CI, non-TTY, `--json`, and via `CC_ANALYZER_NO_UPDATE_CHECK`.
 
-**SHA256SUMS / checksum verification** — A manifest of asset hashes published with each release; the installers and `update` verify the download against it before installing, degrading gracefully when it is absent ([src/core/checksum.ts:L1-L33](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/checksum.ts#L1-L33)).
+**SHA256SUMS / checksum verification** — A manifest of asset hashes published with each release; the installers and `update` verify the download against it and install nothing when it is missing or does not match ([src/core/checksum.ts:L1-L33](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/checksum.ts#L1-L33)).
 
 **Build provenance** — A signed attestation generated in the release workflow (`actions/attest-build-provenance`) linking each published binary to the workflow run that built it, for supply-chain traceability.
 

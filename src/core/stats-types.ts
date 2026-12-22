@@ -272,6 +272,10 @@ export interface ProjectRow {
 
 export interface SessionRankRow {
   sessionId: string | null;
+  /** The transcript file. `sessionId` can repeat across rows; this cannot. */
+  path: string;
+  /** Set by the web API: what `/api/sessions/:ref` and `#/session/:ref` take. */
+  ref?: string;
   projectPath: string | null;
   title: string | null;
   cost: number;
@@ -316,6 +320,10 @@ export interface ProjectCacheRow extends CacheMetrics {
 
 export interface SessionCacheRow extends CacheMetrics {
   sessionId: string | null;
+  /** The transcript file. `sessionId` can repeat across rows; this cannot. */
+  path: string;
+  /** Set by the web API: what `/api/sessions/:ref` and `#/session/:ref` take. */
+  ref?: string;
   title: string | null;
   startTime: string | null;
   projectPath: string | null;
@@ -429,6 +437,10 @@ export interface DurationSummary {
 /** One session as a scatter point (cost vs duration/activity/prompt length). */
 export interface ScatterSession {
   sessionId: string | null;
+  /** The transcript file. `sessionId` can repeat across rows; this cannot. */
+  path: string;
+  /** Set by the web API: what `/api/sessions/:ref` and `#/session/:ref` take. */
+  ref?: string;
   title: string | null;
   projectPath: string | null;
   cost: number;

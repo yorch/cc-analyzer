@@ -9,7 +9,8 @@ import { reindex } from "../../src/core/indexer.ts";
 import { getCostBasis, setCostBasis } from "../../src/core/prefs.ts";
 import { projectIdParts } from "../../src/core/project-labels.ts";
 import { createApi } from "../../src/web/api.ts";
-import { createApp, isLoopbackHost } from "../../src/web/server.ts";
+import { hostChecker } from "../../src/web/loopback.ts";
+import { createApp, isLoopbackHost, spaCsp } from "../../src/web/server.ts";
 import { tempClaudeDir } from "../helpers/claude-dir.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
@@ -517,10 +518,35 @@ describe("createApp · Host-header guard", () => {
     expect(b.status).toBe(200);
   });
 
-  test("non-loopback app skips the Host check", async () => {
-    const app = createApp(db, pricing, { loopbackOnly: false });
-    const res = await app.request("/api/stats", { headers: { host: "example.com" } });
-    expect(res.status).toBe(200);
+  test("a non-loopback app still 403s a foreign DNS name, as JSON with a way out", async () => {
+    const app = createApp(db, pricing, { loopbackOnly: false, bindHost: "0.0.0.0" });
+    const res = await app.request("/api/stats", { headers: { host: "evil.example" } });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toContain("--allow-host");
+    const page = await app.request("/", { headers: { host: "evil.example" } });
+    expect(page.status).toBe(403);
+    expect(
+      (await app.request("/api/stats", { headers: { host: "192.168.1.9:4317" } })).status,
+    ).toBe(200);
+  });
+
+  test("a request through an allowed proxy name reads but cannot write", async () => {
+    const app = createApp(db, pricing, { loopbackOnly: true, allowHosts: ["box.example"] });
+    const host = { host: "box.example" };
+    expect((await app.request("/api/stats", { headers: host })).status).toBe(200);
+    expect((await app.request("/api/export", { headers: host })).status).toBe(403);
+    const put = await app.request("/api/prefs", {
+      method: "PUT",
+      headers: { ...host, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(put.status).toBe(403);
+  });
+
+  test("the page cannot be framed", async () => {
+    const app = createApp(db, pricing, { loopbackOnly: true });
+    const res = await app.request("/", { headers: { host: "localhost" } });
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
   });
 
   test("unknown /api path returns JSON 404, not the SPA", async () => {
@@ -537,6 +563,42 @@ describe("isLoopbackHost", () => {
     expect(isLoopbackHost("localhost:4317")).toBe(true);
     expect(isLoopbackHost("::1")).toBe(true);
     expect(isLoopbackHost("[::1]:9999")).toBe(true);
+  });
+  test("hostChecker: names an outside site cannot own, plus the allowed ones", () => {
+    const exposed = hostChecker({
+      loopbackOnly: false,
+      bindHost: "nas.lan",
+      machineName: "Studio.corp.example",
+      allowHosts: ["cc.example:8443"],
+    });
+    for (const ok of [
+      "localhost:4317",
+      "10.0.0.5:4317",
+      "[fe80::1]:4317",
+      "nas.lan",
+      "studio.corp.example",
+      "studio:4317",
+      "studio.local.",
+      "CC.example",
+    ])
+      expect([ok, exposed(ok)]).toEqual([ok, true]);
+    for (const bad of [
+      undefined,
+      "",
+      "evil.example",
+      "10.0.0.5.evil.example",
+      "x@localhost",
+      "a/b",
+    ])
+      expect([bad, exposed(bad)]).toEqual([bad, false]);
+
+    const local = hostChecker({ loopbackOnly: true, machineName: "studio", allowHosts: ["p.x"] });
+    expect(["localhost", "p.x", "studio", "10.0.0.5"].map(local)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
   });
   test("rejects non-loopback and garbage", () => {
     expect(isLoopbackHost("0.0.0.0")).toBe(false);
@@ -718,8 +780,9 @@ describe("write-route guards", () => {
 
   test("createApp wires allowWrites from loopbackOnly", async () => {
     const app = createApp(db, pricing, { loopbackOnly: false });
-    const res = await app.request("/api/export");
+    const res = await app.request("/api/export", { headers: { host: "127.0.0.1" } });
     expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toContain("127.0.0.1");
   });
 
   test("rejects a non-JSON content type", async () => {
@@ -737,6 +800,184 @@ describe("write-route guards", () => {
       expect((await put(api, { ...base, origin: "http://localhost:4317" })).status).toBe(200);
       expect((await put(api, base)).status).toBe(200);
     });
+  });
+});
+
+describe("cross-site requests", () => {
+  test("another site cannot trigger API work; same-origin, typed and curl requests pass", async () => {
+    const status = async (site?: string) =>
+      (await api.request("/api/prefs", { headers: site ? { "sec-fetch-site": site } : {} })).status;
+    expect(await status("cross-site")).toBe(403);
+    expect(await status("same-site")).toBe(403);
+    expect(await status("same-origin")).toBe(200);
+    expect(await status("none")).toBe(200);
+    expect(await status()).toBe(200);
+    const res = await api.request("/api/export", { headers: { "sec-fetch-site": "cross-site" } });
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("spaCsp", () => {
+  const sha = (s: string) =>
+    `'sha256-${new Bun.CryptoHasher("sha256").update(s).digest("base64")}'`;
+
+  test("allows exactly the inline scripts by hash and forbids framing", () => {
+    const csp = spaCsp(
+      '<head><script>a()</script><script type="module" crossorigin>b("<script>x<\\/script>")\r\n</script></head>',
+    );
+    expect(csp).toContain(`script-src ${sha("a()")} ${sha('b("<script>x<\\/script>")\n')};`);
+    expect(csp).toContain("connect-src 'self';");
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+
+  test("telemetry adds only its own origin", () => {
+    expect(spaCsp("", "https://stats.example/api/event")).toContain(
+      "connect-src 'self' https://stats.example;",
+    );
+  });
+});
+
+describe("error bodies", () => {
+  test("an unexpected failure is JSON with a message", async () => {
+    const broken = openDb(":memory:");
+    const local = createApi(broken, pricing);
+    broken.close();
+    const res = await local.request("/api/projects");
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { error: string }).error.length).toBeGreaterThan(0);
+  });
+
+  test("an unknown session says what to do", async () => {
+    const res = await api.request("/api/sessions/nope");
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: string }).error).toContain("cc-analyzer index");
+  });
+});
+
+describe("prefs write is all or nothing", () => {
+  test("a bad model does not save the valid cost basis sent with it", async () => {
+    await withStateDir(async () => {
+      const res = await api.request("/api/prefs", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ costBasis: "subscription", analysisModel: "--bad" }),
+      });
+      expect(res.status).toBe(400);
+      expect(getCostBasis()).toBe("api");
+    });
+  });
+});
+
+describe("session references", () => {
+  type Row = { sessionId: string; path: string; ref: string; turns: number };
+  let refClaude: ReturnType<typeof tempClaudeDir>;
+  let refDb: Database;
+  let refApi: ReturnType<typeof createApi>;
+  let rows: Row[];
+
+  const PARENT = "aaaaaaaa-0000-4000-8000-000000000001";
+  const CONT = "bbbbbbbb-0000-4000-8000-000000000002";
+
+  beforeAll(async () => {
+    refClaude = tempClaudeDir("cc-analyzer-refs");
+    const content = (await Bun.file(fixture).text()).replace(
+      /"sessionId":"[^"]*"/g,
+      `"sessionId":"${PARENT}"`,
+    );
+    const put = (project: string, name: string, extra = "") => {
+      mkdirSync(join(refClaude.dir, "projects", project), { recursive: true });
+      writeFileSync(join(refClaude.dir, "projects", project, `${name}.jsonl`), content + extra);
+    };
+    const prompt = (uuid: string) =>
+      `${JSON.stringify({ type: "user", uuid, sessionId: PARENT, timestamp: "2026-07-01T11:00:00Z", message: { role: "user", content: "one more thing" } })}\n`;
+    put("proj-a", PARENT);
+    // A continuation: another file that repeats the parent's session id.
+    put("proj-a", CONT, prompt("c1"));
+    // The same file name again, in another project.
+    put("proj-b", PARENT, prompt("d1") + prompt("d2"));
+    refDb = openDb(":memory:");
+    await reindex(refDb, { pricing });
+    refApi = createApi(refDb, pricing);
+    const res = await refApi.request("/api/sessions/search?q=dev/proj");
+    rows = (await res.json()) as Row[];
+  });
+  afterAll(() => {
+    refDb.close();
+    refClaude.cleanup();
+  });
+
+  test("rows that share a session id each open their own session", async () => {
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map((r) => r.sessionId))).toEqual(new Set([PARENT]));
+    expect(new Set(rows.map((r) => r.ref)).size).toBe(3);
+    // A unique file name is its own reference; only real duplicates get a tag.
+    expect(rows.map((r) => r.ref)).toContain(CONT);
+    for (const row of rows) {
+      const res = await refApi.request(`/api/sessions/${encodeURIComponent(row.ref)}`);
+      const body = (await res.json()) as { ref: string; totals: { turns: number } };
+      expect([row.ref, body.ref, body.totals.turns]).toEqual([row.ref, row.ref, row.turns]);
+    }
+  });
+
+  test("a plain session id keeps working", async () => {
+    const res = await refApi.request(`/api/sessions/${PARENT}`);
+    expect(res.status).toBe(200);
+  });
+
+  test("every session list carries ref", async () => {
+    const get = async (path: string) => (await refApi.request(path)).json();
+    const projectId = ((await get("/api/projects")) as { projectId: string }[])[0]?.projectId ?? "";
+    const id = encodeURIComponent(projectId);
+    const lists = [
+      ((await get("/api/stats")) as { top: Row[] }).top,
+      ((await get("/api/trends")) as { scatter: Row[] }).scatter,
+      ((await get(`/api/projects/${id}/trends`)) as { scatter: Row[] }).scatter,
+      (await get(`/api/projects/${id}/sessions`)) as Row[],
+      (await get(`/api/insights/${id}/sessions`)) as Row[],
+    ];
+    for (const list of lists) {
+      expect(list.length).toBeGreaterThan(0);
+      for (const row of list)
+        expect(rows.find((r) => r.path === row.path)?.ref ?? "").toBe(row.ref);
+    }
+  });
+
+  test("a pasted path opens the indexed session, exact or respelled", async () => {
+    const target = rows.find((r) => r.ref === CONT) as Row;
+    for (const p of [target.path, `~/.claude/projects/proj-a/${CONT}.jsonl`]) {
+      const res = await refApi.request(`/api/sessions/${encodeURIComponent(p)}`);
+      expect(((await res.json()) as { ref: string }).ref).toBe(CONT);
+      const found = await refApi.request(`/api/sessions/search?q=${encodeURIComponent(p)}`);
+      expect(((await found.json()) as Row[])[0]?.ref).toBe(CONT);
+    }
+    // Only indexed rows ever resolve: no arbitrary file is read.
+    const other = await refApi.request(`/api/sessions/${encodeURIComponent(fixture)}`);
+    expect(other.status).toBe(404);
+  });
+
+  test.skipIf(!Bun.which("zip") || !Bun.which("unzip"))(
+    "exporting by ref writes that file, not another with its session id",
+    async () => {
+      const res = await refApi.request(`/api/export?session=${CONT}&format=json&transcript=1`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-disposition")).toContain("-bbbbbbbb-");
+      const zip = join(refClaude.dir, "out.zip");
+      await Bun.write(zip, await res.arrayBuffer());
+      const text = await new Response(Bun.spawn(["unzip", "-p", zip]).stdout).text();
+      expect(text).toContain("one more thing");
+    },
+  );
+
+  test("search reports the uncapped total", async () => {
+    const res = await refApi.request("/api/sessions/search?q=dev/proj&limit=2");
+    expect(await res.json()).toHaveLength(2);
+    expect(res.headers.get("x-total-count")).toBe("3");
+    // The exact hit is counted once, not once as exact and once as fuzzy.
+    const exact = await refApi.request(`/api/sessions/search?q=${PARENT}&limit=2`);
+    expect(await exact.json()).toHaveLength(2);
+    expect(exact.headers.get("x-total-count")).toBe("3");
+    const none = await refApi.request("/api/sessions/search?q=");
+    expect(none.headers.get("x-total-count")).toBe("0");
   });
 });
 

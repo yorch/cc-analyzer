@@ -209,7 +209,7 @@ describe("sessionCostRank", () => {
     db.close();
   });
 
-  test("falls back to the path basename like sessionPathById", () => {
+  test("falls back to the path basename like the session route", () => {
     const db = openDb(":memory:");
     insertSession(db, { path: "/s/abc123.jsonl", session_id: null, cost_total: 3 });
     expect(sessionCostRank(db, "abc123")?.cost).toBe(3);

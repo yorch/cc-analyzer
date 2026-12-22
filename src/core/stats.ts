@@ -182,6 +182,7 @@ export function topSessions(db: Database, limit = 10, projectId?: string): Sessi
   return scopedAll<SessionRankRow>(
     db,
     `SELECT session_id AS sessionId,
+        path,
         project_path AS projectPath,
         title,
         cost_total AS cost,
@@ -336,6 +337,7 @@ export function cacheWasteBySession(
   const rows = db
     .query(
       `SELECT session_id AS sessionId,
+        path,
         title,
         start_time AS startTime,
         project_path AS projectPath,
@@ -434,6 +436,7 @@ export function durationSummary(db: Database, projectId?: string): DurationSumma
  * (optionally one project). */
 export function sessionScatter(db: Database, limit = 1000, projectId?: string): ScatterSession[] {
   const query = `SELECT session_id AS sessionId,
+      path,
       title,
       project_path AS projectPath,
       cost_total AS cost,

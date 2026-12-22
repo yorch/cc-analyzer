@@ -100,7 +100,7 @@ xattr -d com.apple.quarantine /usr/local/bin/cc-analyzer
 
 ### Verify the checksum
 
-The one-line installer checks automatically when `SHA256SUMS` is available. For a manual download, compare the
+The one-line installer checks this for you and installs nothing if it cannot. For a manual download, compare the
 binary's hash against the release `SHA256SUMS`:
 
 ```sh

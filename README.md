@@ -144,8 +144,9 @@ version by swapping `latest/download` for `download/v0.1.0`.
 
 Each release publishes a `SHA256SUMS` manifest. `cc-analyzer update` requires
 it: the downloaded binary is verified before installing, and the update aborts
-if the manifest can't be fetched. The install scripts verify too (skipping
-gracefully only for older releases that predate the manifest). This guards
+if the manifest can't be fetched. The install scripts do the same: if the
+manifest can't be fetched or doesn't match, nothing is installed. The one
+exception is pinning a release older than `v0.3.0`, which has no manifest. This guards
 against corrupted or tampered downloads, but since the manifest ships from the
 same release it only proves integrity, not origin.
 
@@ -200,7 +201,7 @@ cc-analyzer export [--project <id>] [--session <id|path>]
                                      # bulk export portfolio/project/session — folder by default,
                                      # --zip for archive; --split emits private/ + shareable/
                                      # reuses same builders as analyze; parquet deferred
-cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--refresh] [--open]
+cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>] [--refresh] [--open]
                                      # launch the local web app
 cc-analyzer pricing update           # refresh the pricing cache
 cc-analyzer update [--check]         # self-update to the latest release (or just check)
@@ -726,11 +727,15 @@ hint about the scriptable commands.
 server (Hono API + an embedded React SPA). Pass `--refresh` to incrementally
 refresh an existing index before serving, and `--open` to launch the URL in your
 default browser (best-effort, loopback hosts only). The server listens on
-loopback only (`127.0.0.1`) and rejects non-local `Host` headers, since sessions
-contain full conversation transcripts; pass `--host=0.0.0.0` only if you
-deliberately want to expose it to your network. A non-loopback server is
-read-only for writes: preference changes, Analyze-with-Claude and bulk export
-return `403`.
+loopback only (`127.0.0.1`), since sessions contain full conversation
+transcripts; pass `--host=0.0.0.0` only if you deliberately want to expose it to
+your network. A non-loopback server is read-only for writes: preference changes,
+Analyze-with-Claude and bulk export return `403`.
+
+Every request's host name is checked, so a website you visit cannot reach the
+server through its own domain name. On a network bind, open the UI by IP address,
+by this machine's hostname (or `<hostname>.local`), or by the `--host` value. For
+any other name, such as a reverse proxy's, add `--allow-host=<name>` (repeatable).
 
 The UI's pages:
 
@@ -815,6 +820,7 @@ whole UI with no external assets.
 
 ```bash
 bun run build   # vite build → disposable SPA embed → bun compile
+bun run smoke   # run the built binary against a fixture session
 ```
 
 This produces a single ~63 MB executable containing the CLI, TUI, API, and web
