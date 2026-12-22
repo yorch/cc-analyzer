@@ -50,6 +50,8 @@ export interface PluginEntry {
   skills: string[];
   agents: string[];
   mcpServers: string[];
+  /** Switched off in `settings.json` (`enabledPlugins`): never reported as unused. */
+  disabled?: boolean;
 }
 
 /** A settings.json hook event carrying at least one hook. */
@@ -147,6 +149,8 @@ export interface SetupAudit {
  */
 export interface PluginUsageRow {
   plugin: string;
+  /** Switched off in settings; its numbers are history. */
+  disabled?: boolean;
   skillsShipped: number;
   skillsUsed: number;
   agentsShipped: number;
@@ -517,12 +521,18 @@ export function buildPluginUsage(
       if (used) agentsUsed += 1;
     }
 
-    const mcpServersUsed = plugin.mcpServers.filter((name) =>
-      usedServers.has(normalizeMcpName(name)),
+    // Claude Code names a plugin's server `plugin:<plugin>:<server>`, so its
+    // tools read `mcp__plugin_<plugin>_<server>__<tool>`; the bare name is
+    // accepted too.
+    const mcpServersUsed = plugin.mcpServers.filter(
+      (name) =>
+        usedServers.has(normalizeMcpName(name)) ||
+        usedServers.has(normalizeMcpName(`plugin:${plugin.name}:${name}`)),
     ).length;
 
     return {
       plugin: plugin.name,
+      ...(plugin.disabled ? { disabled: true } : {}),
       skillsShipped: plugin.skills.length,
       skillsUsed,
       agentsShipped: plugin.agents.length,
@@ -562,7 +572,7 @@ function deadPlugins(rows: PluginUsageRow[]): Map<string, PluginUsageRow> {
     // An ambiguous bare name (case 3 above) counts as used for every candidate
     // plugin while being summed into none, so this stays quiet about it.
     const used = row.skillsUsed + row.agentsUsed + row.mcpServersUsed;
-    if (ships > 0 && used === 0) dead.set(row.plugin, row);
+    if (!row.disabled && ships > 0 && used === 0) dead.set(row.plugin, row);
   }
   return dead;
 }
@@ -623,8 +633,12 @@ export function buildSetupAudit(
     const plugin = sourcePlugin(item.source);
     return plugin !== null && dead.has(plugin);
   };
+  // A disabled plugin is not in context and cannot be run: nothing to advise.
+  const off = new Set(inventory.plugins.filter((p) => p.disabled).map((p) => p.name));
+  const isOff = (item: InventoryItem): boolean => off.has(sourcePlugin(item.source) ?? "");
 
   for (const skill of inventory.skills) {
+    if (isOff(skill)) continue;
     const match = matchSkill(matchTarget(skill), observedSkills, skillOwners, userSkills);
 
     if (!match.used) {
@@ -675,7 +689,7 @@ export function buildSetupAudit(
     const used = observedAgents.some(
       ({ name }) => attribute(name, item, agentOwners, userAgents) !== "none",
     );
-    if (used || isDead(agent)) continue;
+    if (used || isDead(agent) || isOff(agent)) continue;
     findings.push({
       code: "unused-agent",
       severity: "info",
