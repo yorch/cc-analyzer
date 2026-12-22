@@ -100,11 +100,11 @@ describe("analyze export", () => {
       "--redact",
     ]);
     expect(r.code).toBe(0);
-    const j = JSON.parse(r.stdout) as any;
+    const j = JSON.parse(r.stdout) as Record<string, unknown> & { turns: { prompt: string }[] };
     expect(j.title).toBe("[redacted]");
     expect(j.projectPath).toBe("[redacted]");
     expect(j.filesTouched).not.toContain("hello.ts");
-    expect(j.turns[0].prompt).toBe("[redacted]");
+    expect(j.turns[0]?.prompt).toBe("[redacted]");
   });
 
   test("analyze --md --out writes file", async () => {
