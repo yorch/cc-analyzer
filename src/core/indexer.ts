@@ -4,6 +4,7 @@ import { analyzeSessionStream } from "./analyze.ts";
 import {
   archiveIncompleteLines,
   archiveSessions,
+  isArchivedRootDir,
   unavailableArchiveWarning,
   usedArchiveIsMissing,
 } from "./archive.ts";
@@ -451,6 +452,9 @@ export interface ReindexResult {
   archiveUnavailable?: string;
   /** With `archiveUnavailable`: whether there were any such rows to keep. */
   archiveRowsKept?: boolean;
+  /** Sessions removed although an archive held the only copy: it is no longer
+   * configured, or no longer holds them. Absent when there were none. */
+  archivedSessionsDropped?: number;
   /** Sessions that could not be analyzed or stored; each keeps its previous row, if it had one. */
   failed: { path: string; message: string }[];
   /** Session files and directories that could not be looked at; their rows were kept. */
@@ -738,6 +742,7 @@ async function scanOnce(
 
   let deleted = 0;
   let regrouped = 0;
+  let archivedDropped = 0;
   // Nested, so a savepoint: a row the database refuses is undone completely
   // (the previous row, its usage and its claims stand) and stops no other file.
   const writeRow = db.transaction(
@@ -832,6 +837,7 @@ async function scanOnce(
       regrouped++;
     }
     const prunedKeys = new Set<string>();
+    const droppedKeys = new Set<string>();
     for (const path of pruned) {
       // The deleted file's claims are freed here. Survivors of the same session
       // were re-analyzed this run with those claims available (`pruned` bypasses
@@ -841,9 +847,13 @@ async function scanOnce(
       deleteUsage.run(path);
       deleteKeysStmt.run(path);
       doneDelete.run(path);
-      prunedKeys.add(sessionRowKey(path));
+      const key = sessionRowKey(path);
+      prunedKeys.add(key);
+      const dir = existing.get(path)?.claude_dir ?? "";
+      if (isArchivedRootDir(dir) && !members.get(key)?.size) droppedKeys.add(key);
       deleted++;
     }
+    archivedDropped = droppedKeys.size;
     // Maintain the re-analysis debt (`reanalyze_keys`, session keys). A key is
     // OWED when (a) a pruned row shared it and some surviving row of the
     // session was not successfully re-analyzed this run, or (b) a re-analyzed
@@ -904,6 +914,7 @@ async function scanOnce(
     regrouped,
     failed,
     unreadable,
+    ...(archivedDropped > 0 ? { archivedSessionsDropped: archivedDropped } : {}),
     ...(archiveUnavailable
       ? { archiveUnavailable, archiveRowsKept: holdsArchiveRows(db, archiveUnavailable) }
       : {}),

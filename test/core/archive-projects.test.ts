@@ -28,11 +28,13 @@ import { buildDigestMarkdown, withoutRenderAids } from "../../src/core/digest.ts
 import { buildRedactedDigest, buildWeeklyDigest } from "../../src/core/digest-signals.ts";
 import { findProject, listProjects } from "../../src/core/discover.ts";
 import { exportBundle } from "../../src/core/export.ts";
+import { reindexWarnings } from "../../src/core/index-refresh.ts";
 import { inspectIndexStatus } from "../../src/core/index-status.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import { prefsConfigPath } from "../../src/core/paths.ts";
 import {
   readStoredArchiveMachineId,
+  recordArchivePathUsed,
   setArchiveDuringIndex,
   setArchiveMachineId,
   setArchivePath,
@@ -488,6 +490,115 @@ describe("a missing archive that was used before is never replaced silently", ()
       await expect(archiveSessions([root], { startNew: true })).rejects.toThrow("without --new");
     });
   }
+
+  const strays: [string, () => void][] = [
+    [".DS_Store", () => writeFileSync(join(repo, ".DS_Store"), "x")],
+    ["lost+found", () => mkdirSync(join(repo, "lost+found"))],
+    ["machines", () => mkdirSync(join(repo, "machines"))],
+  ];
+  for (const [name, leave] of strays) {
+    test(`a mount point that holds ${name}: rows stay, the advice works, the file is left alone`, async () => {
+      put("b");
+      await archiveSessions([root]);
+      cleanUp("a");
+      await index();
+      const before = totals();
+      renameSync(repo, `${repo}.away`);
+      mkdirSync(repo);
+      leave();
+      for (const during of [false, true]) {
+        setArchiveDuringIndex(during);
+        const result = await index();
+        expect(result.deleted).toBe(0);
+        expect(totals()).toEqual(before);
+        const warned = reindexWarnings(result);
+        expect(warned).toHaveLength(1);
+        expect(warned[0]).toContain(`only other files (${name})`);
+        expect(warned[0]).toContain("reconnect it");
+        expect(warned[0]).toContain("kept as they are");
+        expect(warned[0]).not.toContain("--new");
+      }
+      setArchiveDuringIndex(false);
+      for (const startNew of [false, true]) {
+        const run = archiveSessions([root], { startNew });
+        await expect(run).rejects.toThrow("only other files");
+        await expect(run).rejects.not.toThrow("--new");
+      }
+      await expect(setProjectAlias(CWD, "X")).rejects.toThrow("only other files");
+      expect(readdirSync(repo)).toEqual([name]);
+
+      // The advice: another folder. What only the old archive held is announced.
+      setArchivePath(join(work, "elsewhere"));
+      expect((await archiveSessions([root])).copied).toBe(1);
+      const moved = await index();
+      expect(moved.archivedSessionsDropped).toBe(1);
+      expect(reindexWarnings(moved).join()).toContain("1 session(s) that only an archive held");
+
+      setArchivePath(repo);
+      rmSync(repo, { recursive: true });
+      renameSync(`${repo}.away`, repo);
+      expect((await index()).archivedSessionsDropped).toBeUndefined();
+      expect(totals()).toEqual(before);
+    });
+  }
+
+  test("a damaged or missing .git: the sessions are still read, writing says what is wrong", async () => {
+    await archiveSessions([root]);
+    cleanUp("a");
+    await index();
+    const before = totals();
+    for (const hurt of [join(repo, ".git", "HEAD"), join(repo, ".git")]) {
+      rmSync(hurt, { recursive: true });
+      const result = await index();
+      expect(result.archiveUnavailable).toBeUndefined();
+      expect(totals()).toEqual(before);
+      for (const startNew of [false, true]) {
+        const run = archiveSessions([root], { startNew });
+        await expect(run).rejects.toThrow("Git repository cannot be used");
+        await expect(run).rejects.toThrow("archive set <path>");
+      }
+    }
+  });
+
+  test("a clone that is not checked out yet is not an archive without sessions", async () => {
+    await archiveSessions([root]);
+    cleanUp("a");
+    await index();
+    const before = totals();
+    rmSync(join(repo, "machines"), { recursive: true });
+    const result = await index();
+    expect(totals()).toEqual(before);
+    expect(reindexWarnings(result).join()).toContain("checkout HEAD -- machines");
+    for (const startNew of [false, true]) {
+      await expect(archiveSessions([root], { startNew })).rejects.toThrow("checkout HEAD");
+    }
+    Bun.spawnSync(["git", "checkout", "HEAD", "--", "machines"], { cwd: repo });
+    expect((await index()).archiveUnavailable).toBeUndefined();
+    expect(totals()).toEqual(before);
+  });
+
+  test("an archive nobody wrote to yet is there, and its first run works", async () => {
+    mkdirSync(repo);
+    Bun.spawnSync(["git", "init", "-q"], { cwd: repo });
+    recordArchivePathUsed(repo); // what `archive set` does with an existing repository
+    expect((await index()).archiveUnavailable).toBeUndefined();
+    expect((await archiveSessions([root])).copied).toBe(1);
+    const clone = join(work, "clone");
+    Bun.spawnSync(["git", "clone", "-q", repo, clone]);
+    setArchivePath(clone);
+    expect((await index()).archiveUnavailable).toBeUndefined();
+    expect((await archiveSessions([root])).unchanged).toBe(1);
+  });
+
+  test("a folder of other files that was never an archive is refused with a way out", async () => {
+    mkdirSync(repo);
+    writeFileSync(join(repo, "notes.txt"), "mine");
+    for (const startNew of [false, true]) {
+      await expect(archiveSessions([root], { startNew })).rejects.toThrow("archive set <path>");
+    }
+    expect(readdirSync(repo)).toEqual(["notes.txt"]);
+    expect(reindexWarnings(await index()).join()).toContain("only other files (notes.txt)");
+  });
 
   test("a computer that only ever read the archive is covered too", async () => {
     mkdirSync(repo);
