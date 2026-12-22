@@ -4,14 +4,16 @@ export function Seg<T extends string>({
   value,
   onChange,
   label = "Choose an option",
+  disabled = false,
 }: {
   options: readonly T[];
   value: T;
   onChange: (v: T) => void;
   label?: string;
+  disabled?: boolean;
 }) {
   return (
-    <fieldset className="seg">
+    <fieldset className="seg" disabled={disabled}>
       <legend className="sr-only">{label}</legend>
       {options.map((o) => (
         <button

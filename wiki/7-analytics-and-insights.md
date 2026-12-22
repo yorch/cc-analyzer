@@ -356,7 +356,10 @@ thresholds honestly, and the actionable question is "what should I fix now", not
 The two-layer split follows the house pattern: [src/core/digest.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/digest.ts) is bun-free
 (shapes, period math via the shared `weekOf`/`shiftDay` helpers, delta math, and
 `buildDigestMarkdown`), so the SPA imports it and its "copy as markdown" button
-emits exactly what `cc-analyzer report --md` prints; [src/core/digest-signals.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/digest-signals.ts)
+emits exactly what `cc-analyzer report --md` prints (`--redact` and the card's
+**Redacted** choice both render `redactDigest()`, which re-runs the insight rules
+over redacted signals, so no finding text is edited after the fact);
+[src/core/digest-signals.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/digest-signals.ts)
 is the bun-side assembler that reads the index. It owns almost no SQL of its
 own: the rollups it needs already exist and take an optional `DayRange`, so
 period-scoped JSON-blob signals come from `analyticsRollup(db, undefined,

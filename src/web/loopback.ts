@@ -64,3 +64,40 @@ export function hostChecker(opts: {
     return LOOPBACK.has(name) || names.has(name) || (!opts.loopbackOnly && isIpLiteral(name));
   };
 }
+
+/** Headers a proxy adds. Every `x-forwarded-*` one counts as well. */
+const PROXY_HEADERS: ReadonlySet<string> = new Set([
+  "forwarded",
+  "via",
+  "x-real-ip",
+  "x-client-ip",
+  "true-client-ip",
+  "cf-connecting-ip",
+]);
+
+/**
+ * Whether a request shows any sign of having come over the network. `Host` alone
+ * is not enough: a proxy in front of a loopback bind may rewrite it (nginx does
+ * by default), so its own headers count, and so does the address the browser
+ * says the page was opened at (`Origin`, `Referer`). A loopback page address on
+ * another port is local: a dev server or a local proxy.
+ *
+ * A proxy that rewrites `Host` and adds nothing cannot be told from a local
+ * script; `serve --read-only` is the answer to that one.
+ */
+export function isRemoteRequest(headers: Headers): boolean {
+  const host = headers.get("host");
+  if (host !== null && !isLoopbackHost(host)) return true;
+  for (const name of headers.keys()) {
+    if (PROXY_HEADERS.has(name) || name.startsWith("x-forwarded-")) return true;
+  }
+  return ["origin", "referer"].some((name) => {
+    const page = headers.get(name);
+    if (!page) return false;
+    try {
+      return !isLoopbackHost(new URL(page).host);
+    } catch {
+      return true; // `Origin: null` and other values that name no local page
+    }
+  });
+}

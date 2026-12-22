@@ -10,6 +10,7 @@ import {
 } from "../core/chart-series.ts";
 import { type CostBasis, costFramingNote, costNoun, unpricedNote } from "../core/cost-framing.ts";
 import {
+  digestPrivacyNote,
   digestSummaryRows,
   formatDigestDelta,
   isEmptyPeriod,
@@ -682,6 +683,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
   lines.push(
     muted(`${d.period.start} → ${d.period.end} · vs ${d.prior.start} → ${d.prior.end}`, options),
   );
+  lines.push(muted(digestPrivacyNote(d), options));
   const framingNote = costFramingNote(d.costBasis);
   if (framingNote) lines.push(muted(framingNote, options));
 
@@ -834,7 +836,9 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
       options,
     )}`,
   );
-  lines.push(muted("Paste-ready markdown: cc-analyzer report --md", options));
+  lines.push(
+    muted(`Paste-ready markdown: cc-analyzer report --md${d.redacted ? " --redact" : ""}`, options),
+  );
   return lines.join("\n");
 }
 

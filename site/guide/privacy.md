@@ -63,11 +63,43 @@ export DO_NOT_TRACK=1
 The web server binds to `127.0.0.1` by default. It checks the host name of every
 request, so a website you visit cannot reach it through its own domain name. A
 non-loopback `--host` exposes the unauthenticated dashboard and transcript routes to the network (preference
-writes, bulk export and the optional Claude handoff answer `403` on a
-non-loopback host). Use a trusted network and add your
+writes, bulk ZIP export and the optional Claude handoff answer `403` on a
+non-loopback host; single-session reports stay readable). Use a trusted network and add your
 own access control if you intentionally expose it. On such a server, open the UI
 by IP address or by the machine's hostname; `--allow-host=<name>` (repeatable)
 accepts another name, such as a reverse proxy's.
+
+To use the full app from another computer without exposing it, forward the port
+with `ssh -L 4317:localhost:4317 <computer>` and open `http://localhost:4317`.
+
+### Behind a reverse proxy
+
+Use `--read-only` behind any proxy. It closes preference writes, Claude runs and
+bulk export for every request, however the request looks:
+
+```sh
+cc-analyzer serve --read-only --allow-host=cc.example.com
+```
+
+Make the proxy keep the original host name. nginx replaces it by default:
+
+```nginx
+location / {
+  proxy_pass http://127.0.0.1:4317;
+  proxy_set_header Host $host;   # nginx replaces Host unless told not to
+}
+```
+
+cc-analyzer also treats a request as remote, and therefore read-only, when its
+host name is not a local one, when it carries a forwarding header (`Forwarded`,
+`X-Forwarded-*`, `X-Real-IP`, `Via`), or when `Origin` or `Referer` names a page
+on another host. **A proxy that hides itself cannot be detected**: if it rewrites
+`Host` and adds none of those headers, its requests look like those of a local
+program. Without `--read-only`, whoever can reach such a proxy could change
+settings, export everything, and start Claude runs on your account.
+
+Read-only does not mean private. Transcripts and single-session reports can still
+be read, and there is no login, so put authentication in the proxy.
 
 See the [Web/API implementation reference](/docs/5-web-server-and-api) for
 the detailed route and host-guard behavior.

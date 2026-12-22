@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { analyzeSession } from "../../src/core/analyze.ts";
 import type { Spawner } from "../../src/core/claude-handoff.ts";
 import { openDb } from "../../src/core/db.ts";
+import type { WeeklyDigest } from "../../src/core/digest.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import { parseSessionTree } from "../../src/core/parser.ts";
 import { getCostBasis, setCostBasis } from "../../src/core/prefs.ts";
@@ -879,7 +880,7 @@ describe("write-route guards", () => {
     const app = createApp(db, pricing, { loopbackOnly: false });
     const res = await app.request("/api/export", { headers: { host: "127.0.0.1" } });
     expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: string }).error).toContain("127.0.0.1");
+    expect(((await res.json()) as { error: string }).error).toContain("ssh -L");
   });
 
   test("rejects a non-JSON content type", async () => {
@@ -896,6 +897,97 @@ describe("write-route guards", () => {
       expect((await put(api, { ...base, origin: "http://evil.example" })).status).toBe(403);
       expect((await put(api, { ...base, origin: "http://localhost:4317" })).status).toBe(200);
       expect((await put(api, base)).status).toBe(200);
+    });
+  });
+});
+
+describe("read-only access", () => {
+  const json = { "content-type": "application/json" };
+  /** What a request with these headers may do, over every guarded route. */
+  const access = async (
+    headers: Record<string, string>,
+    opts: { readOnly?: boolean; loopbackOnly?: boolean } = {},
+  ) => {
+    const app = createApp(db, pricing, {
+      loopbackOnly: opts.loopbackOnly ?? true,
+      readOnly: opts.readOnly,
+    });
+    const h = { host: "localhost:4317", ...headers };
+    const send = (path: string, method: string) =>
+      app.request(path, { method, headers: { ...h, ...json }, body: "{}" });
+    const put = await send("/api/prefs", "PUT");
+    // An unknown session: 404 past the guard, so no run can start.
+    const analyze = await send("/api/sessions/nope/analyze", "POST");
+    const zip = await app.request("/api/export?format=csv", { method: "HEAD", headers: h });
+    const prefs = await app.request("/api/prefs", { headers: h });
+    const { readOnly } = (await prefs.json()) as { readOnly?: string };
+    return [put.status, analyze.status, zip.status, readOnly];
+  };
+  const FULL = [200, 404, 200, undefined];
+  const closed = (reason: string) => [403, 403, 403, reason];
+
+  test("local browsers, scripts and SSH port forwarding keep full access", async () => {
+    await withStateDir(async () => {
+      for (const headers of [
+        {},
+        { origin: "http://localhost:4317", referer: "http://localhost:4317/" },
+        { host: "localhost:8000", origin: "http://localhost:8000" },
+        { host: "127.0.0.1:4317", referer: "http://127.0.0.1:4317/#/session/x" },
+        { host: "[::1]:4317", origin: "http://[::1]:4317" },
+        // A dev server on another local port, proxying with a rewritten Host.
+        { referer: "http://localhost:5173/" },
+      ] as Record<string, string>[])
+        expect([headers, await access(headers)]).toEqual([headers, FULL]);
+    });
+  });
+
+  test("a proxy that rewrites Host is found by its headers or the page's address", async () => {
+    for (const headers of [
+      { forwarded: "for=192.0.2.7" },
+      { "x-forwarded-for": "127.0.0.1" },
+      { "X-Forwarded-Proto": "https" },
+      { "x-forwarded-host": "localhost" },
+      { "x-real-ip": "192.0.2.7" },
+      { via: "1.1 box" },
+      { referer: "http://cc.home.lan:4418/" },
+      { origin: "https://cc.home.lan" },
+      { origin: "null" },
+    ] as Record<string, string>[])
+      expect([headers, await access(headers)]).toEqual([headers, closed("network")]);
+  });
+
+  test("--read-only closes the same routes for everyone, and a network bind says why", async () => {
+    expect(await access({}, { readOnly: true })).toEqual(closed("flag"));
+    expect(await access({}, { loopbackOnly: false })).toEqual(closed("bind"));
+    expect(await access({}, { readOnly: true, loopbackOnly: false })).toEqual(closed("flag"));
+  });
+
+  test("reads stay open, single-session reports included", async () => {
+    const app = createApp(db, pricing, { loopbackOnly: true, readOnly: true });
+    const h = { headers: { host: "localhost" } };
+    expect((await app.request("/api/stats", h)).status).toBe(200);
+    expect((await app.request("/api/sessions/sess-1/report?format=html", h)).status).toBe(200);
+  });
+});
+
+describe("GET /api/report?redact=1", () => {
+  test("answers with the shareable form beside the full one, never one for the other", async () => {
+    await withStateDir(async () => {
+      const get = async (q: string) =>
+        (await (await api.request(`/api/report?week=2026-07-03${q}`)).json()) as WeeklyDigest;
+      const [full, safe, light] = [
+        await get(""),
+        await get("&redact=1"),
+        await get("&redact=1&insights=0"),
+      ];
+      expect(full.redacted).toBe(false);
+      expect(full.projects[0]?.projectPath).toStartWith("/");
+      expect(safe.redacted).toBe(true);
+      expect(safe.projects[0]).toMatchObject({ projectAlias: "Project 1", projectPath: null });
+      expect(safe.headline).toEqual(full.headline);
+      expect(light).toEqual(safe);
+      expect((await get("")).redacted).toBe(false);
+      expect((await api.request("/api/report?redact=yes")).status).toBe(400);
     });
   });
 });

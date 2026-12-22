@@ -48,6 +48,7 @@ import {
   sessionProjectRow,
   shortRootLabeller,
 } from "../project-label.ts";
+import { ReadOnlyNote, useReadOnly } from "../ReadOnlyNote.tsx";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { Seg } from "../Seg.tsx";
@@ -100,6 +101,7 @@ export function Dashboard() {
   const [projectQuery, setProjectQuery] = useHashParam<string>("projects", "");
   const [basisPending, setBasisPending] = useState(false);
   const [basisError, setBasisError] = useState<string | null>(null);
+  const readOnly = useReadOnly();
   const handleCostBasisChange = (next: CostBasis) => {
     if (basisPending || next === data?.costBasis) return;
     setBasisPending(true);
@@ -177,7 +179,15 @@ export function Dashboard() {
               options={["API bill", "Subscription"] as const}
               value={COST_BASIS_LABEL[data.costBasis]}
               onChange={(label) => handleCostBasisChange(LABEL_COST_BASIS[label])}
+              disabled={readOnly !== undefined}
             />
+            {readOnly && (
+              <ReadOnlyNote
+                reason={readOnly}
+                what="Changing this"
+                command={`cc-analyzer cost-basis ${data.costBasis === "api" ? "subscription" : "api"}`}
+              />
+            )}
             {basisError && <span className="cost-basis-error">Couldn’t save: {basisError}</span>}
           </div>
         </div>
@@ -467,11 +477,20 @@ function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
   );
 }
 
+const DIGEST_CONTENTS = ["Full", "Redacted"] as const;
+const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
+  Full: "Full includes project names and paths, skill names, and file and server names in the insights.",
+  Redacted:
+    "Redacted replaces project, skill, MCP server and file names (Project 1, skill-1). " +
+    "It keeps spend, counts, dates and model names.",
+};
+
 /**
  * Compact weekly digest: last complete week at a glance, plus a "copy as
  * markdown" button. The markdown is built client-side with the same bun-free
  * `buildDigestMarkdown` the CLI's `report --md` uses — identical output, no
- * extra endpoint. The full report lives in `cc-analyzer report`.
+ * extra endpoint. The redacted choice copies what `report --md --redact` prints;
+ * the server does the redacting. The full report lives in `cc-analyzer report`.
  */
 function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   // Refetch when the hero's cost-basis toggle flips: the digest carries the
@@ -489,8 +508,11 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   // shared with the other views) already holds. Absent while loading = judge by
   // the rendered rows only, exactly as a hand-built digest does.
   const allProjects = useProjects().data;
-  // The full digest, fetched once per cost basis and reused across clicks.
-  const full = useRef<{ basis: CostBasis; digest: WeeklyDigest } | null>(null);
+  const [contents, setContents] = useState<(typeof DIGEST_CONTENTS)[number]>("Full");
+  // The digests to copy, each fetched once per cost basis and reused across clicks.
+  const fetched = useRef<{ basis: CostBasis; Full?: WeeklyDigest; Redacted?: WeeklyDigest }>({
+    basis: costBasis,
+  });
   // Settle back to idle so a stale "Copied" doesn't sit next to the button for
   // the rest of the session.
   useEffect(() => {
@@ -525,16 +547,14 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
     setCopied("copying");
     void (async () => {
       try {
-        if (full.current?.basis !== costBasis) {
-          full.current = { basis: costBasis, digest: await api.report() };
-        }
-        setCopied(
-          (await copyText(
-            buildDigestMarkdown(full.current.digest, digestKnownLabels(allProjects) ?? []),
-          ))
-            ? "ok"
-            : "failed",
-        );
+        if (fetched.current.basis !== costBasis) fetched.current = { basis: costBasis };
+        const slot = fetched.current;
+        const digest =
+          slot[contents] ?? (await api.report(undefined, { redact: contents === "Redacted" }));
+        slot[contents] = digest;
+        // A redacted digest is labelled by its own rows: real root names stay out.
+        const known = digest.redacted ? [] : (digestKnownLabels(allProjects) ?? []);
+        setCopied((await copyText(buildDigestMarkdown(digest, known))) ? "ok" : "failed");
       } catch {
         setCopied("failed");
       }
@@ -577,15 +597,28 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
       )}
       {!isEmptyPeriod(data) && <p className="muted spark-cap">{CORRECTION_CAVEAT}</p>}
       <div className="digest-actions">
+        <Seg
+          label="Contents of the copied digest"
+          options={DIGEST_CONTENTS}
+          value={contents}
+          onChange={(next) => {
+            setContents(next);
+            setCopied("idle");
+          }}
+          disabled={copied === "copying"}
+        />
         <button type="button" onClick={copy} disabled={copied === "copying"}>
           {copied === "copying" ? "Copying…" : "Copy as markdown"}
         </button>
         <span className="status" role="status" aria-live="polite">
           {copied === "copying" && "Building the full report…"}
-          {copied === "ok" && "Copied to the clipboard."}
+          {copied === "ok" && `${contents} digest copied to the clipboard.`}
           {copied === "failed" && "Couldn’t copy — the browser blocked clipboard access."}
         </span>
       </div>
+      <p className="muted digest-contents" aria-live="polite">
+        {DIGEST_CONTENTS_NOTE[contents]}
+      </p>
     </section>
   );
 }

@@ -55,7 +55,7 @@ export function normalizeChoice(choice: ExportChoice): ExportChoice {
     : choice;
 }
 
-const shellArg = (value: string): string =>
+export const shellArg = (value: string): string =>
   /^[\w@%+=:,./~-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
 /** The `cc-analyzer` command that produces what the menu would download. */

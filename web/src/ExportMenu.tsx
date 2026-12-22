@@ -12,6 +12,7 @@ import {
   reportFormat,
   ZIP_FORMATS,
 } from "./export-options.ts";
+import { ReadOnlyNote, useReadOnly } from "./ReadOnlyNote.tsx";
 
 function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -66,6 +67,10 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
   };
   const file = reportFormat(choice.format);
   const redact = choice.privacy === "redacted";
+  // The server serves single-session reports to anyone who can read the session,
+  // and ZIP bundles only with full access.
+  const readOnly = useReadOnly();
+  const refused = readOnly !== undefined && !file;
   const run = async (action: () => Promise<string>) => {
     setBusy(true);
     setMsg(null);
@@ -131,7 +136,7 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
                 ))}
               </optgroup>
             )}
-            <optgroup label="ZIP bundle">
+            <optgroup label="ZIP bundle" disabled={readOnly !== undefined && !!sessionId}>
               {ZIP_FORMATS.map((f) => (
                 <option key={f.value} value={f.value}>
                   {f.label}
@@ -164,7 +169,7 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
           Include transcript{scope === "session" ? "" : "s"}
         </label>
         <div className="digest-actions">
-          <button type="button" onClick={download} disabled={busy}>
+          <button type="button" onClick={download} disabled={busy || refused}>
             {busy ? "Working…" : "Download"}
           </button>
           {sessionId && (
@@ -180,6 +185,7 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
             {msg}
           </span>
         </div>
+        {readOnly && (refused || sessionId) && <ReadOnlyNote reason={readOnly} what="ZIP export" />}
         <p className="muted export-hint">
           Same thing in a terminal: <code>{exportCommand({ projectId, sessionId }, choice)}</code>
         </p>
