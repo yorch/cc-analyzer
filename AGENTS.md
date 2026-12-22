@@ -1064,7 +1064,8 @@ needs a DNS name), the `--host` value and the machine's hostname with its `.loca
 form; `--allow-host=<name>` (repeatable) adds names. A request that arrives under
 an allowed non-loopback name is read-only even on a loopback bind, since it came
 through a proxy. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
-another page cannot trigger an export. The SPA document's CSP (`spaCsp()` in
+another page cannot trigger an export. Hono answers `HEAD` with the `GET` handler and drops
+the body, so `/api/export` answers it before exporting: its cleanup runs in the body stream. The SPA document's CSP (`spaCsp()` in
 `server.ts`) allows inline scripts **by hash of the served HTML**, computed after
 telemetry injection; a new outside connection from the SPA needs a `connect-src`
 entry there. API errors are always JSON `{ error }` with a sentence the SPA can

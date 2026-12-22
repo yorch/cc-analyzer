@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeSession } from "../../src/core/analyze.ts";
@@ -1092,4 +1093,30 @@ describe("response hardening and id decoding", () => {
     expect(html.status).toBe(200);
     expect(html.headers.get("content-security-policy")).toContain("default-src 'none'");
   });
+});
+
+test("HEAD /api/export answers with the download's headers and starts no export", async () => {
+  const previous = process.env.TMPDIR;
+  const temp = mkdtempSync(join(tmpdir(), "cc-analyzer-head-"));
+  process.env.TMPDIR = temp;
+  try {
+    for (let i = 0; i < 2; i++) {
+      const head = await api.request("/api/export?format=csv&redact=1", { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-type")).toBe("application/zip");
+      expect(head.headers.get("content-disposition")).toContain("-redacted-");
+    }
+    expect((await api.request("/api/export?format=pdf", { method: "HEAD" })).status).toBe(400);
+    expect(readdirSync(temp)).toEqual([]);
+
+    // The slot is free: without the `zip` command this is a 500, never a 429.
+    const get = await api.request("/api/export?format=csv");
+    expect(get.status).toBe(Bun.which("zip") ? 200 : 500);
+    await get.arrayBuffer();
+    expect(readdirSync(temp)).toEqual([]);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
