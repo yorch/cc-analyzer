@@ -771,6 +771,20 @@ th.num {
   font-size: 11px;
   color: var(--red);
 }
+.cost-basis-control:has(.read-only-note) {
+  flex-wrap: wrap;
+}
+.read-only-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.read-only-note p {
+  margin: 6px 0 0;
+  max-width: 68ch;
+}
+.read-only-note code {
+  overflow-wrap: anywhere;
+}
 .seg-gap {
   display: inline-block;
   width: 14px;
@@ -803,6 +817,12 @@ th.num {
 }
 .seg button:hover:not(.active) {
   color: var(--ink);
+}
+.seg:disabled button {
+  cursor: default;
+}
+.seg:disabled button:hover:not(.active) {
+  color: var(--muted);
 }
 /* masthead color-theme control: glyph buttons, aligned right of the nav */
 .theme-toggle {
@@ -1478,6 +1498,21 @@ p.muted {
   border-color: var(--signal);
   color: var(--signal-text);
 }
+.digest-actions .seg {
+  margin: 0;
+}
+.digest-actions .seg button {
+  border: none;
+  padding: 4px 10px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.digest-actions .seg button.active {
+  color: var(--bg);
+}
+.digest-contents {
+  margin-top: 8px;
+}
 .digest-actions .status {
   color: var(--muted);
   font-size: 11px;
@@ -1498,21 +1533,6 @@ p.muted {
 
 .loading {
   color: var(--muted);
-.digest-actions .seg {
-  margin: 0;
-}
-.digest-actions .seg button {
-  border: none;
-  padding: 4px 10px;
-  letter-spacing: normal;
-  text-transform: none;
-}
-.digest-actions .seg button.active {
-  color: var(--bg);
-}
-.digest-contents {
-  margin-top: 8px;
-}
   padding: 56px 0;
   font-size: 12px;
   letter-spacing: 0.16em;

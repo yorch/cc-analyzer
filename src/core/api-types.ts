@@ -5,6 +5,7 @@
 
 import type { CostBasis } from "./cost-framing.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
+import type { ReadOnlyReason } from "./read-only.ts";
 import type {
   AnalyticsRollup,
   CacheSummary,
@@ -111,6 +112,9 @@ export interface PrefsResponse {
   costBasis: CostBasis;
   /** Persisted default model for "Analyze with Claude Code". */
   analysisModel: string;
+  /** Set when this request may not save settings, start a Claude run or export in
+   *  bulk; absent with full access. See `READ_ONLY_TEXT`. */
+  readOnly?: ReadOnlyReason;
 }
 
 /** Server-computed session insights riding on `/api/sessions/:id`: the

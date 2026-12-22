@@ -192,9 +192,11 @@ Usage:
                                        --force replaces an earlier export there, and
                                        stops if other files are in the way.
   cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>]
-                    [--refresh] [--open]
+                    [--read-only] [--refresh] [--open]
                                        Launch the local web app. --allow-host (repeatable)
-                                       accepts one more host name, e.g. a reverse proxy's
+                                       accepts one more host name, e.g. a reverse proxy's.
+                                       --read-only turns off saving settings, Claude runs
+                                       and bulk export; use it behind any proxy
   cc-analyzer pricing update           Refresh the pricing cache
   cc-analyzer update [--check]         Update to the latest release (or just check)
   cc-analyzer version                  Print the version
@@ -999,7 +1001,7 @@ const KNOWN_FLAGS: Record<string, readonly string[]> = {
   stats: ["--current", "--json"],
   audit: ["--json"],
   insights: ["--json"],
-  report: ["--week", "--md", "--json"],
+  report: ["--week", "--md", "--json", "--redact"],
   export: [
     "--project",
     "--session",
@@ -1011,7 +1013,7 @@ const KNOWN_FLAGS: Record<string, readonly string[]> = {
     "--zip",
     "--force",
   ],
-  serve: ["--port", "--host", "--allow-host", "--refresh", "--open"],
+  serve: ["--port", "--host", "--allow-host", "--read-only", "--refresh", "--open"],
   pricing: [],
   update: ["--check"],
   archive: ["--force"],
@@ -1574,9 +1576,9 @@ async function cmdInsights(json: boolean): Promise<number> {
  * Weekly digest: one week of usage, what changed against the week before, and
  * the current-state insight snapshot. `--md` prints paste-ready markdown to
  * stdout (never a file — users redirect); `--json` prints the plain digest.
+ * `--redact` gives any of the three in the shareable form.
  *
  * An empty index has nothing to report, so it exits 1 like `stats`/`insights`.
- * `--redact` gives any of the three in the shareable form.
  * A period with zero sessions is NOT an error: "you didn't use Claude Code last
  * week" is a legitimate answer, and the prior week still renders.
  */
@@ -1584,9 +1586,9 @@ async function cmdReport(
   json: boolean,
   md: boolean,
   week: string | null | undefined,
+  redact: boolean,
 ): Promise<number> {
   if (week === null) {
-  redact: boolean,
     console.error("error: missing value for --week (expected a YYYY-MM-DD day inside the week).");
     return 2;
   }
@@ -1986,6 +1988,7 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
         port,
         host,
         allowHosts,
+        readOnly: rest.includes("--read-only"),
         refresh: rest.includes("--refresh"),
         open: rest.includes("--open"),
       });

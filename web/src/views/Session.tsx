@@ -241,7 +241,7 @@ export function Session({ id }: { id: string }) {
             onGoToTurn={goToTurn}
           />
         )}
-        {tab === "claude" && <SessionClaude run={claude} />}
+        {tab === "claude" && <SessionClaude run={claude} id={id} />}
       </ViewPanel>
     </>
   );

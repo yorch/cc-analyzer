@@ -47,6 +47,7 @@ import {
   sessionProjectRow,
   shortRootLabeller,
 } from "../project-label.ts";
+import { ReadOnlyNote, useReadOnly } from "../ReadOnlyNote.tsx";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { Seg } from "../Seg.tsx";
@@ -99,6 +100,7 @@ export function Dashboard() {
   const [projectQuery, setProjectQuery] = useHashParam<string>("projects", "");
   const [basisPending, setBasisPending] = useState(false);
   const [basisError, setBasisError] = useState<string | null>(null);
+  const readOnly = useReadOnly();
   const handleCostBasisChange = (next: CostBasis) => {
     if (basisPending || next === data?.costBasis) return;
     setBasisPending(true);
@@ -176,7 +178,15 @@ export function Dashboard() {
               options={["API bill", "Subscription"] as const}
               value={COST_BASIS_LABEL[data.costBasis]}
               onChange={(label) => handleCostBasisChange(LABEL_COST_BASIS[label])}
+              disabled={readOnly !== undefined}
             />
+            {readOnly && (
+              <ReadOnlyNote
+                reason={readOnly}
+                what="Changing this"
+                command={`cc-analyzer cost-basis ${data.costBasis === "api" ? "subscription" : "api"}`}
+              />
+            )}
             {basisError && <span className="cost-basis-error">Couldn’t save: {basisError}</span>}
           </div>
         </div>
@@ -466,6 +476,14 @@ function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
   );
 }
 
+const DIGEST_CONTENTS = ["Full", "Redacted"] as const;
+const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
+  Full: "Full includes project names and paths, skill names, and file and server names in the insights.",
+  Redacted:
+    "Redacted replaces project, skill, MCP server and file names (Project 1, skill-1). " +
+    "It keeps spend, counts, dates and model names.",
+};
+
 /**
  * Compact weekly digest: last complete week at a glance, plus a "copy as
  * markdown" button. The markdown is built client-side with the same bun-free
@@ -477,14 +495,6 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   // Refetch when the hero's cost-basis toggle flips: the digest carries the
   // framing sentence, and the copied markdown must not go out with the old one.
   // `insights: false` keeps first paint cheap — the card below renders no
-const DIGEST_CONTENTS = ["Full", "Redacted"] as const;
-const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
-  Full: "Full includes project names and paths, skill names, and file and server names in the insights.",
-  Redacted:
-    "Redacted replaces project, skill, MCP server and file names (Project 1, skill-1). " +
-    "It keeps spend, counts, dates and model names.",
-};
-
   // finding; only the copied markdown has an insights section, and that pays
   // for the full report at click time.
   const { data, error, loading, retry } = useAsync(
@@ -586,16 +596,6 @@ const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
       )}
       {!isEmptyPeriod(data) && <p className="muted spark-cap">{CORRECTION_CAVEAT}</p>}
       <div className="digest-actions">
-        <button type="button" onClick={copy} disabled={copied === "copying"}>
-          {copied === "copying" ? "Copying…" : "Copy as markdown"}
-        </button>
-        <span className="status" role="status" aria-live="polite">
-          {copied === "copying" && "Building the full report…"}
-          {copied === "ok" && `${contents} digest copied to the clipboard.`}
-          {copied === "failed" && "Couldn’t copy — the browser blocked clipboard access."}
-        </span>
-      </div>
-    </section>
         <Seg
           label="Contents of the copied digest"
           options={DIGEST_CONTENTS}
@@ -606,6 +606,19 @@ const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
           }}
           disabled={copied === "copying"}
         />
+        <button type="button" onClick={copy} disabled={copied === "copying"}>
+          {copied === "copying" ? "Copying…" : "Copy as markdown"}
+        </button>
+        <span className="status" role="status" aria-live="polite">
+          {copied === "copying" && "Building the full report…"}
+          {copied === "ok" && `${contents} digest copied to the clipboard.`}
+          {copied === "failed" && "Couldn’t copy — the browser blocked clipboard access."}
+        </span>
+      </div>
+      <p className="muted digest-contents" aria-live="polite">
+        {DIGEST_CONTENTS_NOTE[contents]}
+      </p>
+    </section>
   );
 }
 
@@ -615,9 +628,6 @@ function StatCards({ data }: { data: StatsResponse }) {
   const dist = data.distribution;
   const st = data.streaks;
   const rr = data.runRate;
-      <p className="muted digest-contents" aria-live="polite">
-        {DIGEST_CONTENTS_NOTE[contents]}
-      </p>
   const sc = data.sidechain;
   return (
     <div className="cards">

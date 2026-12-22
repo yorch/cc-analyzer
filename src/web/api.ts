@@ -43,6 +43,7 @@ import {
   sessionRefs,
   sessionRowById,
 } from "../core/queries.ts";
+import { READ_ONLY_TEXT, type ReadOnlyReason } from "../core/read-only.ts";
 import { type SessionExportFormat, sessionExporter } from "../core/session-export.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
 import { sanitizeFilename } from "../core/session-markdown.ts";
@@ -72,7 +73,7 @@ import {
   whatIfRepricing,
 } from "../core/stats.ts";
 import { buildTranscript } from "../core/transcript.ts";
-import { isLoopbackHost } from "./loopback.ts";
+import { isRemoteRequest } from "./loopback.ts";
 
 // The dashboard/insights lists are filtered client-side, so the server must
 // return more than a top-N slice (else low-spend projects vanish from the
@@ -102,6 +103,8 @@ export interface ApiDeps {
    *  served. `runServe` passes false when bound to a non-loopback host, so a
    *  deliberately network-exposed server stays read-only. Default: true. */
   allowWrites?: boolean;
+  /** `serve --read-only`: refuse the same routes whatever the request looks like. */
+  readOnly?: boolean;
 }
 
 const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
@@ -109,10 +112,6 @@ const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
   html: "text/html; charset=utf-8",
   json: "application/json; charset=utf-8",
 };
-
-const WRITES_DISABLED_MESSAGE =
-  "This action is disabled when the web UI is reached over the network; " +
-  "run `cc-analyzer serve` on 127.0.0.1 and open it on localhost to use it.";
 
 /** Build the JSON API (routes under `/api`). Pure over its db + pricing inputs. */
 export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {}): Hono {
@@ -142,11 +141,15 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     c.json({ error: indexErrorMessage(err, db.filename) || "internal error" }, 500),
   );
 
-  /** `allowWrites` covers the bind address; a request that names a non-loopback
-   *  host (an `--allow-host` proxy in front of a loopback bind) is also remote. */
-  const writesAllowed = (c: Context): boolean => {
-    const host = c.req.header("host");
-    return allowWrites && (host === undefined || isLoopbackHost(host));
+  /** Why this request gets no writes, Claude runs or bulk export, if it doesn't. */
+  const readOnlyReason = (c: Context): ReadOnlyReason | undefined => {
+    if (deps.readOnly) return "flag";
+    if (!allowWrites) return "bind";
+    return isRemoteRequest(c.req.raw.headers) ? "network" : undefined;
+  };
+  const refuseReadOnly = (c: Context): Response | undefined => {
+    const reason = readOnlyReason(c);
+    return reason && c.json({ error: READ_ONLY_TEXT[reason], readOnly: reason }, 403);
   };
 
   /** Gate for routes with side effects: refuse on a network-exposed server, and
@@ -154,7 +157,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
    *  same-origin Origin when one is sent — a cross-site form post can do
    *  neither. Requests with no Origin (curl, scripts) are allowed. */
   const guardWrite = (c: Context): Response | undefined => {
-    if (!writesAllowed(c)) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
+    const refused = refuseReadOnly(c);
+    if (refused) return refused;
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) {
       return c.json({ error: "Content-Type must be application/json" }, 415);
     }
@@ -270,11 +274,15 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // data is untouched. It's safe as a plain, unauthenticated write because the
   // server binds to loopback by default (runServe in server.ts) and is meant
   // for a single local user; the Host-header guard in createApp applies on top.
-  const prefsPayload = (): PrefsResponse => ({
-    costBasis: getCostBasis(),
-    analysisModel: getAnalysisModel(),
-  });
-  api.get("/api/prefs", (c) => c.json(prefsPayload()));
+  const prefsPayload = (c: Context): PrefsResponse => {
+    const readOnly = readOnlyReason(c);
+    return {
+      costBasis: getCostBasis(),
+      analysisModel: getAnalysisModel(),
+      ...(readOnly ? { readOnly } : {}),
+    };
+  };
+  api.get("/api/prefs", (c) => c.json(prefsPayload(c)));
   // PUT is the primary write verb (replacing the whole prefs resource); POST
   // is accepted too since a JSON body handler is trivial to share in Hono and
   // it saves SPA callers from caring which verb to use. Each field is optional
@@ -305,7 +313,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     }
-    return c.json(prefsPayload());
+    return c.json(prefsPayload(c));
   });
 
   api.get("/api/projects", (c) => c.json(listIndexedProjects(db) satisfies IndexedProject[]));
@@ -419,15 +427,6 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return cachedJson(c, "audit", `${fingerprint()}:${today}`, () => signals(today).audit);
   });
 
-  // Weekly digest: one period's usage with deltas against the period before,
-  // plus the current-state insight snapshot (shared with /api/insights through
-  // the memo above, so the two routes assemble those signals once between
-  // them). `insights=0` drops that snapshot — the dashboard card renders none
-  // of it and shouldn't pay for the signal assembly on first paint. `redact=1`
-  // answers with the shareable form instead, findings always included.
-  //
-  // The period is resolved BEFORE the memo, so each ISO week gets its own slot:
-  // two days of the same week share one entry, and asking for an older week
   // One reading of an on/off query param for the export and digest routes. Anything else is
   // refused rather than read as "off": `redact=yes` must never return a private
   // file to someone about to share it.
@@ -437,6 +436,15 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return v === undefined || v === "" || v === "0" || v === "false" ? false : undefined;
   };
 
+  // Weekly digest: one period's usage with deltas against the period before,
+  // plus the current-state insight snapshot (shared with /api/insights through
+  // the memo above, so the two routes assemble those signals once between
+  // them). `insights=0` drops that snapshot — the dashboard card renders none
+  // of it and shouldn't pay for the signal assembly on first paint. `redact=1`
+  // answers with the shareable form instead, findings always included.
+  //
+  // The period is resolved BEFORE the memo, so each ISO week gets its own slot:
+  // two days of the same week share one entry, and asking for an older week
   // doesn't evict the default one. The cost-basis preference rides in the memo
   // KEY rather than being patched over a cached digest: it is baked into the
   // digest (the framing sentence, and the markdown the SPA copies), and
@@ -449,6 +457,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     }
     const today = localDayOfMs(Date.now());
     const period = week ? weekPeriod(week) : lastCompleteWeek(today);
+    const redact = boolParam(c, "redact");
+    if (redact === undefined) return c.json({ error: "redact takes 1/true or 0/false" }, 400);
     const withInsights = c.req.query("insights") !== "0";
     const costBasis = getCostBasis();
     // `week` is a client-supplied (if validated) day, so the slot name is the
@@ -457,8 +467,6 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const body = cachedJson(
       c,
       `report:${period.start}:${redact ? "redacted" : withInsights ? "full" : "light"}`,
-    const redact = boolParam(c, "redact");
-    if (redact === undefined) return c.json({ error: "redact takes 1/true or 0/false" }, 400);
       `${fingerprint()}:${today}:${costBasis}`,
       () =>
         // `knownLabels` is a render aid (one pair per indexed project); the SPA
@@ -661,7 +669,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // then zips and streams as attachment. Mirrors the CLI `export` so the two
   // can't drift; the zip step uses the `zip` CLI available on macOS/Linux.
   api.get("/api/export", async (c) => {
-    if (!writesAllowed(c)) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
+    const refused = refuseReadOnly(c);
+    if (refused) return refused;
     // Single-flight guard to avoid parallel large exports OOMing via /tmp + heap.
     if (isExporting) return c.json({ error: "export already in progress, try again shortly" }, 429);
     const formatRaw = c.req.query("format");
@@ -712,14 +721,6 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json(badBoolParam, 400);
     if (c.req.query("redact") && split)
       return c.json({ error: "redact and split are mutually exclusive" }, 400);
-    // Auth warning for network-exposed export (loopback-only is default; --host 0.0.0.0 disables it)
-    const host = c.req.header("host") ?? "";
-    const isLoopback = host === "" || isLoopbackHost(host);
-    if (!isLoopback) {
-      console.warn(
-        `export requested from non-loopback host ${host} — bulk export contains portfolio data; consider using ?redact=1 or restricting --host`,
-      );
-    }
     const setDownloadHeaders = (): void => {
       const suffix =
         scope.kind === "project"
