@@ -740,6 +740,119 @@ describe("write-route guards", () => {
   });
 });
 
+describe("session references", () => {
+  type Row = { sessionId: string; path: string; ref: string; turns: number };
+  let refClaude: ReturnType<typeof tempClaudeDir>;
+  let refDb: Database;
+  let refApi: ReturnType<typeof createApi>;
+  let rows: Row[];
+
+  const PARENT = "aaaaaaaa-0000-4000-8000-000000000001";
+  const CONT = "bbbbbbbb-0000-4000-8000-000000000002";
+
+  beforeAll(async () => {
+    refClaude = tempClaudeDir("cc-analyzer-refs");
+    const content = (await Bun.file(fixture).text()).replace(
+      /"sessionId":"[^"]*"/g,
+      `"sessionId":"${PARENT}"`,
+    );
+    const put = (project: string, name: string, extra = "") => {
+      mkdirSync(join(refClaude.dir, "projects", project), { recursive: true });
+      writeFileSync(join(refClaude.dir, "projects", project, `${name}.jsonl`), content + extra);
+    };
+    const prompt = (uuid: string) =>
+      `${JSON.stringify({ type: "user", uuid, sessionId: PARENT, timestamp: "2026-07-01T11:00:00Z", message: { role: "user", content: "one more thing" } })}\n`;
+    put("proj-a", PARENT);
+    // A continuation: another file that repeats the parent's session id.
+    put("proj-a", CONT, prompt("c1"));
+    // The same file name again, in another project.
+    put("proj-b", PARENT, prompt("d1") + prompt("d2"));
+    refDb = openDb(":memory:");
+    await reindex(refDb, { pricing });
+    refApi = createApi(refDb, pricing);
+    const res = await refApi.request("/api/sessions/search?q=dev/proj");
+    rows = (await res.json()) as Row[];
+  });
+  afterAll(() => {
+    refDb.close();
+    refClaude.cleanup();
+  });
+
+  test("rows that share a session id each open their own session", async () => {
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map((r) => r.sessionId))).toEqual(new Set([PARENT]));
+    expect(new Set(rows.map((r) => r.ref)).size).toBe(3);
+    // A unique file name is its own reference; only real duplicates get a tag.
+    expect(rows.map((r) => r.ref)).toContain(CONT);
+    for (const row of rows) {
+      const res = await refApi.request(`/api/sessions/${encodeURIComponent(row.ref)}`);
+      const body = (await res.json()) as { ref: string; totals: { turns: number } };
+      expect([row.ref, body.ref, body.totals.turns]).toEqual([row.ref, row.ref, row.turns]);
+    }
+  });
+
+  test("a plain session id keeps working", async () => {
+    const res = await refApi.request(`/api/sessions/${PARENT}`);
+    expect(res.status).toBe(200);
+  });
+
+  test("every session list carries ref", async () => {
+    const get = async (path: string) => (await refApi.request(path)).json();
+    const projectId = ((await get("/api/projects")) as { projectId: string }[])[0]?.projectId ?? "";
+    const id = encodeURIComponent(projectId);
+    const lists = [
+      ((await get("/api/stats")) as { top: Row[] }).top,
+      ((await get("/api/trends")) as { scatter: Row[] }).scatter,
+      ((await get(`/api/projects/${id}/trends`)) as { scatter: Row[] }).scatter,
+      (await get(`/api/projects/${id}/sessions`)) as Row[],
+      (await get(`/api/insights/${id}/sessions`)) as Row[],
+    ];
+    for (const list of lists) {
+      expect(list.length).toBeGreaterThan(0);
+      for (const row of list)
+        expect(rows.find((r) => r.path === row.path)?.ref ?? "").toBe(row.ref);
+    }
+  });
+
+  test("a pasted path opens the indexed session, exact or respelled", async () => {
+    const target = rows.find((r) => r.ref === CONT) as Row;
+    for (const p of [target.path, `~/.claude/projects/proj-a/${CONT}.jsonl`]) {
+      const res = await refApi.request(`/api/sessions/${encodeURIComponent(p)}`);
+      expect(((await res.json()) as { ref: string }).ref).toBe(CONT);
+      const found = await refApi.request(`/api/sessions/search?q=${encodeURIComponent(p)}`);
+      expect(((await found.json()) as Row[])[0]?.ref).toBe(CONT);
+    }
+    // Only indexed rows ever resolve: no arbitrary file is read.
+    const other = await refApi.request(`/api/sessions/${encodeURIComponent(fixture)}`);
+    expect(other.status).toBe(404);
+  });
+
+  test.skipIf(!Bun.which("zip") || !Bun.which("unzip"))(
+    "exporting by ref writes that file, not another with its session id",
+    async () => {
+      const res = await refApi.request(`/api/export?session=${CONT}&format=json&transcript=1`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-disposition")).toContain("-bbbbbbbb-");
+      const zip = join(refClaude.dir, "out.zip");
+      await Bun.write(zip, await res.arrayBuffer());
+      const text = await new Response(Bun.spawn(["unzip", "-p", zip]).stdout).text();
+      expect(text).toContain("one more thing");
+    },
+  );
+
+  test("search reports the uncapped total", async () => {
+    const res = await refApi.request("/api/sessions/search?q=dev/proj&limit=2");
+    expect(await res.json()).toHaveLength(2);
+    expect(res.headers.get("x-total-count")).toBe("3");
+    // The exact hit is counted once, not once as exact and once as fuzzy.
+    const exact = await refApi.request(`/api/sessions/search?q=${PARENT}&limit=2`);
+    expect(await exact.json()).toHaveLength(2);
+    expect(exact.headers.get("x-total-count")).toBe("3");
+    const none = await refApi.request("/api/sessions/search?q=");
+    expect(none.headers.get("x-total-count")).toBe("0");
+  });
+});
+
 describe("response hardening and id decoding", () => {
   test("a literal percent in a session id 404s instead of 500", async () => {
     for (const p of ["/api/sessions/%25", "/api/sessions/%25/transcript"]) {

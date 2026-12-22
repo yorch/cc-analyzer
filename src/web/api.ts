@@ -22,12 +22,15 @@ import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
 import { getAnalysisModel, getCostBasis, setAnalysisModel, setCostBasis } from "../core/prefs.ts";
 import type { PricingTable } from "../core/pricing.ts";
 import {
+  countSearchSessions,
+  indexedSessionById,
   listIndexedProjects,
   listIndexedSessions,
   resolveIndexedProject,
-  type SessionWithProject,
+  type SessionRefRow,
   searchSessions,
-  sessionPathById,
+  sessionBasename,
+  sessionRefs,
   sessionRowById,
 } from "../core/queries.ts";
 import { buildSessionJsonPayload, capTranscript } from "../core/redact.ts";
@@ -183,6 +186,19 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     for (const k of keys.slice(0, Math.max(0, keys.length - max))) cache.delete(k);
   };
 
+  /** Tag rows with `ref`, the string `/api/sessions/:ref` resolves back to
+   *  exactly that row (`sessionId` can repeat across rows). */
+  const withRefs = <T extends { path: string }>(rows: T[]): (T & { ref: string })[] => {
+    const refOf = memo("refs", fingerprint(), () => sessionRefs(db));
+    return rows.map((row) => ({ ...row, ref: refOf(row.path) }));
+  };
+  /** Resolve a client's session reference: whatever `sessionRowById` accepts,
+   *  plus a pasted path that is spelled differently from the indexed one, by its
+   *  file name. Rows come from the index only; no path is read from input. */
+  const resolveSession = (ref: string): SessionRefRow | undefined =>
+    sessionRowById(db, ref) ??
+    (/[\\/]|\.jsonl$/i.test(ref) ? sessionRowById(db, sessionBasename(ref)) : undefined);
+
   // The single-scan usage rollup, shared by /api/analytics and the portfolio
   // signals below (which would otherwise scan the table a second time).
   const rollup = () => memo("rollup", fingerprint(), () => analyticsRollup(db));
@@ -203,9 +219,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.get("/api/stats", (c) => {
     const today = localDayOfMs(Date.now());
     // `today` is part of the key: streaks/run-rate must roll over at midnight.
-    const stats = memo("stats", `${fingerprint()}:${today}`, () =>
-      buildPortfolioStats(db, today, { projectLimit: MAX_PROJECT_ROWS, topLimit: 20 }),
-    );
+    const stats = memo("stats", `${fingerprint()}:${today}`, () => {
+      const s = buildPortfolioStats(db, today, { projectLimit: MAX_PROJECT_ROWS, topLimit: 20 });
+      return { ...s, top: withRefs(s.top) };
+    });
     // costBasis is a display preference read fresh every request (it's not
     // part of buildPortfolioStats — that stays a pure, core-only shape) so
     // flipping it with `cc-analyzer cost-basis` is reflected immediately,
@@ -302,7 +319,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
 
   api.get("/api/insights/:id/sessions", (c) => {
     const p = projectParam(c);
-    return "error" in p ? p.error : c.json(cacheWasteBySession(db, p.id, 200));
+    return "error" in p ? p.error : c.json(withRefs(cacheWasteBySession(db, p.id, 200)));
   });
 
   // Time-series for the trends view: raw daily spend series (also feeds the
@@ -317,7 +334,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       concurrency: concurrency(db),
       errorWeekly: errorRateByWeek(db),
       sidechainDaily: sidechainByDay(db),
-      scatter: sessionScatter(db),
+      scatter: withRefs(sessionScatter(db)),
     })),
   );
 
@@ -399,7 +416,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
 
   api.get("/api/projects/:id/sessions", (c) => {
     const p = projectParam(c);
-    return "error" in p ? p.error : c.json(listIndexedSessions(db, p.id));
+    return "error" in p ? p.error : c.json(withRefs(listIndexedSessions(db, p.id)));
   });
 
   // Project-scoped chart series: burn, model mix, scatter, and distributions.
@@ -411,7 +428,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.get("/api/projects/:id/trends", (c) => {
     const p = projectParam(c);
     if ("error" in p) return p.error;
-    return cachedJson(c, `ptrends:${p.id}`, fingerprint(), () => projectTrends(db, p.id));
+    return cachedJson(c, `ptrends:${p.id}`, fingerprint(), () => {
+      const trends = projectTrends(db, p.id);
+      return { ...trends, scatter: withRefs(trends.scatter) };
+    });
   });
 
   // Files Claude touched across a project's sessions, hottest first.
@@ -428,43 +448,21 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     // Clamp: LIMIT -1 is "unlimited" in SQLite, and huge values are abuse.
     const limit = Number.isInteger(parsed) ? Math.min(Math.max(parsed, 1), 1000) : 100;
     const trimmed = q.trim();
-    if (!trimmed) return c.json([]);
-    // Exact ID lookup: if q is an exact session id, return that session first (DB-derived, no FS read).
-    // Path-like queries are handled as fuzzy search via searchSessions (no direct FS read over HTTP).
-    if (/^[0-9a-f-]{8,}/i.test(trimmed)) {
-      const exact = sessionRowById(db, trimmed);
-      if (exact) {
-        type RawSessionRow = Omit<SessionWithProject, "costEstimated"> & { costEstimated: number };
-        const session = db
-          .query(
-            `SELECT session_id AS sessionId, path, title, project_path AS projectPath, cost_total AS cost, cost_estimated AS costEstimated, (input_tokens + output_tokens) AS ioTokens, (cache_write_5m + cache_write_1h + cache_read) AS cacheTokens, start_time AS startTime, turns, api_calls AS apiCalls, tool_calls AS toolCalls, mtime_ms AS mtimeMs FROM sessions WHERE path = ? LIMIT 1`,
-          )
-          .get(exact.path) as RawSessionRow | undefined;
-        if (session) {
-          // Return exact match first, then supplement with fuzzy results (deduped)
-          const likeResults = searchSessions(db, trimmed, limit - 1);
-          const exactPath = exact.path;
-          const deduped = likeResults.filter((r) => r.path !== exactPath);
-          const mapped: SessionWithProject = {
-            sessionId: session.sessionId,
-            path: session.path,
-            title: session.title,
-            projectPath: session.projectPath,
-            cost: session.cost,
-            costEstimated: session.costEstimated === 1,
-            ioTokens: session.ioTokens,
-            cacheTokens: session.cacheTokens,
-            startTime: session.startTime,
-            turns: session.turns,
-            apiCalls: session.apiCalls,
-            toolCalls: session.toolCalls,
-            mtimeMs: session.mtimeMs,
-          };
-          return c.json([mapped, ...deduped]);
-        }
-      }
+    if (!trimmed) {
+      c.header("X-Total-Count", "0");
+      return c.json([]);
     }
-    return c.json(searchSessions(db, trimmed, limit));
+    // An exact reference (session id, file name or pasted path) comes first, then
+    // the fuzzy matches. Lookups go through the index; no path is read from input.
+    const looksExact = /^[0-9a-f-]{8,}/i.test(trimmed) || /\.jsonl$/i.test(trimmed);
+    const exactPath = looksExact ? resolveSession(trimmed)?.path : undefined;
+    const exact = exactPath ? indexedSessionById(db, exactPath) : undefined;
+    const fuzzy = searchSessions(db, trimmed, limit).filter((r) => r.path !== exactPath);
+    const rows = (exact ? [exact, ...fuzzy] : fuzzy).slice(0, limit);
+    // The body stays a bare array, so the uncapped match count rides in a header.
+    const total = countSearchSessions(db, trimmed, exactPath) + (exact ? 1 : 0);
+    c.header("X-Total-Count", String(total));
+    return c.json(withRefs(rows));
   });
 
   // The index is a disposable cache, so an indexed path can be stale — a
@@ -484,6 +482,9 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return undefined;
     }
   };
+  const sessionNotFound = {
+    error: "session not found in the index; if it is new, run `cc-analyzer index`",
+  };
   const staleIndex = { error: "session file is missing; re-run `cc-analyzer index`" };
 
   // The analysis payload plus a server-computed `insights` sibling: the
@@ -498,8 +499,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const id = c.req.param("id");
     // Indexed lookup only — Web never does direct filesystem path reads from user input (security).
     // CLI supports id|path via resolveSessionSource, but HTTP is DB-derived only to avoid arbitrary file read.
-    const row = sessionRowById(db, id);
-    if (!row) return c.json({ error: "session not found" }, 404);
+    const row = resolveSession(id);
+    if (!row) return c.json(sessionNotFound, 404);
     const resolvedPath = row.path;
     const projectId = row.projectId;
     const parsed = await readSession(resolvedPath);
@@ -511,19 +512,24 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     // The rank depends only on the index, so it memoizes on the fingerprint —
     // flipping between two sessions doesn't rescan the table. The what-if is
     // a pure fold over the handful of models just analyzed; not worth a slot.
-    const rank = memo(`rank:${id}`, fingerprint(), () => sessionCostRank(db, id) ?? null);
+    const rank = memo(
+      `rank:${row.path}`,
+      fingerprint(),
+      () => sessionCostRank(db, row.path) ?? null,
+    );
     capSlots("rank:", MAX_RANK_SLOTS);
     return c.json({
       ...analysis,
       projectId,
+      ref: withRefs([row])[0]?.ref,
       insights: { whatIf: sessionWhatIf(analysis.models, pricing), rank },
     });
   });
 
   api.get("/api/sessions/:id/transcript", async (c) => {
     const rawId = c.req.param("id");
-    const path = sessionPathById(db, rawId);
-    if (!path) return c.json({ error: "session not found" }, 404);
+    const path = resolveSession(rawId)?.path;
+    if (!path) return c.json(sessionNotFound, 404);
     const parsed = await readSession(path);
     if (!parsed) return c.json(staleIndex, 404);
     return c.json(buildTranscript(parsed.events));
@@ -535,8 +541,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // text for external sharing; transcript inclusion is opt-in (size!).
   api.get("/api/sessions/:id/report", async (c) => {
     const id = c.req.param("id");
-    const row = sessionRowById(db, id);
-    if (!row) return c.json({ error: "session not found" }, 404);
+    const row = resolveSession(id);
+    if (!row) return c.json(sessionNotFound, 404);
     const parsed = await readSession(row.path);
     if (!parsed) return c.json(staleIndex, 404);
     const analysis = analyzeSession(parsed.events, pricing, {
@@ -550,7 +556,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const includeTranscript = c.req.query("transcript") === "1";
     const whatIf = sessionWhatIf(analysis.models, pricing);
     const health = inspectSessionHealth(parsed.events, parsed.errors, parsed.coverage);
-    const rank = sessionCostRank(db, id) ?? null;
+    const rank = sessionCostRank(db, row.path) ?? null;
     const costBasis = getCostBasis();
     // The builders cap (and, when redacting, blank) the transcript themselves.
     const rawTranscript = includeTranscript ? buildTranscript(parsed.events) : undefined;
@@ -635,9 +641,13 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         return c.json({ error: "ambiguous project", candidates: m.candidates }, 409);
       scope.projectId = m.id;
     }
-    if (scope.kind === "session" && !sessionRowById(db, scope.idOrPath)) {
-      // Not indexed — allow direct file fallback? Web is DB-derived only (no arbitrary path read), so 404.
-      return c.json({ error: "session not found" }, 404);
+    if (scope.kind === "session") {
+      // Web is DB-derived only (no arbitrary path read), so an unindexed one is a 404.
+      const row = resolveSession(scope.idOrPath);
+      if (!row) return c.json(sessionNotFound, 404);
+      // Hand on the resolved path: the exporter must write this row, not another
+      // one that shares its session id.
+      scope.idOrPath = row.path;
     }
     // Index empty guard for portfolio/project (same as stats/insights).
     if (
@@ -698,7 +708,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
           scope.kind === "project"
             ? `-${scope.projectId.slice(0, 8)}`
             : scope.kind === "session"
-              ? `-${scope.idOrPath.slice(0, 8)}`
+              ? `-${sanitizeFilename(sessionBasename(scope.idOrPath)).slice(0, 8)}`
               : "";
         const privacy = split ? "-split" : redact ? "-redacted" : "";
         const name = `cc-analyzer-export${suffix}${privacy}-${new Date().toISOString().slice(0, 10)}.zip`;
@@ -764,8 +774,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.post("/api/sessions/:id/analyze", async (c) => {
     const refused = guardWrite(c);
     if (refused) return refused;
-    const row = sessionRowById(db, c.req.param("id"));
-    if (!row) return c.json({ error: "session not found" }, 404);
+    const row = resolveSession(c.req.param("id"));
+    if (!row) return c.json(sessionNotFound, 404);
     let body: unknown;
     try {
       body = await c.req.json();
