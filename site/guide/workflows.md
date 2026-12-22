@@ -32,7 +32,9 @@ cc-analyzer report
 
 Portfolio commands read the SQLite index. If the index is empty or stale, run
 `cc-analyzer index` first. `report` summarizes the last complete ISO week by
-default; pass `--week YYYY-MM-DD` for another week.
+default; pass `--week YYYY-MM-DD` for another week. `insights` lists the sessions
+behind each finding with a command to open each one; the web app's Sessions page
+shows the full ranking.
 
 ## Use the local web app
 

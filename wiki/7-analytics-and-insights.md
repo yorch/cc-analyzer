@@ -273,7 +273,9 @@ portfolio-wide: a Bun-free, pure rules engine
 that folds every portfolio signal into a ranked `PortfolioDiagnostic[]` — the
 same `{code, severity, title, evidence, action}` shape, plus optional
 `projectId`/`projectPath` when a finding is scoped to (or points at) one
-project. Input is a single plain-data `PortfolioSignals` object; callers
+project, and `evidenceTargets`: the sessions ranked by the signal the rule read,
+or a named section. The signals and their wording live in the Bun-free
+`src/core/session-signals.ts`, the ranking in `src/core/session-signal-query.ts`. Input is a single plain-data `PortfolioSignals` object; callers
 assemble it with `assemblePortfolioSignals(db, pricing)`
 ([src/core/portfolio-signals.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/portfolio-signals.ts)),
 which bundles `buildPortfolioStats`, `analyticsRollup`, the cache rollups
