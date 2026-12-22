@@ -41,7 +41,7 @@ import { buildDigestMarkdown, isDayString, withoutRenderAids } from "../core/dig
 import { buildWeeklyDigest } from "../core/digest-signals.ts";
 import {
   findProject,
-  findSessionById,
+  findSessionsById,
   listProjects,
   listSessions,
   listSessionsIn,
@@ -58,6 +58,7 @@ import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
 import { reindex } from "../core/indexer.ts";
 import { scanInventories } from "../core/inventory.ts";
 import { parseSessionTree } from "../core/parser.ts";
+import { indexDbPath } from "../core/paths.ts";
 import { buildPortfolioDiagnostics } from "../core/portfolio-diagnostics.ts";
 import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
 import {
@@ -93,6 +94,7 @@ import {
 } from "../core/session-export.ts";
 import { inspectSessionHealth, type SessionHealthReport } from "../core/session-health.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
+import { withTopSessions } from "../core/session-signal-query.ts";
 import { buildSetupAudit } from "../core/setup-audit.ts";
 import {
   analyticsRollup,
@@ -887,8 +889,15 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
   if (ref.endsWith(".jsonl") || ref.includes("/")) {
     return (await Bun.file(ref).exists()) ? await sessionSourceAt(ref) : undefined;
   }
-  const found = await findSessionById(ref, await allSessionRoots());
+  const [found, ...copies] = await findSessionsById(ref, await allSessionRoots());
   if (found) {
+    if (copies.length > 0) {
+      const them = copies.length === 1 ? "another copy" : `${copies.length} other copies`;
+      console.error(
+        `note: this id has ${them}; showing ${singleLine(found.path)}. Pass a path to open another:`,
+      );
+      for (const copy of copies) console.error(`  ${singleLine(copy.path)}`);
+    }
     return {
       path: found.path,
       subagentPaths: found.subagentPaths,
@@ -896,14 +905,22 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
       parentExists: found.parentExists,
     };
   }
-  // The web UI writes `<id>~<tag>` when copies of a session share a file name;
-  // only the index can tell those apart.
-  if (!/~[0-9a-f]{8}$/.test(ref)) return undefined;
+  // Two references only the index can resolve, and both are printed by our own
+  // lists: `<id>~<tag>`, written when copies of a session share a file name, and
+  // a session whose main transcript is gone while its subagents' are left.
+  // Without an index neither can exist, and asking must not create one.
+  if (!existsSync(indexDbPath())) return undefined;
   const db = openDb();
   try {
     const path = sessionRowById(db, ref)?.path;
     const source = path === undefined ? undefined : await sessionSourceAt(path);
-    return source?.parentExists ? source : undefined;
+    if (!source || (!source.parentExists && source.subagentPaths.length === 0)) return undefined;
+    if (!source.parentExists) {
+      console.error(
+        "note: the main transcript of this session is gone; this covers what its subagents left.",
+      );
+    }
+    return source;
   } finally {
     db.close();
   }
@@ -1542,6 +1559,7 @@ function cmdAudit(json: boolean): number {
  * empty index has no signals to diagnose — refuse, like `stats` and `audit`.
  */
 async function cmdInsights(json: boolean): Promise<number> {
+  const costBasis = getCostBasis();
   const db = openDb();
   let diagnostics: ReturnType<typeof buildPortfolioDiagnostics>;
   let known: ReturnType<typeof knownLabelPairs>;
@@ -1556,14 +1574,17 @@ async function cmdInsights(json: boolean): Promise<number> {
     // The what-if signal needs live rates; `loadPricing` serves the cached table
     // (bundled snapshot offline), the same one the index was priced with.
     const { table: pricing } = await loadPricing();
-    diagnostics = buildPortfolioDiagnostics(assemblePortfolioSignals(db, pricing));
+    diagnostics = withTopSessions(
+      db,
+      buildPortfolioDiagnostics(assemblePortfolioSignals(db, pricing), costBasis),
+    );
   } finally {
     db.close();
   }
   console.log(
     json
       ? terminalJson(diagnostics)
-      : renderPortfolioInsights(diagnostics, { color: colorEnabled() }, known),
+      : renderPortfolioInsights(diagnostics, { color: colorEnabled(), costBasis }, known),
   );
   return 0;
 }

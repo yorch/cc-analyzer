@@ -30,6 +30,12 @@ import {
 } from "../core/project-labels.ts";
 import { buildSessionDiagnostics } from "../core/session-diagnostics.ts";
 import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "../core/session-insights.ts";
+import {
+  formatSignalValue,
+  type SessionsEvidence,
+  SIGNAL_INFO,
+  scopeLabel,
+} from "../core/session-signals.ts";
 import { SETUP_AUDIT_CAVEAT, type SetupAudit } from "../core/setup-audit.ts";
 import type {
   BashCommandRow,
@@ -129,13 +135,15 @@ interface FindingLike {
 /**
  * Append a findings block: severity glyph + title, the evidence, then the next
  * action. `project` is the optional middle line the portfolio insights add for
- * project-scoped findings; the other surfaces omit it.
+ * project-scoped findings, `after` the lines they add below the action; the
+ * other surfaces omit both.
  */
 function pushFindings<T extends FindingLike>(
   lines: string[],
   findings: readonly T[],
   options: RenderOptions,
   project?: (finding: T) => string | null | undefined,
+  after?: (finding: T) => string[],
 ): void {
   for (const finding of findings) {
     lines.push(`${finding.severity === "warning" ? "!" : "·"} ${finding.title}`);
@@ -143,7 +151,36 @@ function pushFindings<T extends FindingLike>(
     const scope = project?.(finding);
     if (scope) lines.push(muted(`  Project: ${scope}`, options));
     lines.push(muted(`  Next: ${finding.action}`, options));
+    if (after) lines.push(...after(finding));
   }
+}
+
+/** A session reference as a shell argument. References are file names, nearly
+ *  always a UUID; anything else is quoted so the printed command is safe to paste. */
+const shellArg = (ref: string): string =>
+  /^[\w][\w.~-]*$/.test(ref) ? ref : `'${ref.replaceAll("'", "'\\''")}'`;
+
+/** The sessions a finding rests on, each as a command that opens it. Only the
+ *  first list with sessions in it: the finding names the others in its evidence. */
+function evidenceLines(finding: PortfolioDiagnostic, options: RenderOptions): string[] {
+  const target = finding.evidenceTargets?.find(
+    (t): t is SessionsEvidence => t.kind === "sessions" && (t.top?.length ?? 0) > 0,
+  );
+  if (!target?.top) return [];
+  const scope = scopeLabel(target);
+  const { title } = SIGNAL_INFO[target.signal];
+  const count = target.sessions ?? target.top.length;
+  return [
+    muted(`  ${title}${scope ? ` (${scope})` : ""}, ${target.top.length} of ${count}:`, options),
+    ...target.top.map(
+      (s) =>
+        `    cc-analyzer analyze ${shellArg(s.ref)}  ` +
+        muted(
+          `${formatSignalValue(target.signal, s)} · ${truncate(s.title ?? "(untitled)", 48)}`,
+          options,
+        ),
+    ),
+  ];
 }
 
 function totalTokens(t: TokenCounts): number {
@@ -640,6 +677,8 @@ export function renderPortfolioInsights(
 
   lines.push(reportTitle("cc-analyzer · portfolio insights", options));
   lines.push(muted("Named heuristics over the whole indexed portfolio — not a score.", options));
+  const framingNote = costFramingNote(options.costBasis ?? "api");
+  if (framingNote) lines.push(muted(framingNote, options));
 
   lines.push(`\n${section("Findings", options)}`);
   if (diagnostics.length === 0) {
@@ -661,13 +700,18 @@ export function renderPortfolioInsights(
     // `known` is every indexed project (see `knownLabelPairs`): the findings are
     // a ranked slice, so a twin in another root may not be among them.
     const labelled = labelProjects(scoped, name, (d) => d.claudeDir ?? "", known);
-    pushFindings(lines, diagnostics, options, (d) =>
-      d.projectId ? (d.claudeDir !== undefined ? labelled.label(d) : name(d)) : d.projectPath,
+    pushFindings(
+      lines,
+      diagnostics,
+      options,
+      (d) =>
+        d.projectId ? (d.claudeDir !== undefined ? labelled.label(d) : name(d)) : d.projectPath,
+      (d) => evidenceLines(d, options),
     );
     lines.push(
       muted(
-        `\n${diagnostics.length} of ${ruleCount} rules fired. Drill into sessions with ` +
-          "`cc-analyzer analyze <id>` or the web app (`cc-analyzer serve`).",
+        `\n${diagnostics.length} of ${ruleCount} rules fired. The web app (\`cc-analyzer serve\`) links every ` +
+          "finding to the full list of sessions behind it.",
         options,
       ),
     );
