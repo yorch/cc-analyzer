@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Box, Text, useInput } from "ink";
 import { useMemo, useState } from "react";
-import { formatCount, formatUSD, truncate } from "../../cli/format.ts";
+import { formatCount, formatUSD } from "../../cli/format.ts";
 import {
   PARSE_COVERAGE_MAX_UNPARSED_SHARE,
   PARSE_COVERAGE_MIN_LINES,
@@ -18,9 +18,12 @@ import {
   type ToolUsageRow,
 } from "../../core/stats.ts";
 import { sparkline, weeklySkillSeries } from "../charts.ts";
-import { ScrollRange } from "../components/ui.tsx";
+import { ScrollView } from "../components/ScrollView.tsx";
+import { Lines, ScrollRange } from "../components/ui.tsx";
 import { keyIndex } from "../keys.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
+import { shellBodyRows, shellBodyWidth } from "../shell/AppShell.tsx";
+import { padCells, truncate, truncateStart, wrapText } from "../text.ts";
 import { palette, role } from "../theme.ts";
 
 type Panel = "tools" | "skills" | "subagents" | "reliability";
@@ -53,10 +56,14 @@ const SKILL_SORTS = [
 interface Props {
   db: Database;
   columns: number;
+  /** Terminal rows the shell may fill. */
   rows: number;
   isActive: boolean;
   onBack: () => void;
 }
+
+/** Panel strip + the margin below it. */
+const STRIP_ROWS = 2;
 
 /** Error-rate color by severity. */
 const rateColor = (r: number): string =>
@@ -90,14 +97,17 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
     panel === "tools" ? sortedTools : panel === "skills" ? sortedSkills : subagents;
   const isReliability = panel === "reliability";
 
+  const width = shellBodyWidth(columns);
+  const panelRows = Math.max(1, shellBodyRows(rows) - STRIP_ROWS);
   // The skills panel reserves rows for the adoption detail strip below the
-  // table: a fixed part (top margin + divider + head + sparkline) plus
-  // however many terminal-width lines SKILL_COST_CAVEAT actually wraps to —
-  // a constant undercounted this at narrow widths and let the table overflow.
+  // table: a fixed part (top margin + divider + head + sparkline) plus the
+  // lines SKILL_COST_CAVEAT wraps to at this width.
   const SKILLS_DETAIL_FIXED_ROWS = 4;
-  const caveatRows = Math.ceil(SKILL_COST_CAVEAT.length / Math.max(1, columns));
-  const detailRows = panel === "skills" ? SKILLS_DETAIL_FIXED_ROWS + caveatRows : 0;
-  const pageSize = Math.max(3, rows - 10 - detailRows);
+  const caveatLines = wrapText(SKILL_COST_CAVEAT, width);
+  const detailRows =
+    panel === "skills" && skills.length > 0 ? SKILLS_DETAIL_FIXED_ROWS + caveatLines.length : 0;
+  // Minus the table's own header and range lines.
+  const pageSize = Math.max(3, panelRows - 2 - detailRows);
 
   // Clamp cursor + window: switching panel/sort or shrinking the terminal can
   // leave `sel`/`offset` past the current list's end.
@@ -123,6 +133,7 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
         setSel(0);
         return;
       }
+      if (isReliability) return; // its ScrollView owns the movement keys
       const dir = key.downArrow || input === "j" ? 1 : key.upArrow || input === "k" ? -1 : 0;
       if (dir === 0) return;
       const nextSel = Math.max(0, Math.min(sel + dir, list.length - 1));
@@ -132,14 +143,11 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
     { isActive },
   );
 
-  // Body width minus the rail and 2-char cursor. The skills panel has 6 number
-  // columns, tools 4, the subagents panel just one — so name budgets differ.
-  const nameW =
-    panel === "skills"
-      ? Math.max(10, columns - 52)
-      : panel === "tools"
-        ? Math.max(10, columns - 54)
-        : Math.max(10, columns - 28);
+  // What the 2-cell cursor and the number columns (each with its leading space)
+  // leave: 6 columns on the skills panel, 4 on tools, one on subagents.
+  const numberCells =
+    panel === "skills" ? 8 + 7 + 6 + 7 + 10 + 10 : panel === "tools" ? 9 + 8 + 7 + 8 : 10;
+  const nameW = Math.max(8, width - 2 - numberCells);
   const visible = list.slice(offset, offset + pageSize);
   const sortKey =
     panel === "tools"
@@ -154,7 +162,7 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
 
   return (
     <Box flexDirection="column">
-      <Box>
+      <Text wrap="truncate-end">
         {PANELS.map((p) => (
           <Text key={p} {...(p === panel ? { color: palette.amber } : { color: role.muted })}>
             {" "}
@@ -165,26 +173,28 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
           {" "}
           {/* Comparators are hardcoded descending — no reverse toggle here (unlike
            * the list views' tab/shift-tab sort), so the arrow is constant. */}
-          tab · 1/2/3/4{sortKey ? ` · s sort: ${sortKey} ↓` : ""} · esc menu
+          {sortKey ? `s sort: ${sortKey} ↓ · ` : ""}tab · 1/2/3/4 · esc menu
         </Text>
-      </Box>
+      </Text>
 
       <Box marginTop={1} flexDirection="column">
         {isReliability ? (
-          <ReliabilityPanel rollup={rollup} coverage={coverage} columns={columns} />
+          <ScrollView height={panelRows} isActive={isActive}>
+            <ReliabilityPanel rollup={rollup} coverage={coverage} width={width} />
+          </ScrollView>
         ) : list.length === 0 ? (
           <Text color={role.muted}>Nothing recorded in the index.</Text>
         ) : panel === "tools" ? (
           <>
-            <Text color={role.muted}>
+            <Text color={role.muted} wrap="truncate-end">
               {"  "}
               {"TOOL".padEnd(nameW)} {"USES".padStart(8)} {"ERR".padStart(7)} {"ERR%".padStart(6)}{" "}
               {"SESS".padStart(7)}
             </Text>
             {(visible as ToolUsageRow[]).map((t, i) => (
-              <Text key={t.tool}>
+              <Text key={t.tool} wrap="truncate-end">
                 <Text color={palette.amber}>{cursor(offset + i)} </Text>
-                <Text color={role.body}>{truncate(t.tool, nameW).padEnd(nameW)} </Text>
+                <Text color={role.body}>{padCells(truncate(t.tool, nameW), nameW)} </Text>
                 <Text color={role.cost}>{formatCount(t.uses).padStart(8)}</Text>{" "}
                 <Text color={role.muted}>{formatCount(t.errors).padStart(7)}</Text>{" "}
                 <Text color={rateColor(t.errorRate)}>
@@ -196,17 +206,17 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
           </>
         ) : panel === "skills" ? (
           <>
-            <Text color={role.muted}>
+            <Text color={role.muted} wrap="truncate-end">
               {"  "}
               {"SKILL".padEnd(nameW)} {"INVOC".padStart(7)} {"SESS".padStart(6)}{" "}
               {"PROJ".padStart(5)} {"ERR%".padStart(6)} {"TURN $".padStart(9)}{" "}
               {"SESS $".padStart(9)}
             </Text>
             {(visible as SkillUsageRow[]).map((r, i) => (
-              <Text key={r.name}>
+              <Text key={r.name} wrap="truncate-end">
                 <Text color={palette.amber}>{cursor(offset + i)} </Text>
                 <Text color={offset + i === sel ? palette.amber : role.body}>
-                  {truncate(r.name, nameW).padEnd(nameW)}{" "}
+                  {padCells(truncate(r.name, nameW), nameW)}{" "}
                 </Text>
                 <Text color={role.cost}>{formatCount(r.invocations).padStart(7)}</Text>{" "}
                 <Text color={role.muted}>{formatCount(r.sessions).padStart(6)}</Text>{" "}
@@ -221,14 +231,14 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
           </>
         ) : (
           <>
-            <Text color={role.muted}>
+            <Text color={role.muted} wrap="truncate-end">
               {"  "}
               {"SUBAGENT".padEnd(nameW)} {"SESSIONS".padStart(9)}
             </Text>
             {(visible as NameUsageRow[]).map((r, i) => (
-              <Text key={r.name}>
+              <Text key={r.name} wrap="truncate-end">
                 <Text color={palette.amber}>{cursor(offset + i)} </Text>
-                <Text color={role.body}>{truncate(r.name, nameW).padEnd(nameW)} </Text>
+                <Text color={role.body}>{padCells(truncate(r.name, nameW), nameW)} </Text>
                 <Text color={role.cost}>{formatCount(r.sessions).padStart(9)}</Text>
               </Text>
             ))}
@@ -239,8 +249,8 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
 
       {selSkill && (
         <Box flexDirection="column" marginTop={1}>
-          <Text color={role.muted}>{"─".repeat(Math.max(10, Math.min(columns - 2, 68)))}</Text>
-          <Text>
+          <Text color={role.muted}>{"─".repeat(Math.max(10, Math.min(width, 68)))}</Text>
+          <Text wrap="truncate-end">
             <Text color={palette.amber}>{selSkill.name}</Text>
             <Text color={role.muted}>
               {"  ·  "}first {selSkill.firstUsed ?? "—"} · last {selSkill.lastUsed ?? "—"} ·{" "}
@@ -259,7 +269,7 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
             <Text color={role.muted}> invocations / week</Text>
           </Text>
           {/* Mandatory caveats print VERBATIM — Ink wraps long lines. */}
-          <Text color={role.muted}>{SKILL_COST_CAVEAT}</Text>
+          <Lines lines={caveatLines} />
         </Box>
       )}
     </Box>
@@ -287,11 +297,11 @@ const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
 function ReliabilityPanel({
   rollup,
   coverage,
-  columns,
+  width,
 }: {
   rollup: AnalyticsRollup;
   coverage: ParseCoverageStats;
-  columns: number;
+  width: number;
 }) {
   const { tests, retries, thrash, corrections } = rollup;
   const cov = coverage.summary;
@@ -366,7 +376,7 @@ function ReliabilityPanel({
         <Text key={f.file}>
           <Text color={role.muted}>{"".padEnd(13)}</Text>
           <Text color={role.body}>{String(f.sessions).padStart(3)}× </Text>
-          <Text color={role.muted}>{truncate(f.file, Math.max(16, columns - 22))}</Text>
+          <Text color={role.muted}>{truncateStart(f.file, Math.max(16, width - 18))}</Text>
         </Text>
       ))}
       {thrash.redundantReads > 0 && (

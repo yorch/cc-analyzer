@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Box, Text, useInput } from "ink";
 import { useEffect, useMemo, useState } from "react";
-import { formatCount, formatUSD, truncate } from "../../cli/format.ts";
+import { formatCount, formatUSD } from "../../cli/format.ts";
 import { knownLabelPairs } from "../../cli/known-labels.ts";
 import {
   buildPortfolioDiagnostics,
@@ -26,7 +26,10 @@ import {
 import { WHATIF_CAVEAT } from "../../core/stats-types.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { CachePreview } from "../components/previews.tsx";
-import { MasterDetail, masterWidth } from "../shell/MasterDetail.tsx";
+import { Lines } from "../components/ui.tsx";
+import { shellBodyWidth } from "../shell/AppShell.tsx";
+import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
+import { cells, truncate, truncateLabel, wrapText } from "../text.ts";
 import { gutter, palette, role, selection, VERDICT_COLOR } from "../theme.ts";
 import { type SortField, useSort } from "../useSort.ts";
 
@@ -62,6 +65,8 @@ interface Props {
   onOpenSession: (sessionId: string) => void;
   /** Called on esc from the top-level project list (focus the rail). */
   onBack: () => void;
+  /** Reports whether a project is drilled into, so esc can be labeled right. */
+  onDrill?: (drilled: boolean) => void;
 }
 
 /**
@@ -98,6 +103,7 @@ function InsightsBody({
   isActive,
   onOpenSession,
   onBack,
+  onDrill,
   signals,
 }: Props & { signals: ReturnType<typeof assemblePortfolioSignals> }) {
   // The portfolio signals carry every number this screen shows (cache summary,
@@ -115,6 +121,11 @@ function InsightsBody({
   const whatIf = signals.whatIf;
   const diagnostics = useMemo(() => buildPortfolioDiagnostics(signals), [signals]);
   const [drilled, setDrilled] = useState<ProjectCacheRow | null>(null);
+  const isDrilled = drilled !== null;
+  useEffect(() => {
+    onDrill?.(isDrilled);
+    return () => onDrill?.(false);
+  }, [isDrilled, onDrill]);
   const sessions = useMemo(
     () => (drilled ? cacheWasteBySession(db, drilled.projectId) : []),
     [db, drilled],
@@ -148,54 +159,52 @@ function InsightsBody({
 
   const shownFindings = diagnostics.slice(0, MAX_FINDING_LINES);
   const overflow = diagnostics.length - shownFindings.length;
-  // context-tax + what-if summary lines, plus the compact findings block.
-  // The what-if line carries WHATIF_CAVEAT verbatim, and it wraps — reserve the
-  // wrapped height or the pinned frame overflows.
-  const whatIfLines = whatIfShown(whatIf.summary)
-    ? 1 + Math.ceil(WHATIF_CAVEAT.length / Math.max(20, columns - 6))
-    : 0;
-  const extraLines = 1 + whatIfLines + shownFindings.length + (overflow > 0 ? 1 : 0);
-  const listSize = Math.max(3, pageSize - 1 - extraLines);
+  // Every header line is one row except the mandatory what-if caveat, which
+  // wraps, so its lines are counted. When the header would leave too short a
+  // list, the what-if goes first (number and caveat together), then the
+  // findings: the ranked list is what this screen is for.
+  const width = shellBodyWidth(columns);
+  const caveatLines = wrapText(WHATIF_CAVEAT, width);
+  const taxRows = tax.summary.sessions > 0 ? 1 : 0;
+  const findingRows = shownFindings.length + (overflow > 0 ? 1 : 0);
+  const listRows = pageSize - 1 - taxRows;
+  const showWhatIf =
+    whatIfShown(whatIf.summary) && listRows - findingRows - 1 - caveatLines.length >= MIN_LIST_ROWS;
+  const showFindings = listRows - findingRows >= MIN_LIST_ROWS;
+  const listSize = Math.max(
+    1,
+    listRows - (showWhatIf ? 1 + caveatLines.length : 0) - (showFindings ? findingRows : 0),
+  );
   const wastePct =
     summary.totalCost > 0 ? Math.round((summary.waste / summary.totalCost) * 100) : 0;
 
   const header = (
     <Box flexDirection="column">
-      <FindingLines findings={shownFindings} overflow={overflow} columns={columns} />
-      <Text color={role.muted}>
+      {showFindings && (
+        <FindingLines findings={shownFindings} overflow={overflow} columns={columns} />
+      )}
+      <Text color={role.muted} wrap="truncate-end">
         cache: <Text color={role.body}>{formatUSD(summary.writeCost)}</Text> written ·{" "}
         <Text color={role.cost}>{formatUSD(summary.waste)}</Text> un-amortized · {wastePct}% of
         spend
       </Text>
-      <ContextTaxLine summary={tax.summary} top={tax.byProject[0]} label={taxProjectLabel} />
-      <WhatIfLine summary={whatIf.summary} />
+      <ContextTaxLine
+        summary={tax.summary}
+        top={tax.byProject[0]}
+        label={taxProjectLabel}
+        width={width}
+      />
+      {showWhatIf && <WhatIfLine summary={whatIf.summary} caveatLines={caveatLines} />}
     </Box>
   );
 
-  if (drilled) {
-    return (
-      <Box flexDirection="column">
-        {header}
-        <CacheHitList
-          key={`sessions-${drilled.projectId}`}
-          items={sessions}
-          columns={columns}
-          pageSize={listSize}
-          isActive={isActive}
-          sortFields={SESSION_SORT}
-          filterText={(s) => `${s.title ?? ""} ${s.sessionId ?? ""}`}
-          label={(s) => s.title ?? s.sessionId ?? "(untitled)"}
-          previewTitle={(s) => s.title ?? s.sessionId ?? "(untitled)"}
-          previewHint="↵ open full session"
-          onOpen={(s) => {
-            if (s.sessionId) onOpenSession(s.sessionId);
-          }}
-          onBack={() => setDrilled(null)}
-        />
-      </Box>
-    );
-  }
-
+  // No list means nobody else handles esc.
+  useInput(
+    (_input, key) => {
+      if (key.escape) onBack();
+    },
+    { isActive: isActive && projects.length === 0 },
+  );
   if (projects.length === 0) {
     return (
       <Box flexDirection="column">
@@ -210,26 +219,48 @@ function InsightsBody({
   return (
     <Box flexDirection="column">
       {header}
-      <CacheHitList
-        key="projects"
-        items={projects}
-        columns={columns}
-        pageSize={listSize}
-        isActive={isActive}
-        sortFields={PROJECT_SORT}
-        filterText={projectLabel}
-        label={projectLabel}
-        previewTitle={projectLabel}
-        previewHint="↵ break down this project's sessions"
-        onOpen={setDrilled}
-        onBack={onBack}
-      />
+      {/* Hidden, not unmounted, while drilled in: esc returns to the same row. */}
+      <Box flexDirection="column" display={drilled ? "none" : "flex"}>
+        <CacheHitList
+          items={projects}
+          columns={columns}
+          pageSize={listSize}
+          isActive={isActive && !drilled}
+          sortFields={PROJECT_SORT}
+          filterText={projectLabel}
+          label={projectLabel}
+          previewTitle={projectLabel}
+          previewHint="↵ break down this project's sessions"
+          onOpen={setDrilled}
+          onBack={onBack}
+        />
+      </Box>
+      {drilled && (
+        <CacheHitList
+          key={drilled.projectId}
+          items={sessions}
+          columns={columns}
+          pageSize={listSize}
+          isActive={isActive}
+          sortFields={SESSION_SORT}
+          filterText={(s) => `${s.title ?? ""} ${s.sessionId ?? ""}`}
+          label={(s) => s.title ?? s.sessionId ?? "(untitled)"}
+          previewTitle={(s) => s.title ?? s.sessionId ?? "(untitled)"}
+          previewHint="↵ open full session"
+          onOpen={(s) => {
+            if (s.sessionId) onOpenSession(s.sessionId);
+          }}
+          onBack={() => setDrilled(null)}
+        />
+      )}
     </Box>
   );
 }
 
 /** Header space is scarce: three findings keeps the hit-list usable. */
 const MAX_FINDING_LINES = 3;
+/** Fewest list rows worth showing; the header gives way before the list does. */
+const MIN_LIST_ROWS = 4;
 
 /**
  * Compact portfolio findings (severity glyph + title, warnings first — the
@@ -252,6 +283,7 @@ function FindingLines({
         <Text
           key={`${d.code}:${d.projectId ?? ""}`}
           color={d.severity === "warning" ? role.accent : role.muted}
+          wrap="truncate-end"
         >
           {d.severity === "warning" ? "!" : "·"} {truncate(d.title, Math.max(16, columns - 6))}
         </Text>
@@ -274,19 +306,26 @@ function ContextTaxLine({
   summary,
   top,
   label,
+  width,
 }: {
   summary: ContextTaxSummary;
   top: ContextTaxRow | undefined;
   /** Root-qualified label (see `labelProjects`) so two roots holding the same
    * project path stay distinguishable. */
   label: (row: ContextTaxRow) => string;
+  width: number;
 }) {
   if (summary.sessions === 0) return null;
+  const median = formatCount(Math.round(summary.medianTokens));
+  const rest = ` median · ${formatCount(Math.round(summary.p90Tokens))} p90 tokens before you type`;
+  const intro = " · heaviest ";
+  const room = Math.min(28, width - cells(`context tax: ${median}${rest}${intro}`));
   return (
-    <Text color={role.muted}>
-      context tax: <Text color={role.body}>{formatCount(Math.round(summary.medianTokens))}</Text>{" "}
-      median · {formatCount(Math.round(summary.p90Tokens))} p90 tokens before you type
-      {top ? ` · heaviest ${truncate(label(top), 28)}` : ""}
+    <Text color={role.muted} wrap="truncate-end">
+      context tax: <Text color={role.body}>{median}</Text>
+      {rest}
+      {/* Too little room for a recognizable name is no room. */}
+      {top && room >= 12 ? `${intro}${truncateLabel(label(top), room)}` : ""}
     </Text>
   );
 }
@@ -298,17 +337,16 @@ function ContextTaxLine({
 const whatIfShown = (summary: WhatIfSummary): boolean =>
   Boolean(summary.bestModel) && summary.bestDelta < 0;
 
-function WhatIfLine({ summary }: { summary: WhatIfSummary }) {
-  if (!whatIfShown(summary)) return null;
+function WhatIfLine({ summary, caveatLines }: { summary: WhatIfSummary; caveatLines: string[] }) {
   return (
     <Box flexDirection="column">
-      <Text color={role.muted}>
+      <Text color={role.muted} wrap="truncate-end">
         what-if: all tokens on <Text color={role.body}>{summary.bestModel}</Text> ={" "}
         <Text color={role.cost}>{formatUSD(summary.bestCost)}</Text> vs{" "}
         {formatUSD(summary.actualCost)} actual
       </Text>
       {/* Mandatory caveat: verbatim and wrapping, never truncated. */}
-      <Text color={role.muted}>{WHATIF_CAVEAT}</Text>
+      <Lines lines={caveatLines} />
     </Box>
   );
 }
@@ -345,7 +383,7 @@ function CacheHitList<T extends CacheMetrics>({
   // Dot + waste + ratio budget, plus the verdict word (padded to the longest
   // value, "efficient") and its separating space — the master row's colored
   // dot was color-only, invisible to colorblind users, so the word joins it.
-  const nameW = Math.max(10, masterWidth(columns) - 22 - (VERDICT_WIDTH + 1));
+  const nameW = Math.max(10, masterRowWidth(columns) - (2 + 8 + 1 + 6 + 1 + 2 + VERDICT_WIDTH + 1));
 
   return (
     <MasterDetail
@@ -365,13 +403,13 @@ function CacheHitList<T extends CacheMetrics>({
           renderItem={(r, sel) => {
             const verdict = cacheVerdict(r.ratio);
             return (
-              <Text {...selection(sel)}>
+              <Text wrap="truncate-end" {...selection(sel)}>
                 {gutter(sel)}
                 {formatUSD(r.waste).padStart(8)} {`${r.ratio.toFixed(1)}×`.padStart(6)}{" "}
                 <Text color={sel ? palette.bg : VERDICT_COLOR[verdict]}>
                   ● {verdict.padEnd(VERDICT_WIDTH)}
                 </Text>{" "}
-                {truncate(label(r), nameW)}
+                {truncateLabel(label(r), nameW)}
               </Text>
             );
           }}

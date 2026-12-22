@@ -14,11 +14,23 @@ interface Props {
 }
 
 const DEFAULT_PCT = 40;
+/** Columns the App's own padding takes, both sides. */
+const APP_PADDING = 2;
 
 /** The master pane's column width for a given terminal, so callers can
  * truncate row content to fit rather than letting Ink wrap it. */
 export function masterWidth(columns: number, pct = DEFAULT_PCT): number {
   return Math.max(22, Math.floor((columns * pct) / 100));
+}
+
+/**
+ * Cells a master row may fill: the pane minus its border and padding, or the
+ * whole body on narrow terminals, where the detail pane is hidden.
+ */
+export function masterRowWidth(columns: number): number {
+  return layoutMode(columns) === "narrow"
+    ? Math.max(10, columns - APP_PADDING)
+    : masterWidth(columns) - 2;
 }
 
 /**
@@ -52,7 +64,7 @@ export function MasterDetail({
       >
         {master}
       </Box>
-      <Box flexDirection="column" flexGrow={1}>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1}>
         {detail ?? (emptyDetail ? <Text color={palette.ink3}>{emptyDetail}</Text> : null)}
       </Box>
     </Box>

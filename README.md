@@ -726,10 +726,12 @@ input/result), plus **charts**, **transcript**, and **summary** modes
 
 Navigation is a two-zone focus model. In a list, start typing to **filter**,
 `tab`/`shift-tab` cycles the **sort**, `↑/↓` moves (updating the preview), and
-`enter` drills in. Press `esc` on an empty filter to focus the nav rail, then
+`enter` drills in; closing a session returns to the same row, sort and filter. Press `esc` on an empty filter to focus the nav rail, then
 `↑/↓` (or `1`-`6`) to switch views and `enter`/`→` to return to the list. `?`
 shows the full keybinding cheatsheet; `ctrl-c` quits. The layout is responsive —
-the rail collapses to icons, then to a single pane, on narrow terminals — and
+the rail collapses to icons, then to a single pane, on narrow terminals (below 90
+columns an open session shows its turns and steps one at a time: `→` or `tab`
+opens the steps, `esc` goes back) — and
 requires an interactive terminal (TTY); piped/non-interactive use falls back to a
 hint about the scriptable commands.
 

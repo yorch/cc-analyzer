@@ -3,7 +3,6 @@ import { type ReactNode, useEffect, useState } from "react";
 import { setFilterTyping } from "../inputGuard.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
 import { palette, role } from "../theme.ts";
-import { usePageSize } from "../usePageSize.ts";
 import { Empty, ScrollRange } from "./ui.tsx";
 
 export interface FilterableListProps<T> {
@@ -14,6 +13,7 @@ export interface FilterableListProps<T> {
   onSelect: (item: T) => void;
   /** Called on Escape when the filter is empty (navigate back). */
   onBack: () => void;
+  /** Rows the list may show, excluding its filter line, margin and range line. */
   pageSize?: number;
   isActive?: boolean;
   /** Current sort indicator (e.g. "cost ↓"); shown in the header when provided. */
@@ -25,6 +25,9 @@ export interface FilterableListProps<T> {
   /** Fires with the highlighted item as the cursor/filter moves (live preview). */
   onHighlight?: (item: T | undefined) => void;
 }
+
+/** Fits a 24-row terminal; the App passes the real budget. */
+const DEFAULT_PAGE_SIZE = 15;
 
 /**
  * A scrolling list with an inline substring filter. Printable keys build the
@@ -38,7 +41,7 @@ export function FilterableList<T>({
   renderItem,
   onSelect,
   onBack,
-  pageSize,
+  pageSize = DEFAULT_PAGE_SIZE,
   isActive = true,
   sortLabel,
   onCycleSort,
@@ -48,14 +51,13 @@ export function FilterableList<T>({
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const [offset, setOffset] = useState(0);
-  const autoSize = usePageSize(9);
-  const size = pageSize ?? autoSize;
+  const size = Math.max(1, pageSize);
 
   const q = query.toLowerCase();
   const filtered = q ? items.filter((i) => filterText(i).toLowerCase().includes(q)) : items;
-  // Clamp cursor + window: when `items` shrinks (e.g. a drill-down reuses this
-  // component instance), a stale offset would slice past the end and render
-  // real rows as "(no matches)".
+  // Re-derived on every render: `items` can shrink (a stale offset would slice
+  // past the end and render real rows as "(no matches)") and so can the terminal
+  // (the cursor would be left below the window).
   const { cursor: activeCursor, offset: activeOffset } = clampWindow(
     cursor,
     offset,
@@ -71,11 +73,13 @@ export function FilterableList<T>({
   }, [current]);
 
   // Publish "this filter holds text" so the App's global `/` and `?` shortcuts
-  // stand down while the user is typing a query.
+  // stand down while the user is typing a query. Only the active list speaks:
+  // others stay mounted behind it, holding filters of their own.
   useEffect(() => {
+    if (!isActive) return;
     setFilterTyping(query.length > 0);
     return () => setFilterTyping(false);
-  }, [query]);
+  }, [query, isActive]);
 
   const reset = () => {
     setCursor(0);
@@ -142,7 +146,7 @@ export function FilterableList<T>({
   const visible = filtered.slice(activeOffset, activeOffset + size);
   return (
     <Box flexDirection="column">
-      <Box>
+      <Text wrap="truncate-end">
         <Text color={role.accent}>/ </Text>
         {query ? (
           <Text color={role.body}>{query}</Text>
@@ -158,7 +162,7 @@ export function FilterableList<T>({
             {"  "}· <Text color={palette.amberDim}>{sortLabel}</Text>
           </Text>
         )}
-      </Box>
+      </Text>
       <Box flexDirection="column" marginTop={1}>
         {visible.length === 0 ? (
           <Empty label="(no matches)" />

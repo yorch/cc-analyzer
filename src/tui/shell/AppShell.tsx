@@ -1,6 +1,8 @@
 import { Box, Text } from "ink";
 import type { ReactNode } from "react";
 import { VERSION } from "../../core/version.ts";
+import { KeyBar } from "../components/ui.tsx";
+import { cells, truncateStart } from "../text.ts";
 import { palette } from "../theme.ts";
 import { type LayoutMode, layoutMode } from "../useTermSize.ts";
 
@@ -29,6 +31,20 @@ interface Props {
   children: ReactNode;
 }
 
+/** Fixed rail widths, border, padding and margin included. */
+const RAIL_WIDTH: Record<LayoutMode, number> = { full: 16, compact: 6, narrow: 0 };
+
+/** Columns the body may fill beside the rail, inside the App's padding. */
+export const shellBodyWidth = (columns: number): number =>
+  Math.max(10, columns - 2 - RAIL_WIDTH[layoutMode(columns)]);
+
+/**
+ * Rows left for the body: the terminal minus the App's padding (2), the title
+ * bar, the body's top margin and the key bar with its margin. Every one of those
+ * is a single line whatever the width, so this is exact.
+ */
+export const shellBodyRows = (rows: number): number => Math.max(1, rows - 6);
+
 /**
  * The persistent app chrome: title bar · breadcrumb · nav rail · key bar.
  *
@@ -37,7 +53,9 @@ interface Props {
  * title bar and key bar always on screen and stops the frame from ever growing
  * taller than the viewport (which would make the terminal scroll the header
  * off the top). The caller sizes the scrollable list via `pageSize` so content
- * fits without relying on the clip.
+ * fits without relying on the clip. Content that does overflow is clipped at the
+ * bottom: it sits in a box that does not shrink, because Ink would otherwise
+ * squeeze its rows on top of each other.
  */
 export function AppShell({
   breadcrumb,
@@ -54,29 +72,42 @@ export function AppShell({
   const mode = layoutMode(columns);
   return (
     <Box flexDirection="column" height={Math.max(1, rows - 2)} overflow="hidden">
-      <TitleBar breadcrumb={breadcrumb} />
-      {notice ? <Text color={palette.amberDim}>◇ {notice}</Text> : null}
-      {lede}
+      <TitleBar breadcrumb={breadcrumb} width={columns - 2} />
+      {notice ? (
+        <Box flexShrink={0}>
+          <Text color={palette.amberDim} wrap="truncate-end">
+            ◇ {notice}
+          </Text>
+        </Box>
+      ) : null}
+      {lede ? <Box flexShrink={0}>{lede}</Box> : null}
       <Box marginTop={1} flexGrow={1} overflow="hidden">
         {mode !== "narrow" && (
           <NavRail entries={entries} active={active} mode={mode} focused={railFocused} />
         )}
         <Box flexDirection="column" flexGrow={1} overflow="hidden">
-          {children}
+          <Box flexDirection="column" flexShrink={0}>
+            {children}
+          </Box>
         </Box>
       </Box>
-      <KeyBar hints={keyHints} />
+      <KeyBar hints={keyHints} width={columns - 2} />
     </Box>
   );
 }
 
-function TitleBar({ breadcrumb }: { breadcrumb: string }) {
+function TitleBar({ breadcrumb, width }: { breadcrumb: string; width: number }) {
+  const name = `◆ cc-analyzer v${VERSION}`;
   return (
-    <Box justifyContent="space-between">
-      <Text bold color={palette.amber}>
-        ◆ cc-analyzer <Text color={palette.ink3}>v{VERSION}</Text>
+    <Box justifyContent="space-between" flexShrink={0} height={1}>
+      <Box flexShrink={0}>
+        <Text bold color={palette.amber}>
+          ◆ cc-analyzer <Text color={palette.ink3}>v{VERSION}</Text>
+        </Text>
+      </Box>
+      <Text color={palette.ink3}>
+        {truncateStart(breadcrumb, Math.max(0, width - cells(name) - 2))}
       </Text>
-      <Text color={palette.ink3}>{breadcrumb}</Text>
     </Box>
   );
 }
@@ -97,6 +128,7 @@ function NavRail({
     <Box
       flexDirection="column"
       flexShrink={0}
+      width={RAIL_WIDTH[mode] - 1}
       borderStyle="single"
       borderColor={focused ? palette.amber : palette.line}
       borderTop={false}
@@ -110,22 +142,17 @@ function NavRail({
         const fg = on ? palette.bg : palette.ink2;
         const marker = on && focused ? "❯" : " ";
         return (
-          <Text key={e.key} color={fg} backgroundColor={on ? palette.amber : undefined}>
+          <Text
+            key={e.key}
+            wrap="truncate-end"
+            color={fg}
+            backgroundColor={on ? palette.amber : undefined}
+          >
             {marker} {e.icon}
             {compact ? "" : ` ${e.label}`}
           </Text>
         );
       })}
-    </Box>
-  );
-}
-
-function KeyBar({ hints }: { hints: string }) {
-  return (
-    <Box marginTop={1}>
-      <Text color={palette.ink3}>
-        {hints} · <Text color={palette.amberDim}>?</Text> help · ctrl-c quit
-      </Text>
     </Box>
   );
 }
