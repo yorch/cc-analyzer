@@ -27,11 +27,11 @@
   },
   "dependencies": {
     "@plausible-analytics/tracker": "0.4.6",
-    "hono": "4.13.3",
+    "hono": "4.13.27",
     "ink": "7.1.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@changesets/changelog-github": "1.0.0",
@@ -46,7 +46,7 @@
     "ink-testing-library": "4.0.0",
     "react-devtools-core": "7.0.1",
     "typescript": "7.0.2",
-    "vite": "8.2.1",
+    "vite": "8.4.5",
     "vite-plugin-singlefile": "2.3.3"
   }
 }
