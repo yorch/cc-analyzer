@@ -205,6 +205,7 @@ function signals(over: Overrides = {}): PortfolioSignals {
     rollup: {
       tools: [],
       skills: [],
+      slashCommands: [],
       subagents: [],
       bash: [],
       tests: { runs: 0, failures: 0, sessions: 0, failureRate: 0, ...over.tests },
@@ -535,6 +536,12 @@ describe("error-rate-rising", () => {
     );
     expect(f?.severity).toBe("warning");
     expect(f?.evidence).toContain("(1,500 calls)");
+  });
+  test("a week that sorts wrongly cannot make the gap fill run forever", () => {
+    const rows = [flatWeeks(1, 500, 5)[0], { ...flatWeeks(1, 500, 5)[0], week: "9999-12-27" }];
+    expect(codes(signals({ errorWeekly: rows as ReturnType<typeof flatWeeks> }))).not.toContain(
+      "error-rate-rising",
+    );
   });
   test("stays quiet with fewer than 8 full weeks of history", () => {
     const short = [...flatWeeks(3, 500, 5), ...flatWeeks(5, 500, 15, 3)];

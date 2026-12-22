@@ -223,6 +223,9 @@ const tok = (value: number): string => Math.round(value).toLocaleString("en-US")
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** A century of weeks: far past any real portfolio, only a stop for the fill. */
+const MAX_ERROR_WEEKS = 5_300;
+
 /** Ascending weekly rows, gaps zero-filled (a quiet week is a real week of zero
  * calls, not a missing one, otherwise "last 4 weeks" would span a longer
  * period), with the newest row dropped only when it is the current week. When
@@ -233,7 +236,12 @@ function fullErrorWeeks(rows: ErrorWeekRow[], today: string | undefined): ErrorW
   if (!first || !last) return [];
   const byWeek = new Map(rows.map((r) => [r.week, r]));
   const filled: ErrorWeekRow[] = [];
-  for (let week = first.week; week <= last.week; week = shiftDay(week, 7)) {
+  // Bounded: a week string outside four-digit years never sorts past `last`.
+  for (
+    let week = first.week;
+    week <= last.week && filled.length < MAX_ERROR_WEEKS;
+    week = shiftDay(week, 7)
+  ) {
     filled.push(byWeek.get(week) ?? { week, toolCalls: 0, errors: 0, errorRate: 0 });
   }
   const newestIsCurrent = today === undefined || last.week >= weekOf(today);

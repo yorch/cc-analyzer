@@ -76,16 +76,22 @@ export const REDACT_KEPT_RECORD_KEYS: ReadonlySet<string> = new Set([
   "permissionModes",
 ]);
 
-/** Records keyed by free text (command heads…): emptied wholesale. */
+/** Records keyed by free text (command heads, file paths…): emptied wholesale. */
 export const REDACT_DROPPED_KEYS: ReadonlySet<string> = new Set([
   "bashCommands",
   "bashErrors",
   "commandHeads",
   "commandHeadErrors",
+  "rereadCounts",
 ]);
 
 /** Records keyed by user-authored skill names: keys become `skill-N`. */
-const SKILL_RECORD_KEYS: ReadonlySet<string> = new Set(["skills", "skillErrors", "skillTurnCosts"]);
+const SKILL_RECORD_KEYS: ReadonlySet<string> = new Set([
+  "skills",
+  "skillErrors",
+  "skillTurnCosts",
+  "slashCommands",
+]);
 
 /** Object keys removed outright (full tool input/result bodies). */
 const OMITTED_KEYS: ReadonlySet<string> = new Set(["detail"]);

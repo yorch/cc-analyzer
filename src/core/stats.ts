@@ -1425,6 +1425,7 @@ export function analyticsRollup(
     skills_json: string | null;
     skill_errors_json: string | null;
     skill_turn_costs_json: string | null;
+    slash_commands_json: string | null;
     subagents_json: string | null;
     commands_json: string | null;
     command_errors_json: string | null;
@@ -1446,7 +1447,7 @@ export function analyticsRollup(
         COALESCE(interruption_turns, 0) AS interruptionTurnsN,
         reread_files_json,
         tools_json, tool_errors_json, skills_json, skill_errors_json,
-        skill_turn_costs_json,
+        skill_turn_costs_json, slash_commands_json,
         subagents_json, commands_json, command_errors_json, retries_json,
         permission_modes_json, stop_reasons_json, turn_depths_json,
         versions_json, branches_json
@@ -1490,6 +1491,7 @@ export function analyticsRollup(
     return a;
   };
 
+  const slashAcc = new Map<string, { sessions: number; lastUsed: string | null }>();
   const subagentFreq = new Map<string, number>();
   const bashAcc = new Map<string, { uses: number; errors: number; sessions: number }>();
   // Distinct heads repeat across sessions — classify each once.
@@ -1568,6 +1570,13 @@ export function analyticsRollup(
       const a = skillOf(name);
       a.attributedTurns += v.turns ?? 0;
       a.attributedCost += v.cost ?? 0;
+    }
+
+    for (const name of Object.keys(parseJson<Record<string, number>>(r.slash_commands_json, {}))) {
+      const a = slashAcc.get(name) ?? { sessions: 0, lastUsed: null };
+      a.sessions += 1;
+      if (r.day && (a.lastUsed === null || r.day > a.lastUsed)) a.lastUsed = r.day;
+      slashAcc.set(name, a);
     }
 
     for (const name of new Set(parseJson<string[]>(r.subagents_json, []))) {
@@ -1691,6 +1700,9 @@ export function analyticsRollup(
           .sort((x, y) => (x.day < y.day ? -1 : 1)),
       }))
       .sort((a, b) => b.invocations - a.invocations),
+    slashCommands: [...slashAcc.entries()]
+      .map(([name, a]) => ({ name, ...a }))
+      .sort((a, b) => b.sessions - a.sessions),
     subagents: [...subagentFreq.entries()]
       .map(([name, sessions]) => ({ name, sessions }))
       .sort((a, b) => b.sessions - a.sessions),

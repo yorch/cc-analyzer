@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   skills_json TEXT,
   skill_errors_json TEXT,
   skill_turn_costs_json TEXT,
+  slash_commands_json TEXT,
   subagents_json TEXT,
   turn_depths_json TEXT,
   permission_modes_json TEXT,
@@ -206,7 +207,15 @@ CREATE TABLE IF NOT EXISTS reanalyze_keys (
 // analysis releasing its in-run claims, local-day bucketing through the shared
 // helper, bundled prices backing ids the remote table dropped); rows indexed
 // under v22 are stale and unchanged files would never revisit them.
-export const SCHEMA_VERSION = "23";
+// v24: adds `slash_commands_json` (prompt-type slash commands the user typed,
+// which the setup audit reads as proof a skill is in use) and re-derives rows
+// whose stored numbers changed: only human prompts open a turn, command heads
+// no longer hold heredoc bodies / comments / assignments, `first_prompt_tokens`
+// skips error stubs and is read before the cross-file claim check, notebook
+// edits count as files touched, test detection sees through wrappers, a
+// `/rename` title wins, `unknown_events` no longer counts bookkeeping records,
+// and an implausible timestamp no longer yields a `day`.
+export const SCHEMA_VERSION = "24";
 
 /**
  * Open (and migrate) the index database. The index is a disposable cache — it

@@ -339,3 +339,47 @@ describe("buildSessionDiagnostics · repeated-file-reads chain scope", () => {
     ).toBeUndefined();
   });
 });
+
+test("a file with a path longer than a step summary is still named with its reads", () => {
+  const path = `/p/${"deep/".repeat(40)}file.ts`;
+  const events: SessionEvent[] = [prompt("u1", 0)];
+  for (let i = 0; i < 4; i++) {
+    events.push(
+      assistantEvent({
+        uuid: `a${i}`,
+        timestamp: at(1, i),
+        content: [toolUseBlock(`t${i}`, "Read", { file_path: path })],
+      }),
+    );
+  }
+  const found = buildSessionDiagnostics(analyzeSession(events, pricing)).find(
+    (d) => d.code === "repeated-file-reads",
+  );
+  expect(found?.evidence).toContain(`${path} (4 reads)`);
+});
+
+test("an untimed pre-compaction call is not read as the post-compaction refill", () => {
+  const usage = (input: number) => ({ input_tokens: input, output_tokens: 1 });
+  const analysis = analyzeSession(
+    [
+      prompt("u1", 0),
+      assistant("a", 1, usage(90_000)),
+      assistantEvent({
+        uuid: "x",
+        timestamp: undefined as unknown as string,
+        usage: usage(95_000),
+      }),
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        timestamp: at(3),
+        compactMetadata: { trigger: "auto", preTokens: 100_000 },
+      } as unknown as SessionEvent,
+      assistant("b", 4, usage(20_000)),
+    ],
+    pricing,
+  );
+  expect(buildSessionDiagnostics(analysis).map((d) => d.code)).not.toContain(
+    "post-compaction-refill",
+  );
+});

@@ -29,16 +29,18 @@ export interface ParseResult {
 interface LineOutcome {
   event?: SessionEvent;
   error?: ParseError;
-  /** True when the line was kept only as a tolerant "unknown" event — either a
-   * known type whose schema drifted, or a type this parser doesn't know. */
+  /** True when the line was kept only as a tolerant "unknown" event that may
+   * hold data the metrics need (see `ParseCoverage.unknownEvents`). */
   unknown?: boolean;
+  /** True for an unrecognized type that carries no message or usage. */
+  bookkeeping?: boolean;
   /** False only for blank lines, which are not content. */
   counted?: boolean;
 }
 
 /** A zeroed coverage accumulator; `countLine` folds each outcome into it. */
 function newCoverage(): ParseCoverage {
-  return { lines: 0, parseErrors: 0, unknownEvents: 0 };
+  return { lines: 0, parseErrors: 0, unknownEvents: 0, bookkeepingEvents: 0 };
 }
 
 /**
@@ -50,7 +52,8 @@ function newCoverage(): ParseCoverage {
 function countLine(coverage: ParseCoverage, outcome: LineOutcome): void {
   if (!outcome.counted) return;
   coverage.lines += 1;
-  if (outcome.unknown) coverage.unknownEvents += 1;
+  if (outcome.bookkeeping) coverage.bookkeepingEvents += 1;
+  else if (outcome.unknown) coverage.unknownEvents += 1;
   else if (outcome.error) coverage.parseErrors += 1;
 }
 
@@ -101,7 +104,12 @@ function parseLineOutcome(raw: string, line: number): LineOutcome {
 
   const fallback = unknownEventSchema.safeParse(json);
   if (fallback.success) {
-    return { counted: true, unknown: true, event: fallback.data as SessionEvent };
+    const carriesData = "message" in fallback.data || "usage" in fallback.data;
+    return {
+      counted: true,
+      ...(carriesData ? { unknown: true } : { bookkeeping: true }),
+      event: fallback.data as SessionEvent,
+    };
   }
   // Valid JSON but not an object (`null`, a number, a string…): downstream
   // consumers assume property access is safe, so record it as an error.
@@ -302,6 +310,7 @@ async function advance(cursor: Cursor): Promise<void> {
       lines: cursor.partial.lines + 1,
       parseErrors: cursor.partial.parseErrors + 1,
       unknownEvents: cursor.partial.unknownEvents,
+      bookkeepingEvents: cursor.partial.bookkeepingEvents,
     };
     cursor.onError?.({
       line: 0,
@@ -422,6 +431,7 @@ export async function* streamSessionTree(
     coverage.lines += cursor.coverage.lines;
     coverage.parseErrors += cursor.coverage.parseErrors;
     coverage.unknownEvents += cursor.coverage.unknownEvents;
+    coverage.bookkeepingEvents += cursor.coverage.bookkeepingEvents;
   }
   return coverage;
 }

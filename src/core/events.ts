@@ -129,6 +129,13 @@ export const aiTitleEventSchema = z.looseObject({
 });
 export type AiTitleEvent = z.infer<typeof aiTitleEventSchema>;
 
+/** The name the user gave the session (`/rename`); it outranks `ai-title`. */
+export const customTitleEventSchema = z.looseObject({
+  type: z.literal("custom-title"),
+  sessionId: z.string().optional(),
+  customTitle: z.string().default(""),
+});
+
 export const lastPromptEventSchema = z.looseObject({
   type: z.literal("last-prompt"),
   sessionId: z.string().optional(),
@@ -163,6 +170,7 @@ export const schemaByType: Record<string, z.ZodType> = {
   user: userEventSchema,
   system: systemEventSchema,
   "ai-title": aiTitleEventSchema,
+  "custom-title": customTitleEventSchema,
   "last-prompt": lastPromptEventSchema,
   "permission-mode": permissionModeEventSchema,
   "file-history-snapshot": fileHistorySnapshotEventSchema,
@@ -185,11 +193,15 @@ export type SessionEvent =
  * - `lines`: non-empty lines seen (blank lines are not content).
  * - `parseErrors`: lines that produced NO event — invalid JSON, or valid JSON
  *   that isn't an object. Their content is genuinely lost.
- * - `unknownEvents`: lines kept as a tolerant "unknown" event. This merges the
- *   two tolerant cases — a KNOWN `type` whose Zod schema no longer validates
- *   (schema drift) and a `type` this parser has never heard of — because they
- *   are the same actionable signal ("this build doesn't fully understand this
- *   file") and the index stores one column per counter.
+ * - `unknownEvents`: lines kept as a tolerant "unknown" event that may hold
+ *   data the metrics need: a KNOWN `type` whose Zod schema no longer validates
+ *   (schema drift), or an unrecognized `type` that carries a `message` or
+ *   `usage`. One counter, because both are the same actionable signal ("this
+ *   build doesn't fully understand this file").
+ * - `bookkeepingEvents`: lines of an unrecognized `type` with neither. Claude
+ *   Code keeps adding such records (`queue-operation`, `call-started`, …) and
+ *   nothing here would read them, so they are counted but never treated as
+ *   drift: an alarm that is always on would hide the real one.
  *
  * Lives here rather than in `parser.ts` so `analyze.ts` (and through it the web
  * SPA, which type-imports `SessionAnalysis`) can name the shape without pulling
@@ -199,6 +211,7 @@ export interface ParseCoverage {
   lines: number;
   parseErrors: number;
   unknownEvents: number;
+  bookkeepingEvents: number;
 }
 
 /**
@@ -217,13 +230,94 @@ export interface AgentMeta {
 }
 
 /**
+ * The usable blocks of a message's `content`. A schema-drifted event survives
+ * parsing with whatever shape it had, so every consumer reads blocks through
+ * here: a string or missing content yields none, and a `null` or scalar entry
+ * is skipped instead of being dereferenced.
+ */
+export function contentBlocks(content: unknown): ContentBlock[] {
+  if (!Array.isArray(content)) return [];
+  return content.filter((b): b is ContentBlock => typeof b === "object" && b !== null);
+}
+
+/** A field that should hold text, or "" when it drifted to another type. */
+export const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/** The text a user event opens with: its string content or first text block. */
+function leadingText(e: UserEvent): string {
+  const content = (e as { message?: { content?: unknown } }).message?.content;
+  if (typeof content === "string") return content.trimStart();
+  const first = contentBlocks(content).find((b) => b.type === "text") as { text?: unknown };
+  return textOf(first?.text).trimStart();
+}
+
+/**
+ * Built-in slash commands that act on Claude Code itself and send the model
+ * nothing. Prompt-type commands (`/review`, `/init`, skills, custom commands)
+ * are deliberately absent: a name missing from this list opens a turn, so a new
+ * built-in is overcounted rather than a real request being swallowed.
+ */
+const LOCAL_COMMANDS: ReadonlySet<string> = new Set(
+  (
+    "add-dir agents allowed-tools app bashes branch bug btw checkpoint chrome clear color compact " +
+    "config context continue copy cost desktop diff doctor effort exit export extra-usage fast " +
+    "feedback focus help hooks ide install-github-app install-slack-app keybindings login logout " +
+    "marketplace mcp memory mobile model new output-style passes permissions plugin plugins " +
+    "privacy-settings quit rc release-notes reload-plugins remote-control remote-env rename reset " +
+    "resume rewind sandbox settings skills stats status stickers tasks terminal-setup theme tui " +
+    "upgrade usage vim voice"
+  ).split(" "),
+);
+
+const COMMAND_NAME = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/;
+
+/** The slash command a user event records (`/deploy` → `deploy`), if any. */
+export function slashCommandName(e: UserEvent): string | undefined {
+  const text = leadingText(e);
+  if (!text.startsWith("<command-name>") && !text.startsWith("<command-message>")) return undefined;
+  return COMMAND_NAME.exec(text)?.[1];
+}
+
+/** `origin.kind` values Claude Code stamps on user records nobody typed. Other
+ * unfamiliar kinds are not evidence of that, so they still open a turn. */
+const MACHINE_ORIGINS: ReadonlySet<string> = new Set(["task-notification", "peer"]);
+
+/**
+ * What a user-role record nobody addressed to the model is, or undefined for
+ * anything else. Claude Code writes these with no `isMeta` flag: the echo of a
+ * local-only command (`/exit`, `!ls`), that command's captured output, and
+ * background-task notifications. The value doubles as the transcript label.
+ */
+export function machineRecordLabel(e: UserEvent): string | undefined {
+  const text = leadingText(e);
+  const origin = (e as { origin?: { kind?: unknown } | null }).origin?.kind;
+  if (text.startsWith("<task-notification>") || text.startsWith("[SYSTEM NOTIFICATION")) {
+    return "Task notification";
+  }
+  if (typeof origin === "string" && MACHINE_ORIGINS.has(origin)) {
+    return origin === "peer" ? "Agent message" : "Task notification";
+  }
+  if (/^<(?:local-command|bash)-std(?:out|err)>/.test(text)) return "Command output";
+  if (text.startsWith("<bash-input>")) return "Local command";
+  // Prompt-type commands lead with <command-message>, so a custom command that
+  // reuses a built-in's name is still recognized as a prompt.
+  if (text.startsWith("<command-name>") && LOCAL_COMMANDS.has(slashCommandName(e) ?? "")) {
+    return "Local command";
+  }
+  return undefined;
+}
+
+/**
  * A user event starts a new turn only if it is a genuine prompt. Shared by the
  * analyzer and the transcript builder so turn boundaries never diverge between
  * them (a *turn* = one genuine prompt plus its assistant/tool loop).
  *
  * Not a genuine prompt when:
  * - it's a sidechain (subagent) task prompt — belongs to the enclosing turn;
- * - it's system-injected (`isMeta`: caveats, command stdout, reminders);
+ * - it's system-injected (`isMeta`: caveats, reminders);
+ * - it's a local command, its output, or a task notification
+ *   (`machineRecordLabel`): work a notification triggers belongs to the turn
+ *   already open, while prompt-type slash commands do open one;
  * - it's the machine-written post-compaction summary (`isCompactSummary`) —
  *   the interrupted turn continues after it, the user typed nothing;
  * - it carries only `tool_result` blocks (a loop continuation).
@@ -235,11 +329,15 @@ export function isRealPrompt(e: UserEvent): boolean {
   if (e.isSidechain === true) return false;
   if (e.isMeta === true) return false;
   if (e.isCompactSummary === true) return false;
+  if (machineRecordLabel(e) !== undefined) return false;
   const content = (e as { message?: { content?: unknown } }).message?.content;
   if (typeof content === "string") return true;
   // A schema-drifted event kept as a tolerant unknown can carry any shape.
   if (!Array.isArray(content)) return false;
-  return content.some((b) => (b as ContentBlock | null)?.type !== "tool_result");
+  return (
+    content.some((b) => typeof b === "string") ||
+    contentBlocks(content).some((b) => b.type !== "tool_result")
+  );
 }
 
 /** Narrow a tolerant event to a structurally usable assistant event: `message`
@@ -285,8 +383,8 @@ function hasInterruptionContent(content: UserEvent["message"]["content"] | unkno
   if (!Array.isArray(content)) return false;
   return content.some((item) => {
     if (typeof item === "string") return isInterruptionMarker(item);
-    const block = item as { type?: string; text?: string; content?: unknown };
-    if (block?.type === "text") return isInterruptionMarker(block.text ?? "");
+    const block = item as { type?: string; text?: unknown; content?: unknown };
+    if (block?.type === "text") return isInterruptionMarker(textOf(block.text));
     if (block?.type === "tool_result") return hasInterruptionContent(block.content);
     return false;
   });

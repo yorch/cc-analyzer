@@ -5,6 +5,8 @@
  * TUI turn views and by `analyze --json`.
  */
 
+import { textOf } from "./events.ts";
+
 export type StepKind =
   | "note" // assistant narration text
   | "thinking" // reasoning marker
@@ -72,10 +74,8 @@ export function resultToText(content: unknown): string {
     return content
       .map((b) => {
         if (typeof b === "string") return b;
-        const block = b as { type?: string; text?: string };
-        if (block.type === "text") return block.text ?? "";
-        if (block.type === "image") return "[image]";
-        return block.text ?? "";
+        const block = b as { type?: string; text?: unknown } | null;
+        return block?.type === "image" ? "[image]" : textOf(block?.text);
       })
       .join("\n");
   }

@@ -735,3 +735,59 @@ describe("buildContextGrowth", () => {
     expect(buildContextGrowth(analyzeSession([], pricing)).totalTokens).toBe(0);
   });
 });
+
+describe("zero-token error stubs", () => {
+  const stub = (id: string, second: number) =>
+    assistantEvent({
+      uuid: id,
+      timestamp: ts(second),
+      model: "<synthetic>",
+      usage: { input_tokens: 0, output_tokens: 0 },
+    });
+  const real = [
+    prompt("u1", 0, "go"),
+    assistant("a", 1, { input_tokens: 140_000, output_tokens: 10 }),
+    assistant("b", 3, { input_tokens: 141_000, output_tokens: 10 }),
+    assistant("c", 5, { input_tokens: 142_000, output_tokens: 10 }),
+  ];
+
+  test("a stub changes neither the context series nor the attributed growth", () => {
+    const clean = analyzeSession(real, pricing);
+    const withStub = analyzeSession([...real.slice(0, 3), stub("s", 4), ...real.slice(3)], pricing);
+    expect(buildContextSeries(withStub).points).toEqual(buildContextSeries(clean).points);
+    expect(buildContextGrowth(withStub)).toEqual(buildContextGrowth(clean));
+  });
+
+  test("a stub as the first call is not the context-tax baseline", () => {
+    const a = analyzeSession([prompt("u0", 0, "go"), stub("s", 0), ...real.slice(1)], pricing);
+    expect(a.firstPromptTokens).toBe(140_000);
+    expect(analyzeSession([stub("s", 0)], pricing).firstPromptTokens).toBeUndefined();
+  });
+});
+
+test("a marker carries the first timed call after its compaction, not the drawn one", () => {
+  const untimed = assistantEvent({
+    uuid: "x",
+    timestamp: undefined as unknown as string,
+    usage: { input_tokens: 95_000, output_tokens: 1 },
+  });
+  const { markers, points } = buildContextSeries(
+    analyzeSession(
+      [
+        prompt("u1", 0, "go"),
+        assistant("a", 1, { input_tokens: 90_000, output_tokens: 1 }),
+        untimed,
+        {
+          type: "system",
+          subtype: "compact_boundary",
+          timestamp: ts(3),
+          compactMetadata: { trigger: "auto", preTokens: 100_000 },
+        } as unknown as SessionEvent,
+        assistant("b", 4, { input_tokens: 20_000, output_tokens: 1 }),
+      ],
+      pricing,
+    ),
+  );
+  expect(points[markers[0]?.pos as number]?.contextTokens).toBe(95_000);
+  expect(markers[0]?.after?.contextTokens).toBe(20_000);
+});

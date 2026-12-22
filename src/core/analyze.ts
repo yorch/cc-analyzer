@@ -2,6 +2,7 @@ import {
   type AgentMeta,
   type AssistantEvent,
   type ContentBlock,
+  contentBlocks,
   isCorrectionPrompt,
   isInterruptionEvent,
   isRealPrompt,
@@ -9,7 +10,9 @@ import {
   isUsableUser,
   type ParseCoverage,
   type SessionEvent,
+  slashCommandName,
   type ToolUseBlock,
+  textOf,
   type Usage,
 } from "./events.ts";
 import {
@@ -20,6 +23,7 @@ import {
   computeCost,
   effectivePricing,
   ioTokens,
+  isEmptyCall,
   type PricingTable,
   promptTokens,
   resolveModel,
@@ -27,6 +31,7 @@ import {
   zeroCost,
   zeroTokens,
 } from "./pricing.ts";
+import { isPlausibleMs } from "./stats-types.ts";
 import {
   capDetail,
   makeResultHint,
@@ -223,6 +228,14 @@ export interface SessionAnalysis {
    * turn. Empty when the session invoked no skills. Available in aggregate mode.
    */
   skillTurnCosts: Record<string, SkillTurnCost>;
+  /**
+   * Prompt-type slash commands the user typed (`/deploy` → `deploy`), by count.
+   * Running a skill this way leaves no `Skill` tool_use, so these are not
+   * `skills` invocations and carry no cost; the setup audit reads them only as
+   * proof of use. Local-only commands (`/exit`) are not recorded. Available in
+   * aggregate mode.
+   */
+  slashCommands: Record<string, number>;
   subagents: string[];
   /**
    * Per-burst sidechain spend (see `SidechainBurst`), ordered by start time
@@ -279,6 +292,8 @@ export interface SessionAnalysis {
   /** Files some chain read ≥ 3 times, ordered by total session-wide reads
    * (most re-read first), capped at 20 entries. */
   rereadFiles: string[];
+  /** Session-wide read count of each file in `rereadFiles`, across chains. */
+  rereadCounts: Record<string, number>;
   /**
    * Turns whose events include a machine-written user interruption marker
    * (`isInterruptionMarker`: "[Request interrupted by user]" /
@@ -669,12 +684,8 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 function promptPreview(content: unknown): string {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const text = content
-    .map((b) => {
-      const block = b as (ContentBlock & { text?: string }) | null;
-      return block?.type === "text" && typeof block.text === "string" ? block.text : "";
-    })
+  const text = contentBlocks(content)
+    .map((b) => (b.type === "text" ? textOf((b as { text?: unknown }).text) : ""))
     .join(" ")
     .trim();
   return text;
@@ -738,6 +749,7 @@ class SessionAnalyzer {
   private readonly toolErrors: Record<string, number> = {};
   private readonly skills: Record<string, number> = {};
   private readonly skillErrors: Record<string, number> = {};
+  private readonly slashCommands: Record<string, number> = {};
   private readonly skillTurnCosts: Record<string, SkillTurnCost> = {};
   private readonly subagents = new Set<string>();
   private readonly filesTouched = new Set<string>();
@@ -757,6 +769,7 @@ class SessionAnalyzer {
   // boundary's sidechain-ness; undefined = no boundary pending.
   private pendingBoundarySidechain: boolean | undefined;
   private title?: string;
+  private customTitle?: string;
   private sessionId?: string;
   private projectPath?: string;
   private startTime?: string;
@@ -783,8 +796,8 @@ class SessionAnalyzer {
   private interruptionTurns = 0;
   private correctionTurns = 0;
   private currentTurnInterrupted = false;
-  // Prompt-side tokens of the first main-chain call (see `firstPromptTokens`).
-  // `undefined` until one is seen, so a genuinely zero-token call still sticks.
+  // Prompt-side tokens of the first main-chain call (see `firstPromptTokens`);
+  // `undefined` until one that reported tokens is seen.
   private firstPromptTokens: number | undefined;
   private totalTokens = zeroTokens();
   private totalCost = zeroCost();
@@ -878,7 +891,8 @@ class SessionAnalyzer {
     if (!ts || typeof ts !== "string") return;
     // An unparseable timestamp would poison start/end (and durationMs = NaN).
     const ms = Date.parse(ts);
-    if (Number.isNaN(ms)) return;
+    // So would one outside any plausible date.
+    if (!isPlausibleMs(ms)) return;
     if (!this.startTime || ts < this.startTime) this.startTime = ts;
     if (!this.endTime || ts > this.endTime) this.endTime = ts;
     if (this.detail && this.current) {
@@ -1014,6 +1028,7 @@ class SessionAnalyzer {
       version?: string;
       type?: string;
       aiTitle?: string;
+      customTitle?: string;
     };
     // Resolve (and register) every event's chain — sidechains thread through
     // user tool_result events too, not just assistant lines.
@@ -1025,6 +1040,7 @@ class SessionAnalyzer {
     if (meta.gitBranch) this.gitBranches.add(meta.gitBranch);
     if (meta.version) this.versions.add(meta.version);
     if (meta.type === "ai-title" && meta.aiTitle) this.title = meta.aiTitle;
+    if (meta.type === "custom-title" && meta.customTitle) this.customTitle = meta.customTitle;
 
     if (meta.type === "system") {
       const sys = event as {
@@ -1071,19 +1087,19 @@ class SessionAnalyzer {
       if (this.detail && event.isSidechain === true && event.uuid && chain === event.uuid) {
         this.chainRootPrompt.set(chain, spawnKey(promptPreview(content)));
       }
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          const b = block as ContentBlock & {
-            tool_use_id?: string;
-            is_error?: boolean;
-            content?: unknown;
-          };
-          if (b.type === "tool_result" && b.tool_use_id) {
-            this.resolveResult(b.tool_use_id, b.is_error === true, b.content);
-          }
+      for (const block of contentBlocks(content)) {
+        const b = block as ContentBlock & {
+          tool_use_id?: string;
+          is_error?: boolean;
+          content?: unknown;
+        };
+        if (b.type === "tool_result" && b.tool_use_id) {
+          this.resolveResult(b.tool_use_id, b.is_error === true, b.content);
         }
       }
       if (isRealPrompt(event)) {
+        const command = slashCommandName(event);
+        if (command) this.slashCommands[command] = (this.slashCommands[command] ?? 0) + 1;
         const prompt = promptPreview(content);
         this.promptChars += prompt.length;
         // A real prompt that opens with a correction marker: the previous
@@ -1177,13 +1193,12 @@ class SessionAnalyzer {
       if (first === undefined) this.requestIdByMid.set(mid, event.requestId);
       else if (first !== event.requestId) isReplay = true;
     }
-    const blocks = !isReplay && Array.isArray(event.message.content) ? event.message.content : [];
+    const blocks = isReplay ? [] : contentBlocks(event.message.content);
     for (const block of blocks) {
-      const b = block as ContentBlock & { text?: string; thinking?: string };
-      if (!b || typeof b !== "object") continue;
+      const b = block as { type: string; text?: unknown; thinking?: unknown };
       if (b.type === "text") {
         if (!this.detail) continue;
-        const text = b.text ?? "";
+        const text = textOf(b.text);
         if (text.trim() === "") continue;
         const capped = capDetail(text);
         steps.push({
@@ -1196,7 +1211,7 @@ class SessionAnalyzer {
       }
       if (b.type === "thinking") {
         if (!this.detail) continue;
-        const think = b.thinking ?? "";
+        const think = textOf(b.thinking);
         const capped = capDetail(think);
         steps.push({
           kind: "thinking",
@@ -1209,6 +1224,7 @@ class SessionAnalyzer {
       if (b.type !== "tool_use") continue;
 
       const tu = block as ToolUseBlock;
+      if (typeof tu.name !== "string") continue; // drifted: nothing to count it as
       this.toolCallCount += 1;
       this.tools[tu.name] = (this.tools[tu.name] ?? 0) + 1;
       if (this.detail && this.current) {
@@ -1253,7 +1269,8 @@ class SessionAnalyzer {
         }
       }
       if (FILE_TOOLS.has(tu.name)) {
-        const fp = stringField(tu.input, "file_path");
+        // NotebookEdit names its target differently from the other edit tools.
+        const fp = stringField(tu.input, "file_path") ?? stringField(tu.input, "notebook_path");
         if (fp) this.filesTouched.add(fp);
       }
 
@@ -1352,6 +1369,20 @@ class SessionAnalyzer {
     // whose usage a cross-file claim refuses (it still happened in this turn).
     if (event.isSidechain !== true && this.hasTurn) this.currentDepth += 1;
 
+    const usage = event.message.usage;
+    const tokens = usageToTokens(usage);
+    // Context-tax baseline: the first main-chain call's prompt side. Read before
+    // the claim check, because a claim another file holds must not move the
+    // baseline to a mid-session call; and never from an error stub, whose 0
+    // tokens measure nothing.
+    if (
+      event.isSidechain !== true &&
+      this.firstPromptTokens === undefined &&
+      !isEmptyCall(tokens)
+    ) {
+      this.firstPromptTokens = promptTokens(tokens);
+    }
+
     // Cross-file de-dup: when the indexer's claim callback refuses this call's
     // identity (another indexed file already counted it — continuation files
     // copy their parent's entries verbatim), skip its usage and cost exactly
@@ -1367,13 +1398,11 @@ class SessionAnalyzer {
     }
 
     // First (or only) line of this API call: count and price its usage once.
-    const usage = event.message.usage;
     const stu =
       usage && typeof usage.server_tool_use === "object" ? usage.server_tool_use : undefined;
     this.webSearches += num(stu?.web_search_requests);
     this.webFetches += num(stu?.web_fetch_requests);
 
-    const tokens = usageToTokens(usage);
     const model = event.message.model;
     const resolved = model ? resolveModel(this.pricing, model) : undefined;
     // Tier per call, on the de-duplicated line: the long-context switch keys
@@ -1394,12 +1423,6 @@ class SessionAnalyzer {
 
     this.apiCallCount += 1;
     const isSidechain = event.isSidechain === true;
-    // Context-tax baseline: the first main-chain call's prompt side. This runs
-    // on the de-duplicated call (continuation lines returned above), so a
-    // streamed response can't overwrite it with a repeat of the same usage.
-    if (!isSidechain && this.firstPromptTokens === undefined) {
-      this.firstPromptTokens = promptTokens(tokens);
-    }
     if (isSidechain) {
       this.sidechainApiCalls += 1;
       this.sidechainCost += cost.total;
@@ -1560,6 +1583,15 @@ class SessionAnalyzer {
       else idlePeriods.push({ startMs: prev, durationMs: gap });
     }
 
+    // Most re-read first (by total session-wide reads), so the first entry is
+    // the file to name in diagnostics; ties break alphabetically.
+    const rereadFiles = [...this.rereadFiles]
+      .sort(
+        (a, b) =>
+          (this.readsByFile.get(b) ?? 0) - (this.readsByFile.get(a) ?? 0) || (a < b ? -1 : 1),
+      )
+      .slice(0, 20);
+
     const totals: SessionTotals = {
       // Counted over every API call — including calls before the first prompt —
       // so totals always agree with `models`.
@@ -1577,7 +1609,7 @@ class SessionAnalyzer {
     };
     return {
       sessionId: this.sessionId,
-      title: this.title,
+      title: this.customTitle ?? this.title,
       projectPath: this.projectPath,
       gitBranches: [...this.gitBranches],
       versions: [...this.versions],
@@ -1595,6 +1627,7 @@ class SessionAnalyzer {
       skills: this.skills,
       skillErrors: this.skillErrors,
       skillTurnCosts: this.skillTurnCosts,
+      slashCommands: this.slashCommands,
       subagents: [...this.subagents],
       sidechainBursts: this.buildSidechainBursts(),
       filesTouched: [...this.filesTouched],
@@ -1610,14 +1643,10 @@ class SessionAnalyzer {
       retriesByTool: this.retriesByTool,
       testFailStreak: this.testFailStreak,
       redundantReads: this.redundantReads,
-      // Most re-read first (by total session-wide reads), so the first entry
-      // is the file to name in diagnostics; ties break alphabetically.
-      rereadFiles: [...this.rereadFiles]
-        .sort(
-          (a, b) =>
-            (this.readsByFile.get(b) ?? 0) - (this.readsByFile.get(a) ?? 0) || (a < b ? -1 : 1),
-        )
-        .slice(0, 20),
+      rereadFiles,
+      rereadCounts: Object.fromEntries(
+        rereadFiles.map((file) => [file, this.readsByFile.get(file) ?? 0]),
+      ),
       interruptionTurns: this.interruptionTurns,
       correctionTurns: this.correctionTurns,
       promptChars: this.promptChars,

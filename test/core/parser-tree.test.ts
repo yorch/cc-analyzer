@@ -137,7 +137,7 @@ test("a single-file tree matches the single-file reader", async () => {
 
   const { events, coverage } = await parseSessionTree({ parent, subagents: [] });
   expect(events).toHaveLength(2);
-  expect(coverage).toEqual({ lines: 2, parseErrors: 0, unknownEvents: 0 });
+  expect(coverage).toEqual({ lines: 2, parseErrors: 0, unknownEvents: 0, bookkeepingEvents: 0 });
 });
 
 test("an unreadable subagent file is skipped, not thrown, and is counted", async () => {
@@ -216,7 +216,7 @@ test("abandoning the stream mid-read terminates cleanly", async () => {
 test("an empty tree yields nothing rather than throwing", async () => {
   const { events, coverage } = await parseSessionTree({ subagents: [] });
   expect(events).toEqual([]);
-  expect(coverage).toEqual({ lines: 0, parseErrors: 0, unknownEvents: 0 });
+  expect(coverage).toEqual({ lines: 0, parseErrors: 0, unknownEvents: 0, bookkeepingEvents: 0 });
 });
 
 test("streaming returns coverage as the generator's return value", async () => {
@@ -237,11 +237,11 @@ test("streaming returns coverage as the generator's return value", async () => {
 test("streamSessionEvents accumulates into a caller-supplied coverage object", async () => {
   const { streamSessionEvents } = await import("../../src/core/parser.ts");
   const path = writeEvents("one.jsonl", [userEvent("2026-08-06T10:00:00Z", "p1")]);
-  const into = { lines: 0, parseErrors: 0, unknownEvents: 0 };
+  const into = { lines: 0, parseErrors: 0, unknownEvents: 0, bookkeepingEvents: 0 };
   for await (const _ of streamSessionEvents(path, undefined, into)) {
     // drain
   }
-  expect(into).toEqual({ lines: 1, parseErrors: 0, unknownEvents: 0 });
+  expect(into).toEqual({ lines: 1, parseErrors: 0, unknownEvents: 0, bookkeepingEvents: 0 });
 });
 
 /** A parent plus `count` agents, one per minute, each holding two events. */
