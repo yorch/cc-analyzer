@@ -18,8 +18,15 @@ cc-analyzer analyze <session-id> --json --redact --out ./session.json
 ```
 
 Use `--include-transcript` only when the transcript is needed. Redacted output
-removes prompts and sensitive paths. Every included transcript is capped at 600
+hides prompts, results, paths, titles and commands. It keeps costs, counts, dates,
+session ids, and the names of public models and Claude Code's built-in tools. Every included transcript is capped at 600
 items, and the report says how many were left out.
+
+Every other name becomes a numbered one, such as `tool-1`, `mcp-server-1` or
+`skill-1`: custom and MCP tools, MCP servers, skills, custom subagents, and model
+ids that are neither a published Claude id nor in the public price list (a Bedrock
+inference profile's ARN holds your account number). In a bundle, `model-1` is the
+same model in every file; the other numbers hold within one file.
 
 ## Portfolio or project export
 
@@ -55,7 +62,7 @@ cc-analyzer report --md --redact
 
 The plain digest includes project names and paths, skill names, and file and
 server names. `--redact` replaces them (`Project 1`, `skill-1`) and keeps spend,
-counts, dates and model names; it works for the terminal report, `--md` and
+counts, dates and public model names; it works for the terminal report, `--md` and
 `--json`. In the web app, choose **Full** or **Redacted** beside **Copy as
 markdown** in the Weekly digest card. The numbering holds within one
 document only: `Project 1` can be another project next week.
