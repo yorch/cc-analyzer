@@ -747,7 +747,7 @@ The UI's pages:
 - **Trends** — 30-day, peak-spend, and error-rate headlines plus burn (opens at
   the finest day/week/month granularity that still fits the chart's width, so a
   long portfolio history doesn't cram hundreds of daily points into it; the
-  granularity toggle still overrides it), calendar, model-mix, activity, scatter,
+  granularity toggle still overrides it; days without sessions count as zero), calendar, model-mix, activity, scatter,
   reliability, subagent, and concurrency charts.
 - **Tools** — organized into Tools, Reliability, Compactions, Skills, Agents, and
   Environment views.
@@ -756,7 +756,7 @@ Every chart is interactive: hovering shows a crosshair and a themed tooltip with
 the value at that point (line/area charts snap to the nearest point, bars and
 the scatter hit-test the nearest mark). On charts that aren't driven by a shared
 cursor, **clicking pins** the tooltip so a value can be read or compared without
-holding the pointer still, and **dragging across a trend line zooms** to that
+holding the pointer still (Escape releases it), and **dragging across a trend line zooms** to that
 range (with a reset control). The context and cache session charts instead share
 one cursor — hovering either lights up the same call on the other — so they read
 the shared position rather than pinning. Section and chart controls are
@@ -769,6 +769,11 @@ choice is stored per-browser in `localStorage` (a theme follows the display, not
 the data — unlike the server-side cost-basis setting), and "System" tracks your
 OS preference live. An inline script applies the resolved theme before first
 paint, so there is no flash of the wrong theme on load.
+
+The Dashboard, each project and each session have an **Export** button in the
+header: a ZIP bundle, or for a session also a single HTML, Markdown or JSON file.
+The default is **full** (it includes your prompts and paths); choose **Redacted**
+before sharing. The panel shows the equivalent CLI command.
 
 The per-session view offers:
 

@@ -32,7 +32,10 @@ cc-analyzer export --format all --split --out ./export
 `--split` creates private and shareable trees. Add `--zip` when you need an
 archive; ZIP export requires the system `zip` command.
 
-The local web dashboard exposes the same export builders. Its bulk endpoint is
+The local web dashboard exposes the same export builders through the **Export**
+button in the header of the dashboard, each project and each session. It defaults
+to full content (prompts and paths included), so choose **Redacted, safe to
+share** before sending a file to someone. Its bulk endpoint is
 `GET /api/export`; a session report is
 `GET /api/sessions/:id/report?format=md|html|json`.
 

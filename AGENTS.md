@@ -574,6 +574,20 @@ carries an explicit `"auto"` instead, and the fit is derived on every render.
 point; a smaller value looks defensible and is not, since at 3 it admitted 265
 daily points into a 795px chart with every dot overlapping the next two.
 
+*A time axis is a calendar.* `spendByDay` and friends carry only days that had
+sessions. `bucketSeries` and `fillDailyGaps` (over `calendarDays`, all in
+`stats-types.ts`) fill the quiet days, weeks and months in between with zeros, so
+the axis is proportional to time and "/day avg" divides by calendar days. Fill a
+**quantity** with zero, never a **rate**: a week without tool calls has no error
+rate, so the web line charts take `null` there and lift the pen. The density fit
+counts the filled days.
+
+*Chart text and strokes are sized in rendered pixels.* `useChartFrame` (web)
+returns the measured viewBox-units-per-pixel `scale`; every `YAxis` label and
+timeline lane multiplies by it, because text in fixed viewBox units shrank to
+4px on a phone. Series marks are memoized apart from the hovered mark, so a
+pointer move never redraws thousands of points.
+
 *Bucket by where the signal lives.* `brailleChart`'s `bucket` parameter is
 `"max"` by default, which is right for a quantity — a spend spike must survive
 downsampling. It is exactly wrong for a **rate**, where the DIPS are the
@@ -1033,6 +1047,8 @@ because the web route accepts it from the client; it must also not start with `-
 The child never outlives its consumer: `SpawnedProcess.kill` plus
 `RunAnalysisOptions.signal` terminate it on abort, client disconnect, or early
 stop of the iterator, and the CLI/TUI abort on SIGINT / Esc / tab change / quit.
+On the web the run belongs to the session page (`useClaudeRun`), not to its
+Claude tab: it survives tab switches, and Stop or leaving the page aborts it.
 The default model is
 `DEFAULT_ANALYSIS_MODEL` (`sonnet`), overridable per run and persisted via
 `prefs.ts` (`analysisModel`, exposed on `/api/prefs`). All three frontends
