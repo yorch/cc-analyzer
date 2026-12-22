@@ -8,7 +8,13 @@ import {
   isTestCommand,
   type SessionAnalysis,
 } from "../../src/core/analyze.ts";
-import { assistantEvent, clock, toolResultEvent, toolUseBlock } from "../helpers/events.ts";
+import {
+  assistantEvent,
+  clock,
+  promptEvent,
+  toolResultEvent,
+  toolUseBlock,
+} from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
 type Events = Parameters<typeof analyzeSession>[0];
@@ -684,5 +690,91 @@ describe("per-turn signals and sidechain bursts", () => {
     expect(agg.sidechainBursts).toEqual([]);
     // The sidechain totals still count — only the per-burst detail is skipped.
     expect(agg.totals.sidechainApiCalls).toBe(1);
+  });
+});
+
+describe("shell segmentation", () => {
+  const analyzeBash = (command: string) =>
+    analyzeSession(
+      [
+        promptEvent("u1", "2026-07-01T10:00:00.000Z"),
+        assistantEvent({
+          uuid: "a1",
+          timestamp: "2026-07-01T10:00:01.000Z",
+          content: [toolUseBlock("t1", "Bash", { command })],
+        }),
+      ],
+      pricing,
+    );
+  const heads = (command: string) => Object.keys(analyzeBash(command).commandHeads);
+
+  test("heredoc bodies are data, not commands", () => {
+    const a = analyzeBash(
+      "API_TOKEN=sk-secret; python3 - <<'E'\nconst x = 1; bun test\ndon't | stop\nE\ngit status",
+    );
+    expect(Object.keys(a.commandHeads)).toEqual(["python3 - <<'E'", "git status"]);
+    expect(a.testRuns).toBe(0);
+    expect(JSON.stringify(a.commandHeads)).not.toContain("secret");
+  });
+
+  test("a heredoc inside a quoted substitution, and an apostrophe in it", () => {
+    expect(
+      heads("git commit -m \"$(cat <<'EOF'\nfix: don't; break (it\nEOF\n)\" && bun test"),
+    ).toEqual(["git commit -m", "bun test"]);
+  });
+
+  test("separators inside quotes and substitutions do not split", () => {
+    expect(heads(`node -e "const a = 1; b | c\nd" ; ls`)).toEqual(['node -e "const', "ls"]);
+    expect(heads("X=$(git log | head -1) && echo $X")).toEqual(["echo $X"]);
+    expect(heads("bun run build 2>&1 | tail -3 & wait")).toEqual([
+      "bun run build",
+      "tail -3",
+      "wait",
+    ]);
+  });
+
+  test("comments, keywords, and bare assignments are not commands", () => {
+    expect(
+      heads(
+        "# don't\nS=/tmp/scratch\nfor f in *.ts; do\n  wc -l $f\ndone\nif [ -f x ]; then cat x; fi",
+      ),
+    ).toEqual(["wc -l $f", "cat x"]);
+    expect(heads("case $1 in\n start) npm start ;;\nesac")).toEqual(["npm start"]);
+    expect(heads("(cd web && bun test) || exit 1")).toEqual(["bun test", "exit 1"]);
+    expect(heads("if (timeout 5 ls); then ls; fi")).toEqual(["ls"]);
+  });
+
+  test("an unterminated quote or heredoc neither throws nor loses the command", () => {
+    expect(heads("echo 'oops")).toEqual(["echo 'oops"]);
+    expect(heads("cat <<EOF\nls")).toEqual(["cat <<EOF", "ls"]);
+    expect(commandFamily("S=/a/scratchpad")).toBeUndefined();
+  });
+
+  test("an exported value never reaches the head", () => {
+    expect(commandHead("export TOKEN=sk-secret")).toBe("export TOKEN=");
+  });
+
+  test("test runs are seen through wrappers and launchers", () => {
+    for (const command of [
+      "npx vitest run",
+      "npx --yes jest",
+      "python -m pytest -q",
+      "uv run pytest",
+      "uv run python -m pytest",
+      "poetry run pytest",
+      "pnpm exec vitest",
+      "timeout 60 bun test",
+      "timeout -k 5 -s KILL 60s bun test",
+      "time bun test",
+      "env CI=1 bun test",
+      "./node_modules/.bin/jest",
+    ]) {
+      expect([command, isTestCommand(command)]).toEqual([command, true]);
+      // The index classifies the stored head; it must agree with the live view.
+      expect([command, heads(command).some(isTestCommand)]).toEqual([command, true]);
+    }
+    expect(isTestCommand("npx eslint test")).toBe(false);
+    expect(isTestCommand("python -m http.server")).toBe(false);
+    expect(commandFamily("timeout 60 bun test")).toBe("bun");
   });
 });

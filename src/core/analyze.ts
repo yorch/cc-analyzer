@@ -380,24 +380,202 @@ const FILE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 /** Gaps between consecutive events longer than this count as idle, not work. */
 export const ACTIVE_GAP_MS = 5 * 60_000;
 
-/** Strip leading `FOO=bar`-style env assignments from a command line. */
-function stripEnvAssignments(command: string): string {
-  let rest = command.trimStart();
-  for (;;) {
-    const m = rest.match(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/);
-    if (!m) break;
-    rest = rest.slice(m[0].length);
+/** Open quotes / parentheses while scanning shell text; the last one governs. */
+type ShellNesting = ("'" | '"' | "`" | "(" | "{")[];
+
+const shellQuoted = (nesting: ShellNesting): boolean => {
+  const top = nesting[nesting.length - 1];
+  return top === "'" || top === '"';
+};
+
+/** Step over one lexical unit at `i`, updating `nesting`; returns the next index. */
+function shellStep(s: string, i: number, nesting: ShellNesting): number {
+  const top = nesting[nesting.length - 1];
+  const c = s[i];
+  if (top === "'") {
+    if (c === "'") nesting.pop();
+    return i + 1;
   }
-  return rest;
+  if (c === "\\") return i + 2;
+  if (c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
+    nesting.push(s[i + 1] as "(" | "{");
+    return i + 2;
+  }
+  if (c === "`" || c === '"') {
+    if (top === c) nesting.pop();
+    else nesting.push(c);
+    return i + 1;
+  }
+  if (top === '"') return i + 1;
+  if (c === "'") nesting.push(c);
+  else if (c === "(") nesting.push(c);
+  else if ((c === ")" && top === "(") || (c === "}" && top === "{")) nesting.pop();
+  return i + 1;
 }
 
-/** One shared (heuristic) command-line segmentation for the shell metrics:
- * split on `&&`, `;`, pipes, and newlines, env assignments stripped. */
+/** Keywords and transparent wrappers a command can sit behind. */
+const SHELL_PREFIX = new RegExp(
+  [
+    "(?:if|then|elif|else|while|until|do|\\{|\\}|!)(?:\\s+|$)",
+    "(?:time|nohup|command|exec|env)\\s+(?=[^\\s\\d-])",
+    "nice\\s+(?:-n\\s*-?\\d+\\s+|-\\d+\\s+)?",
+    "g?timeout\\s+(?:-[ks]\\s+[^\\s-]\\S*\\s+|-\\S+\\s+)*\\d+(?:\\.\\d+)?[smhd]?\\s+",
+    "[\\w-]+\\s*\\(\\)\\s*(?:\\{\\s*|$)", // a function header
+  ]
+    .map((p) => `^${p}`)
+    .join("|"),
+);
+
+/** Nothing but keywords so far: a `(` here opens a subshell, not an argument. */
+const ONLY_KEYWORDS = /^\s*(?:(?:if|then|elif|else|while|until|do|time|\{|\}|!)\s*)*$/;
+
+/** Segments that are shell syntax, not a command: loop/case headers, closers. */
+const SHELL_SYNTAX = /^(?:for|case|select|function|done|fi|esac)(?:\s|$)/;
+
+const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+
+/** The command inside one raw segment, or "" when it holds none: assignments,
+ * keywords, and wrappers such as `timeout 60` are peeled off the front. */
+function shellCommand(segment: string): string {
+  let rest = segment.trim();
+  for (;;) {
+    if (SHELL_SYNTAX.test(rest)) return "";
+    const assignment = rest.match(ASSIGNMENT);
+    if (assignment) {
+      const nesting: ShellNesting = [];
+      let i = assignment[0].length;
+      while (i < rest.length && (nesting.length > 0 || !/\s/.test(rest[i] as string))) {
+        i = shellStep(rest, i, nesting);
+      }
+      rest = rest.slice(i).trimStart();
+      continue;
+    }
+    const prefix = rest.match(SHELL_PREFIX);
+    if (!prefix) return rest;
+    rest = rest.slice(prefix[0].length);
+  }
+}
+
+/** `<<EOF`, `<<-'EOF'`, `<<"EOF"`: a heredoc redirection and its delimiter. */
+const HEREDOC = /<<-?\s*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w.-]*))/y;
+
+/** Index just past a heredoc's terminator line, or undefined when it has none. */
+function heredocEnd(s: string, from: number, delimiter: string): number | undefined {
+  let start = from;
+  while (start < s.length) {
+    const nl = s.indexOf("\n", start);
+    const end = nl === -1 ? s.length : nl;
+    if (s.slice(start, end).trim() === delimiter) return Math.min(end + 1, s.length);
+    start = end + 1;
+  }
+  return undefined;
+}
+
+/**
+ * The one (heuristic) command-line segmentation behind the shell metrics: the
+ * individual commands of a Bash call. Splits on `&&`, `||`, `|`, `;`, `&`, and
+ * newlines **outside** quotes and substitutions, and drops what is not a
+ * command — heredoc bodies, comments, shell keywords, bare assignments. It is a
+ * tokenizer, not a shell parser: commands inside `$(…)` are not counted.
+ */
 function shellSegments(command: string): string[] {
-  return command
-    .split(/&&|;|\|{1,2}|\r?\n/)
-    .map((segment) => stripEnvAssignments(segment.trim()))
-    .filter((segment) => segment !== "");
+  const segments: string[] = [];
+  const nesting: ShellNesting = [];
+  let heredocs: string[] = [];
+  const unterminated = new Set<string>();
+  let subshells = 0;
+  let current = "";
+  const flush = () => {
+    const found = shellCommand(current);
+    if (found !== "") segments.push(found);
+    current = "";
+  };
+  let i = 0;
+  while (i < command.length) {
+    const c = command[i] as string;
+    const next = command[i + 1];
+    if (!shellQuoted(nesting)) {
+      if (c === "\\" && (next === "\n" || next === "\r")) {
+        current += " "; // line continuation
+        i += next === "\r" ? 3 : 2;
+        continue;
+      }
+      if (c === "#" && (i === 0 || /[\s;&|(]/.test(command[i - 1] as string))) {
+        const nl = command.indexOf("\n", i);
+        i = nl === -1 ? command.length : nl;
+        continue;
+      }
+      if (command.startsWith("<<<", i)) {
+        current += "<<<";
+        i += 3;
+        continue;
+      }
+      if (c === "<" && next === "<") {
+        HEREDOC.lastIndex = i;
+        const m = HEREDOC.exec(command);
+        if (m) {
+          heredocs.push((m[1] ?? m[2] ?? m[3]) as string);
+          current += m[0];
+          i += m[0].length;
+          continue;
+        }
+      }
+      if (c === "\n") {
+        i += 1;
+        for (const delimiter of heredocs) {
+          if (unterminated.has(delimiter)) continue; // don't rescan the rest again
+          const end = heredocEnd(command, i, delimiter);
+          if (end === undefined) unterminated.add(delimiter);
+          else i = end;
+        }
+        heredocs = [];
+        if (nesting.length === 0) flush();
+        else current += " ";
+        continue;
+      }
+    }
+    if (nesting.length === 0) {
+      // `2>&1`, `&>file` and `>|file` are redirections, not separators.
+      const redirect = command[i - 1] === ">" || command[i - 1] === "<" || next === ">";
+      if (c === ";" || (c === "|" && command[i - 1] !== ">") || (c === "&" && !redirect)) {
+        flush();
+        i += 1;
+        continue;
+      }
+      if (c === "(" && ONLY_KEYWORDS.test(current)) {
+        current = "";
+        subshells += 1;
+        i += 1;
+        continue;
+      }
+      if (c === ")") {
+        // Closes a subshell, or ends a `case` pattern (which is no command).
+        if (subshells > 0) {
+          subshells -= 1;
+          flush();
+        } else current = "";
+        i += 1;
+        continue;
+      }
+    }
+    const end = shellStep(command, i, nesting);
+    current += command.slice(i, end);
+    i = end;
+  }
+  flush();
+  return segments;
+}
+
+/** The program a command starts with: unquoted basename, lowercased. */
+function shellProgram(first: string): string {
+  if (/^\d*[<>]/.test(first)) return "";
+  const base = (
+    first
+      .replace(/^["']|["']$/g, "")
+      .split("/")
+      .pop() ?? ""
+  ).toLowerCase();
+  return /[\p{L}\p{N}]/u.test(base) ? base : ""; // `[`, `:`, a stray bracket
 }
 
 /**
@@ -408,8 +586,7 @@ function shellSegments(command: string): string[] {
 export function commandFamily(command: string): string | undefined {
   let fallback: string | undefined;
   for (const segment of shellSegments(command)) {
-    const first = segment.split(/\s+/, 1)[0] ?? "";
-    const base = (first.split("/").pop() ?? "").toLowerCase();
+    const base = shellProgram(segment.split(/\s+/, 1)[0] ?? "");
     if (!base) continue;
     if (base === "cd" || base === "pushd") {
       fallback ??= base;
@@ -420,33 +597,45 @@ export function commandFamily(command: string): string | undefined {
   return fallback;
 }
 
+/** Launchers that run the tool named after them (`npx vitest`, `uv run pytest`,
+ * `python -m pytest`). Kept in the head, since they are what was typed. */
+const TOOL_RUNNER =
+  /^(?:(?:npx|bunx)\s+(?:-\S+\s+)*|(?:npm|pnpm|yarn|bun)\s+(?:exec|dlx|x)\s+(?:-\S+\s+)*|yarn\s+(?=(?:jest|vitest)\b)|(?:uv|poetry|pipenv|pdm|hatch)\s+run\s+(?:-\S+\s+)*|bundle\s+exec\s+|(?:python|py)[\d.]*\s+-m\s+)+/;
+
 /**
  * Normalized head of one shell segment: the basename+lowercased program plus
- * up to two following tokens ("npm run test", "git commit -m"). This is the
+ * up to two following tokens ("npm run test", "git commit -m"); a launcher
+ * prefix (`TOOL_RUNNER`) does not use up that allowance. This is the
  * raw signal stored in the index (schema v6), so command classification —
  * families, test-runner detection — happens at query time in `stats.ts` and
  * can evolve without a reindex. `cd`/`pushd` segments are navigation noise
- * and record nothing.
+ * and record nothing. An assignment argument (`export TOKEN=…`) keeps only its
+ * name: heads are printed by `stats`, and the value may be a secret.
  */
 export function commandHead(segment: string): string | undefined {
-  const tokens = segment.split(/\s+/, 3);
-  const first = tokens[0];
-  if (!first) return undefined;
-  const base = (first.split("/").pop() ?? "").toLowerCase();
+  const tokens = segment.trim().split(/\s+/);
+  const base = shellProgram(tokens[0] ?? "");
   if (!base || base === "cd" || base === "pushd") return undefined;
-  return [base, ...tokens.slice(1)].join(" ").slice(0, 60);
+  const args = tokens.slice(1, 12).map((t) => t.replace(/^(["']?[A-Za-z_]\w*=).*$/, "$1"));
+  const line = [base, ...args].join(" ");
+  const runner = TOOL_RUNNER.exec(line)?.[0] ?? "";
+  const kept = (runner === "" ? 0 : runner.trim().split(" ").length) + 3;
+  return line.split(" ").slice(0, kept).join(" ").slice(0, 60);
 }
 
-// Anchored at the start of a command segment so a runner name appearing in an
+// Anchored at the start of a command so a runner name appearing in an
 // argument (`grep -rn "go test" src/`, `cat jest.config.js`) doesn't match.
 const TEST_RUNNER =
-  /^(?:(?:bun|npm|pnpm|yarn|deno)\s+(?:run\s+)?test\b|pytest\b|jest\b|vitest\b|go\s+test\b|cargo\s+test\b|mvn\s+test\b|(?:\.\/)?gradlew?\s+test\b|make\s+test\b|rspec\b|phpunit\b|ctest\b)/;
+  /^(?:(?:bun|npm|pnpm|yarn|deno)\s+(?:run\s+)?test\b|pytest\b|jest\b|vitest\b|go\s+test\b|cargo\s+test\b|mvn\s+test\b|gradlew?\s+test\b|make\s+test\b|rspec\b|phpunit\b|ctest\b)/;
 
-/** Heuristic: does this shell command run a test suite? Each segment is
- * checked at its start (after env assignments), not anywhere in the string.
- * Also valid on a stored `commandHead` (a head is a single clean segment). */
+/** Heuristic: does this shell command run a test suite? Judged on each
+ * segment's `commandHead`, so the live answer and the query-time one over a
+ * stored head (itself a valid input here) cannot disagree. */
 export function isTestCommand(command: string): boolean {
-  return shellSegments(command).some((segment) => TEST_RUNNER.test(segment));
+  return shellSegments(command).some((segment) => {
+    const head = commandHead(segment);
+    return head !== undefined && TEST_RUNNER.test(head.replace(TOOL_RUNNER, ""));
+  });
 }
 
 /** Extract the four priced token categories from a usage block. */

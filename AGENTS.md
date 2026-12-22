@@ -155,7 +155,12 @@ session diagnostic and the `correction-heavy` insight rule, and roll up (with a
 weekly trend) as `AnalyticsRollup.corrections`. For
 shell commands the index stores a **raw signal, not a
 classification**: normalized per-segment command heads (`commandHead()`, schema
-v6). Command families and test-run detection (`isTestCommand()`) classify those
+v6). `shellSegments()` is a small tokenizer that splits only outside quotes and
+`$(…)` and drops heredoc bodies, comments, shell keywords, bare assignments, and
+transparent wrappers (`timeout 60`, `time`); an assignment argument keeps only its
+name (`export TOKEN=`), because heads are printed and the value may be a secret.
+`isTestCommand()` judges `commandHead()` output, so the live and the query-time
+answer cannot differ. Command families and test-run detection (`isTestCommand()`) classify those
 heads **at query time** in `stats.ts`, so the heuristics can evolve without a
 reindex; `analyze.ts` still classifies live for single-session views. All of
 these flatten into index columns and roll up in `stats.ts` — the per-session
