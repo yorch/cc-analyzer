@@ -777,15 +777,24 @@ The UI's pages:
 
 Every chart is interactive: hovering shows a crosshair and a themed tooltip with
 the value at that point (line/area charts snap to the nearest point, bars and
-the scatter hit-test the nearest mark). On charts that aren't driven by a shared
-cursor, **clicking pins** the tooltip so a value can be read or compared without
-holding the pointer still (Escape releases it), and **dragging across a trend line zooms** to that
-range (with a reset control). The context and cache session charts instead share
-one cursor — hovering either lights up the same call on the other — so they read
-the shared position rather than pinning. Section and chart controls are
+the scatter hit-test the nearest mark). A **click or tap pins** the tooltip so a
+value can be read or compared without holding the pointer still; clicking
+another point moves it, and clicking the same point, anywhere else, or pressing
+Escape releases it. The context and cache session charts share one cursor, so
+both show the same call, pinned or not. On the scatter a mouse click on a dot
+opens its session, while a tap pins the dot's values with an "open session"
+link. **Dragging across a trend line zooms** to that range (with a reset
+control). Section and chart controls are
 URL-backed, keyboard navigable, and shareable; each major chart includes a
 collapsible data table so its values stay usable without a pointer. Projects and
 sessions can be **filtered** by name.
+
+Keyboard focus stays visible: the page and its sideways-scrolling tables keep a
+focused control out from under the sticky section tabs and first column (on a
+short screen, such as a zoomed desktop, the tabs scroll away instead). Under a
+Windows contrast theme (`forced-colors`), selected options, tabs and rows use
+the system highlight colors, and heat cells, legend swatches and bars stay
+visible.
 
 A **color-theme toggle** (System / Light / Dark) sits in the masthead. The
 choice is stored per-browser in `localStorage` (a theme follows the display, not
