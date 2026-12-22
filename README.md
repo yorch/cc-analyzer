@@ -286,7 +286,8 @@ computer.
 The SQLite index remains local and is rebuilt independently on each machine.
 
 If the archive is missing (an unplugged drive), reports and indexing keep working with
-the sessions and aliases already indexed from it, and say so. `cc-analyzer archive unset`
+the sessions and aliases already indexed from it, and say so (or say that they are missing
+until it is back, when an upgrade has just emptied the index). `cc-analyzer archive unset`
 stops using it; the next `index` then drops the sessions read only from it.
 
 Archives contain raw, potentially sensitive prompts and tool output. Git does

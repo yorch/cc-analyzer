@@ -28,6 +28,7 @@ import { openDb } from "../../src/core/db.ts";
 import { reindexWarnings } from "../../src/core/index-refresh.ts";
 import { inspectIndexStatus } from "../../src/core/index-status.ts";
 import { reindex } from "../../src/core/indexer.ts";
+import { prefsConfigPath } from "../../src/core/paths.ts";
 import {
   readStoredArchiveMachineId,
   setArchiveDuringIndex,
@@ -362,6 +363,43 @@ describe("an unavailable archive", () => {
     renameSync(repo, away());
     expect((await index()).archiveSkipped).toBeDefined();
     expect(existsSync(repo)).toBe(false);
+  });
+
+  test("an archive used before the written path was recorded is not started again either", async () => {
+    put("one");
+    await archiveSessions([root]);
+    // As an older version left it: an identity, but no record of the path.
+    const prefs = JSON.parse(readFileSync(prefsConfigPath(), "utf8"));
+    delete prefs.archiveWrittenPath;
+    writeFileSync(prefsConfigPath(), JSON.stringify(prefs));
+    setArchiveDuringIndex(true);
+    renameSync(repo, away());
+    expect((await index()).archiveSkipped).toContain("archive run");
+    expect(existsSync(repo)).toBe(false);
+  });
+
+  test("the warning says whether the index still holds what came from it", async () => {
+    put("kept");
+    put("gone");
+    await archiveSessions([root]);
+    rmSync(live("gone"));
+    await index();
+    renameSync(repo, away());
+    const warning = async () => reindexWarnings(await index()).join("\n");
+    expect(await warning()).toContain("are kept as they are");
+
+    // A schema change (or a deleted index) drops the rows while the drive is out.
+    db.exec("DELETE FROM sessions; DELETE FROM usage_keys;");
+    for (const during of [false, true]) {
+      setArchiveDuringIndex(during);
+      expect(await warning()).toContain("missing from the numbers until it is back");
+      expect(await warning()).not.toContain("kept");
+    }
+    expect((await inspectIndexStatus(db, Date.now(), [root])).archiveRowsKept).toBe(false);
+
+    renameSync(away(), repo);
+    expect(await index()).toMatchObject({ indexed: 1 });
+    expect(rowCount()).toBe(2);
   });
 
   test("a just-configured path does not stop anything", async () => {

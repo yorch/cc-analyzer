@@ -10,13 +10,14 @@ import {
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
 import { bumpGeneration, readGeneration, readSchemaVersion, SCHEMA_VERSION } from "./db.ts";
 import { type SessionInfo, sessionRowKey, sessionTree } from "./discover.ts";
-import { LAST_SCAN_KEY, planScan, readReanalyzeKeys } from "./index-status.ts";
+import { holdsArchiveRows, LAST_SCAN_KEY, planScan, readReanalyzeKeys } from "./index-status.ts";
 import { streamSessionTree } from "./parser.ts";
 import {
   getArchiveDuringIndex,
   getArchivePath,
   getWrittenArchivePath,
   prefsProblem,
+  readStoredArchiveMachineId,
 } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
 import { aliasesForProjectPath, projectAliasId } from "./project-aliases.ts";
@@ -299,6 +300,8 @@ export interface ReindexResult {
   archiveIncomplete?: string[];
   /** The archive repository, when it could not be read and its rows were kept as they were. */
   archiveUnavailable?: string;
+  /** With `archiveUnavailable`: whether there were any such rows to keep. */
+  archiveRowsKept?: boolean;
   /** Sessions whose analysis failed; each keeps its previous row, if it had one. */
   failed: { path: string; message: string }[];
   /** Session files and directories that could not be looked at; their rows were kept. */
@@ -360,7 +363,9 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
     : undefined;
   try {
     const archived =
-      (opts.archive ?? getArchiveDuringIndex()) ? await archiveBeforeScan(sourceRoots, opts) : {};
+      (opts.archive ?? getArchiveDuringIndex())
+        ? await archiveBeforeScan(db, sourceRoots, opts)
+        : {};
     for (let attempt = 1; ; attempt++) {
       try {
         return { ...(await scanOnce(db, sourceRoots, pricing, opts)), ...archived };
@@ -375,6 +380,7 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
 
 /** Archive-during-index. Indexing only reads the archive, so no failure here stops it. */
 async function archiveBeforeScan(
+  db: Database,
   sourceRoots: ClaudeRoot[],
   opts: ReindexOptions,
 ): Promise<Pick<ReindexResult, "archiveSkipped" | "archiveIncomplete">> {
@@ -382,9 +388,14 @@ async function archiveBeforeScan(
     // An archive written before has gone away (an unplugged drive, an empty
     // mount point): archiving would start a second repository in its place.
     // `archive run` still can, when that is really wanted.
+    // Versions that did not record the written path left only the machine id.
     const repo = getArchivePath();
-    if (repo && repo === getWrittenArchivePath() && (await unavailableArchive(repo))) {
-      return { archiveSkipped: `sessions were not archived: ${unavailableArchiveWarning(repo)}` };
+    const written = getWrittenArchivePath();
+    const usedBefore =
+      written === undefined ? readStoredArchiveMachineId() !== undefined : written === repo;
+    if (repo && usedBefore && (await unavailableArchive(repo))) {
+      const why = unavailableArchiveWarning(repo, holdsArchiveRows(db, repo));
+      return { archiveSkipped: `sessions were not archived: ${why}` };
     }
     const lines = archiveIncompleteLines(
       await archiveSessions(sourceRoots, { onWait: opts.onWait }),
@@ -652,6 +663,8 @@ async function scanOnce(
     deleted,
     failed,
     unreadable,
-    ...(archiveUnavailable ? { archiveUnavailable } : {}),
+    ...(archiveUnavailable
+      ? { archiveUnavailable, archiveRowsKept: holdsArchiveRows(db, archiveUnavailable) }
+      : {}),
   };
 }

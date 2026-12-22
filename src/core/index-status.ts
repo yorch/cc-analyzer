@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { sep } from "node:path";
 import { archiveMachinesDir, listArchiveRoots, unavailableArchive } from "./archive.ts";
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
 import { planSessions, retainsMissingRows, scanRoots } from "./discover.ts";
@@ -26,6 +27,19 @@ export function lastIndexScanAt(db: Database): number | null {
 export function readReanalyzeKeys(db: Database): Set<string> {
   const rows = db.query("SELECT key FROM reanalyze_keys").all() as { key: string }[];
   return new Set(rows.map((r) => r.key));
+}
+
+/** Whether any indexed row or alias came from the archive repository `repo`. */
+export function holdsArchiveRows(db: Database, repo: string): boolean {
+  const dir = archiveMachinesDir(repo) + sep;
+  return (
+    db
+      .query(
+        `SELECT 1 FROM sessions
+         WHERE project_alias IS NOT NULL OR substr(path, 1, length(?1)) = ?1 LIMIT 1`,
+      )
+      .get(dir) !== null
+  );
 }
 
 /** The columns of an indexed row that decide whether a scan has work to do for it. */
@@ -116,6 +130,8 @@ export async function inspectIndexStatus(
     added,
     changed,
     deleted,
-    ...(archiveUnavailable ? { archiveUnavailable } : {}),
+    ...(archiveUnavailable
+      ? { archiveUnavailable, archiveRowsKept: holdsArchiveRows(db, archiveUnavailable) }
+      : {}),
   };
 }

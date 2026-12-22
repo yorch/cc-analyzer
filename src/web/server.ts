@@ -170,7 +170,9 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
     return 1;
   }
   if (indexStatus.archiveUnavailable && !refreshed) {
-    console.error(`warning: ${unavailableArchiveWarning(indexStatus.archiveUnavailable)}`);
+    console.error(
+      `warning: ${unavailableArchiveWarning(indexStatus.archiveUnavailable, indexStatus.archiveRowsKept)}`,
+    );
   }
   if (indexStatus.stale) {
     console.error(

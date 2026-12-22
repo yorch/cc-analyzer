@@ -972,11 +972,23 @@ export async function unavailableArchive(repo = getArchivePath()): Promise<strin
   }
 }
 
-/** The warning for `unavailableArchive`, shared by every surface. */
-export function unavailableArchiveWarning(repo: string): string {
+/**
+ * The warning for `unavailableArchive`, shared by every surface. `rowsKept` says
+ * whether the index still holds what came from the archive (`holdsArchiveRows`):
+ * after a schema change or a deleted index there is nothing to keep. Leave it
+ * out where the index is not what is being shown.
+ */
+export function unavailableArchiveWarning(repo: string, rowsKept?: boolean): string {
+  const effect =
+    rowsKept === undefined
+      ? ""
+      : rowsKept
+        ? "Sessions and aliases already indexed from it are kept as they are. "
+        : "The index holds nothing from it, so sessions and aliases that exist only there are " +
+          "missing from the numbers until it is back. ";
   return (
-    `the archive repository is not available: ${repo}. Sessions and aliases already indexed ` +
-    "from it are kept as they are. If it is on a removable or network drive, reconnect it. " +
+    `the archive repository is not available: ${repo}. ${effect}` +
+    "If it is on a removable or network drive, reconnect it. " +
     "If it does not exist yet, `cc-analyzer archive run` creates it. " +
     "To stop using it: `cc-analyzer archive unset`."
   );

@@ -44,7 +44,9 @@ export function reindexWarnings(result: ReindexResult | undefined): string[] {
   };
   if (result.archiveSkipped) lines.push(`warning: ${result.archiveSkipped}`);
   else if (result.archiveUnavailable)
-    lines.push(`warning: ${unavailableArchiveWarning(result.archiveUnavailable)}`);
+    lines.push(
+      `warning: ${unavailableArchiveWarning(result.archiveUnavailable, result.archiveRowsKept)}`,
+    );
   if (result.archiveIncomplete?.length) {
     lines.push("warning: the archive backup is incomplete.", ...result.archiveIncomplete);
   }

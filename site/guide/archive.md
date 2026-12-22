@@ -110,7 +110,7 @@ If archiving fails, indexing still runs and prints why. A file that cannot be co
 
 ### When the archive is not available
 
-If the archive directory is missing or empty, for example because its drive is not connected, reports and indexing carry on. The sessions and aliases already indexed from it stay as they were, a warning names the path, and nothing is archived. To stop using the archive:
+If the archive directory is missing or empty, for example because its drive is not connected, reports and indexing carry on. The sessions and aliases already indexed from it stay as they were, a warning names the path, and nothing is archived. If the index was rebuilt in the meantime, for example by an upgrade, there is nothing left to keep: the warning says so, and the sessions found only in the archive return with the first `index` after it is back. To stop using the archive:
 
 ```sh
 cc-analyzer archive unset

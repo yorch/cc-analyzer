@@ -1353,7 +1353,9 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
       return 1;
     }
     if (status.archiveUnavailable) {
-      console.error(`warning: ${unavailableArchiveWarning(status.archiveUnavailable)}`);
+      console.error(
+        `warning: ${unavailableArchiveWarning(status.archiveUnavailable, status.archiveRowsKept)}`,
+      );
     }
     if (status.lastRefreshedAt && !status.stale && isIndexEmpty(db)) {
       db.close();
@@ -1472,7 +1474,9 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
     return 1;
   }
   if (indexStatus.archiveUnavailable) {
-    console.error(`warning: ${unavailableArchiveWarning(indexStatus.archiveUnavailable)}`);
+    console.error(
+      `warning: ${unavailableArchiveWarning(indexStatus.archiveUnavailable, indexStatus.archiveRowsKept)}`,
+    );
   }
   const view = {
     scope,
