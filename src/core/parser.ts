@@ -226,9 +226,40 @@ function stampPath(path: string, onError?: (error: ParseError) => void) {
   return onError ? (error: ParseError) => onError({ ...error, path }) : undefined;
 }
 
+/**
+ * Above this many subagent transcripts the merge opens each file only when its
+ * first event is due, instead of all at once: a session with a thousand agents
+ * would otherwise exceed the process's open-file limit and silently lose the
+ * files past it. Below it, the extra read per file buys nothing.
+ */
+const LAZY_OPEN_FILES = 64;
+/** How much of a file `firstTimestamp` reads. */
+const PEEK_BYTES = 64 * 1024;
+
+/**
+ * The first timestamp in the head of a JSONL file, or undefined when there is
+ * none there. Such a file is opened up front like any small session's, which is
+ * also how an unreadable one gets its error recorded.
+ */
+async function firstTimestamp(path: string): Promise<string | undefined> {
+  try {
+    const head = await Bun.file(path).slice(0, PEEK_BYTES).text();
+    for (const line of head.split("\n")) {
+      const event = parseLineOutcome(line, 0).event;
+      const ts = event && timestampOf(event);
+      if (ts !== undefined) return ts;
+    }
+  } catch {
+    // Unreadable: leave it to `advance`, which records the failure.
+  }
+  return undefined;
+}
+
 /** One file's cursor in the k-way merge. */
 interface Cursor {
   path: string;
+  /** Not opened yet: `key` is the file's first timestamp, `event` is unset. */
+  unopened?: boolean;
   onError?: (error: ParseError) => void;
   /** Whether an unreadable file degrades (subagents) or throws (the parent). */
   tolerant: boolean;
@@ -259,6 +290,7 @@ interface Cursor {
  * were simply uneventful.
  */
 async function advance(cursor: Cursor): Promise<void> {
+  cursor.unopened = false;
   let next: IteratorResult<SessionEvent, ParseCoverage>;
   try {
     next = await cursor.iter.next();
@@ -304,7 +336,8 @@ async function advance(cursor: Cursor): Promise<void> {
  * `turnDepths`, and `skillTurnCosts`.
  *
  * Memory stays O(files) — one buffered event each — so the indexer's
- * constant-memory path survives. Events keep their within-file order regardless
+ * constant-memory path survives. Past `LAZY_OPEN_FILES` subagents, open files
+ * are bounded by how many agents overlap in time rather than by their number. Events keep their within-file order regardless
  * of whether a file's own timestamps are monotonic. Coverage is summed across
  * every file and returned the same way `streamSessionEvents` returns it.
  *
@@ -323,7 +356,7 @@ export async function* streamSessionTree(
     // one file whose unreadability is worth failing over.
     ...(tree.parent === undefined ? [] : [{ path: tree.parent, tolerant: false }]),
     ...tree.subagents.map((path) => ({ path, tolerant: true })),
-  ].map(({ path, tolerant }) => {
+  ].map(({ path, tolerant }): Cursor => {
     const partial = newCoverage();
     return {
       path,
@@ -346,7 +379,20 @@ export async function* streamSessionTree(
   // descriptor open across this, so it is a correctness/hygiene fix rather than
   // a fix for an observed leak.
   try {
-    await Promise.all(cursors.map(advance));
+    if (tree.subagents.length > LAZY_OPEN_FILES) {
+      for (let i = 0; i < cursors.length; i += LAZY_OPEN_FILES) {
+        await Promise.all(
+          cursors.slice(i, i + LAZY_OPEN_FILES).map(async (cursor) => {
+            const first = cursor.tolerant ? await firstTimestamp(cursor.path) : undefined;
+            if (first === undefined) return advance(cursor);
+            cursor.key = first;
+            cursor.unopened = true;
+          }),
+        );
+      }
+    } else {
+      await Promise.all(cursors.map(advance));
+    }
 
     for (;;) {
       // Linear scan rather than a heap: a session has a handful of subagent
@@ -354,10 +400,15 @@ export async function* streamSessionTree(
       // earliest path, which puts the parent's events first.
       let pick: Cursor | undefined;
       for (const cursor of cursors) {
-        if (!cursor.event) continue;
+        if (!cursor.event && !cursor.unopened) continue;
         if (!pick || cursor.key < pick.key) pick = cursor;
       }
-      if (!pick?.event) break;
+      if (!pick) break;
+      if (pick.unopened) {
+        await advance(pick);
+        continue;
+      }
+      if (!pick.event) break;
       const event = pick.event;
       await advance(pick);
       yield event;

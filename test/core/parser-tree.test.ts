@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseSessionTree, streamSessionTree } from "../../src/core/parser.ts";
+import { parseSessionTree, type SessionTree, streamSessionTree } from "../../src/core/parser.ts";
 
 let dir: string;
 
@@ -18,6 +18,12 @@ afterEach(() => {
 function writeEvents(name: string, events: unknown[]): string {
   const path = join(dir, name);
   writeFileSync(path, `${events.map((e) => JSON.stringify(e)).join("\n")}\n`);
+  return path;
+}
+
+function writeText(name: string, text: string): string {
+  const path = join(dir, name);
+  writeFileSync(path, text);
   return path;
 }
 
@@ -237,3 +243,53 @@ test("streamSessionEvents accumulates into a caller-supplied coverage object", a
   }
   expect(into).toEqual({ lines: 1, parseErrors: 0, unknownEvents: 0 });
 });
+
+/** A parent plus `count` agents, one per minute, each holding two events. */
+function manyAgents(count: number): SessionTree {
+  const at = (minute: number, second: number) =>
+    new Date(Date.UTC(2026, 7, 6, 0, minute, second)).toISOString();
+  return {
+    parent: writeEvents("parent.jsonl", [
+      userEvent(at(0, 0), "p-first"),
+      userEvent(at(count, 30), "p-last"),
+    ]),
+    subagents: Array.from({ length: count }, (_, i) =>
+      writeEvents(`agent-${i}.jsonl`, [
+        userEvent(at(i, 10), `a${i}-1`, true),
+        userEvent(at(i, 20), `a${i}-2`, true),
+      ]),
+    ),
+  };
+}
+
+test("a session with very many subagents still merges in time order", async () => {
+  const { events, coverage } = await parseSessionTree(manyAgents(100));
+  const ids = events.map((e) => (e as { uuid: string }).uuid);
+  expect(ids).toEqual([
+    "p-first",
+    ...Array.from({ length: 100 }, (_, i) => [`a${i}-1`, `a${i}-2`]).flat(),
+    "p-last",
+  ]);
+  expect(coverage.lines).toBe(202);
+});
+
+test.skipIf(process.platform === "win32")(
+  "more subagent files than the process may open are all still read",
+  async () => {
+    const parser = new URL("../../src/core/parser.ts", import.meta.url).pathname;
+    const script = writeText(
+      "read.ts",
+      `import { parseSessionTree } from ${JSON.stringify(parser)};
+       const { coverage, errors } = await parseSessionTree(${JSON.stringify(manyAgents(300))});
+       console.log(coverage.lines, errors.length);`,
+    );
+    const proc = Bun.spawnSync([
+      "sh",
+      "-c",
+      `ulimit -n 160 && exec "$0" "$1"`,
+      process.execPath,
+      script,
+    ]);
+    expect(proc.stdout.toString().trim()).toBe("602 0");
+  },
+);

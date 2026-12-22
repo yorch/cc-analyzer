@@ -840,7 +840,9 @@ work out of the parent transcript: it now lives in
 `.meta.json` (`{agentType, spawnDepth}`). Those events still carry the
 **parent's** `sessionId` and `isSidechain: true`, which is why merging them into
 the parent's stream makes every existing sidechain metric work with no change to
-the accounting. The two layouts are **mutually exclusive** — a session with a
+the accounting. Past `LAZY_OPEN_FILES` (64) subagents the merge opens each file
+only when its first timestamp is due, since opening a thousand at once hits the
+process's file limit and silently loses the rest. The two layouts are **mutually exclusive** — a session with a
 `subagents/` directory has no inline sidechain usage — so merging cannot
 double-count older sessions.
 
