@@ -1586,6 +1586,25 @@ p.muted {
   backdrop-filter: blur(12px);
   scrollbar-width: thin;
 }
+/* A focused control must not end up under the sticky section tabs (tab strip
+   plus its border: 51px, 62px with the phone-sized buttons), nor under a data
+   table's sticky header. On a short screen (a zoomed desktop) the tabs would
+   eat a fifth of the page, so they scroll away instead. Sideways clearance is
+   keep-focus-visible.ts. */
+html:has(.view-nav) {
+  scroll-padding-top: 72px;
+}
+.chart-data .tablewrap {
+  scroll-padding-top: 44px;
+}
+@media (max-height: 500px) {
+  .view-nav {
+    position: static;
+  }
+  html:has(.view-nav) {
+    scroll-padding-top: 0;
+  }
+}
 .view-nav button {
   flex: 0 0 auto;
   padding: 7px 12px;
