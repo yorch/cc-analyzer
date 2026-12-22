@@ -22,10 +22,11 @@ import { ScrollView } from "../components/ScrollView.tsx";
 import { Text } from "../components/Text.tsx";
 import { Lines, ScrollRange } from "../components/ui.tsx";
 import { keyIndex } from "../keys.ts";
-import { clampWindow, scrollOffset } from "../scroll.ts";
 import { shellBodyRows, shellBodyWidth } from "../shell/AppShell.tsx";
 import { padCells, truncate, truncateStart, wrapText } from "../text.ts";
 import { palette, role } from "../theme.ts";
+import { useItemWindow } from "../useItemWindow.ts";
+import { useLive } from "../useLive.ts";
 
 type Panel = "tools" | "skills" | "subagents" | "reliability";
 const PANELS: Panel[] = ["tools", "skills", "subagents", "reliability"];
@@ -65,6 +66,12 @@ interface Props {
 
 /** Panel strip + the margin below it. */
 const STRIP_ROWS = 2;
+/** Column titles + the position line under the rows. */
+const TABLE_CHROME_ROWS = 2;
+/** The selected skill's dates and weekly sparkline. */
+const SKILL_DETAIL_ROWS = 2;
+/** Fewest list rows worth keeping above the skill detail. */
+const MIN_LIST_ROWS = 3;
 
 /** Error-rate color by severity. */
 const rateColor = (r: number): string =>
@@ -80,9 +87,7 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
   const { tools, skills, subagents } = rollup;
   const coverage = useMemo(() => parseCoverage(db), [db]);
 
-  const [panel, setPanel] = useState<Panel>("tools");
-  const [offsetState, setOffset] = useState(0);
-  const [selState, setSel] = useState(0);
+  const [panel, setPanel, readPanel] = useLive<Panel>("tools");
   const [toolSortIdx, setToolSortIdx] = useState(0);
   const [skillSortIdx, setSkillSortIdx] = useState(0);
 
@@ -100,46 +105,53 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
 
   const width = shellBodyWidth(columns);
   const panelRows = Math.max(1, shellBodyRows(rows) - STRIP_ROWS);
-  // The skills panel reserves rows for the adoption detail strip below the
-  // table: a fixed part (top margin + divider + head + sparkline) plus the
-  // lines SKILL_COST_CAVEAT wraps to at this width.
-  const SKILLS_DETAIL_FIXED_ROWS = 4;
-  const caveatLines = wrapText(SKILL_COST_CAVEAT, width);
-  const detailRows =
-    panel === "skills" && skills.length > 0 ? SKILLS_DETAIL_FIXED_ROWS + caveatLines.length : 0;
-  // Minus the table's own header and range lines.
-  const pageSize = Math.max(3, panelRows - 2 - detailRows);
+  // The skills panel ends in the selected skill's detail and the mandatory cost
+  // caveat, both pinned under the table while MIN_LIST_ROWS still fit. On a
+  // shorter terminal the caveat becomes the list's last item, reached with G or by
+  // moving past the last skill, and the detail goes once even that is too tall.
+  const caveatLines = useMemo(() => wrapText(SKILL_COST_CAVEAT, width), [width]);
+  const isSkills = panel === "skills" && skills.length > 0;
+  const tableRows = panelRows - TABLE_CHROME_ROWS;
+  // The pinned strip adds a margin and a divider.
+  const pinnedRows = 2 + SKILL_DETAIL_ROWS + caveatLines.length;
+  const pinned = isSkills && tableRows - pinnedRows >= MIN_LIST_ROWS;
+  const showDetail = pinned || (isSkills && tableRows - SKILL_DETAIL_ROWS >= MIN_LIST_ROWS);
+  const caveatInList = isSkills && !pinned;
+  const pageSize = Math.max(
+    1,
+    tableRows - (pinned ? pinnedRows : showDetail ? SKILL_DETAIL_ROWS : 0),
+  );
 
-  // Clamp cursor + window: switching panel/sort or shrinking the terminal can
-  // leave `sel`/`offset` past the current list's end.
-  const { cursor: sel, offset } = clampWindow(selState, offsetState, pageSize, list.length);
+  const win = useItemWindow(
+    useMemo(
+      () => [...list.map(() => 1), ...(caveatInList ? [caveatLines.length] : [])],
+      [list, caveatInList, caveatLines],
+    ),
+    pageSize,
+  );
 
   const go = (p: Panel) => {
     setPanel(p);
-    setOffset(0);
-    setSel(0);
+    win.showFrom(0);
   };
 
   useInput(
     (input, key) => {
       if (key.escape) return onBack();
-      if (key.tab) return go(PANELS[(PANELS.indexOf(panel) + 1) % PANELS.length] as Panel);
+      if (key.tab) return go(PANELS[(PANELS.indexOf(readPanel()) + 1) % PANELS.length] as Panel);
       const n = keyIndex("1234", input);
       if (n >= 0) return go(PANELS[n] as Panel);
       if (input === "s") {
         if (panel === "tools") setToolSortIdx((i) => (i + 1) % TOOL_SORTS.length);
         else if (panel === "skills") setSkillSortIdx((i) => (i + 1) % SKILL_SORTS.length);
         else return;
-        setOffset(0);
-        setSel(0);
-        return;
+        return win.showFrom(0);
       }
       if (isReliability) return; // its ScrollView owns the movement keys
-      const dir = key.downArrow || input === "j" ? 1 : key.upArrow || input === "k" ? -1 : 0;
-      if (dir === 0) return;
-      const nextSel = Math.max(0, Math.min(sel + dir, list.length - 1));
-      setSel(nextSel);
-      setOffset(scrollOffset(nextSel, offset, pageSize));
+      if (key.downArrow || input === "j") return win.step(1);
+      if (key.upArrow || input === "k") return win.step(-1);
+      if (input === "g") return win.select(0);
+      if (input === "G") return win.select(list.length - (caveatInList ? 0 : 1));
     },
     { isActive },
   );
@@ -149,17 +161,30 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
   const numberCells =
     panel === "skills" ? 8 + 7 + 6 + 7 + 10 + 10 : panel === "tools" ? 9 + 8 + 7 + 8 : 10;
   const nameW = Math.max(8, width - 2 - numberCells);
-  const visible = list.slice(offset, offset + pageSize);
   const sortKey =
     panel === "tools"
       ? TOOL_SORTS[toolSortIdx]?.key
       : panel === "skills"
         ? SKILL_SORTS[skillSortIdx]?.key
         : undefined;
-  const selSkill =
-    panel === "skills" ? (sortedSkills[sel] as SkillUsageRow | undefined) : undefined;
+  // On the caveat below the last skill, the detail stays with that skill.
+  const selSkill = showDetail
+    ? sortedSkills[Math.min(win.cursor, sortedSkills.length - 1)]
+    : undefined;
 
-  const cursor = (absIdx: number) => (absIdx === sel ? "›" : " ");
+  const cursor = (absIdx: number) => (absIdx === win.cursor ? "›" : " ");
+
+  /** The visible rows of the active table, and the caveat when it scrolls with them. */
+  const tableOf = <T,>(rows: T[], render: (row: T, i: number) => React.ReactNode) =>
+    win.rows((i) => {
+      const row = rows[i];
+      if (row !== undefined) return [render(row, i)];
+      return caveatLines.map((line) => (
+        <Text key={line} color={role.muted}>
+          {line}
+        </Text>
+      ));
+    });
 
   return (
     <Box flexDirection="column">
@@ -192,9 +217,9 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
               {"TOOL".padEnd(nameW)} {"USES".padStart(8)} {"ERR".padStart(7)} {"ERR%".padStart(6)}{" "}
               {"SESS".padStart(7)}
             </Text>
-            {(visible as ToolUsageRow[]).map((t, i) => (
+            {tableOf(sortedTools, (t, i) => (
               <Text key={t.tool} wrap="truncate-end">
-                <Text color={palette.amber}>{cursor(offset + i)} </Text>
+                <Text color={palette.amber}>{cursor(i)} </Text>
                 <Text color={role.body}>{padCells(truncate(t.tool, nameW), nameW)} </Text>
                 <Text color={role.cost}>{formatCount(t.uses).padStart(8)}</Text>{" "}
                 <Text color={role.muted}>{formatCount(t.errors).padStart(7)}</Text>{" "}
@@ -213,10 +238,10 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
               {"PROJ".padStart(5)} {"ERR%".padStart(6)} {"TURN $".padStart(9)}{" "}
               {"SESS $".padStart(9)}
             </Text>
-            {(visible as SkillUsageRow[]).map((r, i) => (
+            {tableOf(sortedSkills, (r, i) => (
               <Text key={r.name} wrap="truncate-end">
-                <Text color={palette.amber}>{cursor(offset + i)} </Text>
-                <Text color={offset + i === sel ? palette.amber : role.body}>
+                <Text color={palette.amber}>{cursor(i)} </Text>
+                <Text color={i === win.cursor ? palette.amber : role.body}>
                   {padCells(truncate(r.name, nameW), nameW)}{" "}
                 </Text>
                 <Text color={role.cost}>{formatCount(r.invocations).padStart(7)}</Text>{" "}
@@ -236,21 +261,30 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
               {"  "}
               {"SUBAGENT".padEnd(nameW)} {"SESSIONS".padStart(9)}
             </Text>
-            {(visible as NameUsageRow[]).map((r, i) => (
+            {tableOf(subagents, (r, i) => (
               <Text key={r.name} wrap="truncate-end">
-                <Text color={palette.amber}>{cursor(offset + i)} </Text>
+                <Text color={palette.amber}>{cursor(i)} </Text>
                 <Text color={role.body}>{padCells(truncate(r.name, nameW), nameW)} </Text>
                 <Text color={role.cost}>{formatCount(r.sessions).padStart(9)}</Text>
               </Text>
             ))}
           </>
         )}
-        {!isReliability && <ScrollRange offset={offset} size={pageSize} total={list.length} />}
+        {!isReliability && (
+          <ScrollRange
+            offset={win.offset}
+            size={pageSize}
+            total={list.length + (caveatInList ? caveatLines.length : 0)}
+            hint={caveatInList ? "G: what the $ columns mean" : undefined}
+          />
+        )}
       </Box>
 
       {selSkill && (
-        <Box flexDirection="column" marginTop={1}>
-          <Text color={role.muted}>{"─".repeat(Math.max(10, Math.min(width, 68)))}</Text>
+        <Box flexDirection="column" marginTop={pinned ? 1 : 0}>
+          {pinned && (
+            <Text color={role.muted}>{"─".repeat(Math.max(10, Math.min(width, 68)))}</Text>
+          )}
           <Text wrap="truncate-end">
             <Text color={palette.amber}>{selSkill.name}</Text>
             <Text color={role.muted}>
@@ -270,7 +304,7 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
             <Text color={role.muted}> invocations / week</Text>
           </Text>
           {/* Mandatory caveats print VERBATIM — Ink wraps long lines. */}
-          <Lines lines={caveatLines} />
+          {pinned && <Lines lines={caveatLines} />}
         </Box>
       )}
     </Box>

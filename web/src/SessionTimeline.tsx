@@ -107,7 +107,7 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
       }),
     [a],
   );
-  const { limit, more } = useWindowed(timed.length, TIMELINE_WINDOW);
+  const { limit, more } = useWindowed("timeline", timed.length, TIMELINE_WINDOW);
   const { ref, scale } = useChartFrame(0);
   const { t0, span } = useMemo(() => {
     const start = minOf(timed.map((t) => t.startMs));

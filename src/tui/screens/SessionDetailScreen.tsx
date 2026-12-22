@@ -72,6 +72,7 @@ import { masterRowWidth, masterWidth } from "../shell/MasterDetail.tsx";
 import { cells, padCells, plural, truncate, wrapText } from "../text.ts";
 import { KIND_COLOR, palette, role, STEP_COLOR, STEP_ICON, selection } from "../theme.ts";
 import { useItemWindow } from "../useItemWindow.ts";
+import { useLive } from "../useLive.ts";
 import { type SortField, useSort } from "../useSort.ts";
 import { layoutMode } from "../useTermSize.ts";
 
@@ -129,7 +130,7 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
   // transcript AT that turn rather than at the top — the TUI half of the web's
   // charts/turns → transcript trail. The nonce makes a repeat request a new
   // event, exactly as the web focus protocol does.
-  const [selectedTurn, setSelectedTurn] = useState(0);
+  const [, setSelectedTurn, readSelectedTurn] = useLive(0);
   const [turnsPane, setTurnsPane] = useState<"turns" | "steps">("turns");
   const [transcriptFocus, setTranscriptFocus] = useState<{ turn: number; nonce: number } | null>(
     null,
@@ -190,14 +191,14 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
     (input, key) => {
       // Export mode owns `t` (include-transcript toggle); the global
       // jump-to-transcript shortcut must not shadow it.
-      if (input === "t" && mode !== "export") return openTranscriptAt(selectedTurn);
+      if (input === "t" && mode !== "export") return openTranscriptAt(readSelectedTurn());
       if (input === "s") return setMode("summary");
       if (input === "c") return setMode("charts");
       if (input === "a") return setMode("claude");
       if (input === "e" || input === "6") return setMode("export");
       if (input === "u" || input === "1") return setMode("turns");
       if (input === "2") return setMode("charts");
-      if (input === "3") return openTranscriptAt(selectedTurn);
+      if (input === "3") return openTranscriptAt(readSelectedTurn());
       if (input === "4") return setMode("summary");
       if (input === "5") return setMode("claude");
       // Esc while a Claude run is in flight cancels the run (ClaudeView), it
@@ -312,17 +313,19 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
           />
         )}
         {mode === "export" && (
-          <ExportView
-            key={`${session.path}-${mode}`}
-            analysis={analysis}
-            events={data.events}
-            coverage={data.coverage}
-            errors={data.errors}
-            pricing={pricing}
-            path={session.path}
-            sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
-            isActive={isActive}
-          />
+          <ScrollView height={bodyRows} isActive={isActive}>
+            <ExportView
+              key={`${session.path}-${mode}`}
+              analysis={analysis}
+              events={data.events}
+              coverage={data.coverage}
+              errors={data.errors}
+              pricing={pricing}
+              path={session.path}
+              sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
+              isActive={isActive}
+            />
+          </ScrollView>
         )}
       </Box>
       <KeyBar
@@ -480,20 +483,16 @@ function TurnsPane({
   const sort = useSort(TURN_SORT_FIELDS, 1);
   const rows = sort.sorted(all);
   const sessionCost = a.totals.cost.total;
-  const [pane, setPane] = useState<"turns" | "steps">("turns");
-  const [turnSel, setTurnSel] = useState(0);
-  const [turnOffState, setTurnOff] = useState(0);
+  const [pane, setPane, readPane] = useLive<"turns" | "steps">("turns");
+  const [turnWin, setTurnWin, readTurnWin] = useLive({ cursor: 0, offset: 0 });
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const wide = layoutMode(columns) !== "narrow";
   // Minus the list's own header and range lines.
   const pageSize = Math.max(1, bodyRows - 2);
 
-  const { cursor: activeTurn, offset: turnOff } = clampWindow(
-    turnSel,
-    turnOffState,
-    pageSize,
-    rows.length,
-  );
+  const clampTurns = (w: { cursor: number; offset: number }) =>
+    clampWindow(w.cursor, w.offset, pageSize, rows.length);
+  const { cursor: activeTurn, offset: turnOff } = clampTurns(turnWin);
   const turn = rows[activeTurn];
   const steps = turn?.steps ?? NO_STEPS;
   // Side by side the detail pane gets what the master and its margin leave;
@@ -544,8 +543,7 @@ function TurnsPane({
 
   const selectTurn = (next: number) => {
     const n = Math.max(0, Math.min(next, rows.length - 1));
-    setTurnSel(n);
-    setTurnOff(clampWindow(n, turnOff, pageSize, rows.length).offset);
+    setTurnWin(clampTurns({ cursor: n, offset: clampTurns(readTurnWin()).offset }));
     stepWin.showFrom(0);
     setExpanded(new Set());
     const row = rows[n];
@@ -554,9 +552,10 @@ function TurnsPane({
 
   useInput(
     (input, key) => {
-      if (pane === "turns") {
-        if (key.downArrow || input === "j") return selectTurn(activeTurn + 1);
-        if (key.upArrow || input === "k") return selectTurn(activeTurn - 1);
+      if (readPane() === "turns") {
+        const at = clampTurns(readTurnWin()).cursor;
+        if (key.downArrow || input === "j") return selectTurn(at + 1);
+        if (key.upArrow || input === "k") return selectTurn(at - 1);
         if (input === "g") return selectTurn(0);
         if (input === "G") return selectTurn(rows.length - 1);
         // Re-ordering moves rows under the cursor, so both keys reset the
@@ -571,7 +570,8 @@ function TurnsPane({
         }
         // On a narrow terminal the detail pane is otherwise invisible, so it opens
         // even for a turn with no steps.
-        if ((key.rightArrow || key.tab || key.return) && (steps.length > 0 || !wide))
+        const hasSteps = (rows[at]?.steps.length ?? 0) > 0;
+        if ((key.rightArrow || key.tab || key.return) && (hasSteps || !wide))
           return showPane("steps");
         if (key.escape) return onBack();
         return;
@@ -583,7 +583,8 @@ function TurnsPane({
       if (input === "g") return stepWin.select(0);
       if (input === "G") return stepWin.select(steps.length - 1);
       if (key.return || input === " ") {
-        setExpanded((prev) => toggle(prev, stepWin.cursor));
+        const at = stepWin.current();
+        setExpanded((prev) => toggle(prev, at));
       }
     },
     { isActive },
@@ -1096,7 +1097,7 @@ function TranscriptView({
   useInput(
     (input, key) => {
       if (key.return || input === " ") {
-        const item = items[win.cursor];
+        const item = items[win.current()];
         if (item?.body) setExpanded((prev) => toggle(prev, item.index));
         return;
       }

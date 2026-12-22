@@ -1,7 +1,8 @@
 import { Box, useInput, useStdout } from "ink";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { fitHints, wrapText } from "../text.ts";
 import { palette, role } from "../theme.ts";
+import { useLive } from "../useLive.ts";
 import { Text } from "./Text.tsx";
 
 /** The bottom hint bar, always exactly one line: `? help` is appended, and hints
@@ -96,6 +97,7 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
       ["tab / 1 / 2 / 3 / 4", "burn / heatmap / calendar / models panel"],
       ["m", "cycle metric (burn / heatmap / calendar)"],
       ["g", "cycle granularity (burn)"],
+      ["↑/↓ · j/k", "scroll a panel taller than the terminal"],
     ],
   },
   {
@@ -104,6 +106,7 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
       ["tab / 1 / 2 / 3 / 4", "tools / skills / subagents / reliability panel"],
       ["s", "cycle sort (tools / skills only)"],
       ["↑/↓ · j/k", "move (skills: pick one for its detail) · scroll reliability"],
+      ["g / G", "jump to top / bottom"],
     ],
   },
   {
@@ -189,14 +192,15 @@ export function HelpOverlay({
   const termColumns = columns ?? stdout?.columns ?? 80;
   const lines = useMemo(() => helpLines(termColumns - HELP_CHROME_CELLS), [termColumns]);
   const maxOffset = Math.max(0, lines.length - size);
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset, readOffset] = useLive(0);
   const at = Math.min(offset, maxOffset);
   useInput(
     (_input, key) => {
-      if (key.downArrow) return setOffset(Math.min(maxOffset, at + 1));
-      if (key.upArrow) return setOffset(Math.max(0, at - 1));
-      if (key.pageDown) return setOffset(Math.min(maxOffset, at + size));
-      if (key.pageUp) return setOffset(Math.max(0, at - size));
+      const from = Math.min(readOffset(), maxOffset);
+      if (key.downArrow) return setOffset(Math.min(maxOffset, from + 1));
+      if (key.upArrow) return setOffset(Math.max(0, from - 1));
+      if (key.pageDown) return setOffset(Math.min(maxOffset, from + size));
+      if (key.pageUp) return setOffset(Math.max(0, from - size));
       onClose();
     },
     { isActive },

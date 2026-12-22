@@ -142,7 +142,7 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
 
   return (
     <Box flexDirection="column">
-      <Box>
+      <Text wrap="truncate-end">
         {PANELS.map((p) => (
           <Text key={p} {...(p === panel ? selection(true) : { color: role.muted })}>
             {" "}
@@ -150,7 +150,7 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
           </Text>
         ))}
         <Text color={role.muted}> tab · 1/2/3/4 · esc menu</Text>
-      </Box>
+      </Text>
       <Box marginTop={1} flexDirection="column">
         {panel === "burn" ? (
           <BurnPanel
@@ -160,14 +160,17 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
             columns={columns}
             rows={rows}
           />
-        ) : panel === "heatmap" ? (
-          <HeatPanel cells={heat} metric={heatMetric} />
-        ) : panel === "calendar" ? (
-          <CalendarPanel daily={daily} metric={calMetric} columns={columns} />
         ) : (
-          // Its mandatory caveat wraps below the rows, so a short terminal scrolls.
-          <ScrollView height={shellBodyRows(rows) - 2} isActive={isActive}>
-            <ModelsPanel mix={modelMix} columns={columns} />
+          // The burn chart shrinks to the terminal. These do not (seven weekdays,
+          // a caveat that wraps), so a short terminal scrolls them.
+          <ScrollView key={panel} height={shellBodyRows(rows) - 2} isActive={isActive}>
+            {panel === "heatmap" ? (
+              <HeatPanel cells={heat} metric={heatMetric} />
+            ) : panel === "calendar" ? (
+              <CalendarPanel daily={daily} metric={calMetric} columns={columns} />
+            ) : (
+              <ModelsPanel mix={modelMix} columns={columns} />
+            )}
           </ScrollView>
         )}
       </Box>

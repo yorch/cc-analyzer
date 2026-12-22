@@ -119,6 +119,17 @@ beforeAll(async () => {
     .map((l) => l.replace('"isSidechain":false', '"isSidechain":true,"agentId":"a1"'))
     .join("\n");
   write(odd.id, "orphan/subagents/agent-a1.jsonl", `${orphan}\n`);
+  // A continuation file: its own transcript, under its parent's session id.
+  const cont = { id: "-home-dev-cont", cwd: "/home/dev/cont", start: Date.UTC(2025, 9, 15, 12) };
+  write(cont.id, "cont-a.jsonl", sessionLines("cont-a", "original part", cont.cwd, 2, cont.start));
+  write(
+    cont.id,
+    "cont-b.jsonl",
+    sessionLines("cont-b", "continued part", cont.cwd, 3, cont.start).replaceAll(
+      '"sessionId":"cont-b"',
+      '"sessionId":"cont-a"',
+    ),
+  );
   db = openDb(":memory:");
   await reindex(db, { pricing });
 });
@@ -202,13 +213,13 @@ describe("App: opening and closing a session", () => {
         .lastFrame()
         .split("\n")
         .findIndex((l) => l.includes("❯"));
-    await waitFor(() => row() === 6); // padding, title, margin, filter, margin, two rows
+    await waitFor(() => row() === 7); // under padding, title, margin, filter, margin and two rows
     t.stdin.write("\r");
     await waitForFrame(t.lastFrame, "charts  transcript");
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, "/ job");
     expect(t.lastFrame()).toContain("cost ↓");
-    expect(row()).toBe(6);
+    expect(row()).toBe(7);
     t.unmount();
   });
 
@@ -257,6 +268,88 @@ describe("App: opening and closing a session", () => {
     expect(t.lastFrame()).toContain("esc back"); // still inside the project
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, "esc menu");
+    t.unmount();
+  });
+});
+
+describe("App: opening the session on the row", () => {
+  test("insights opens a continuation, not the session whose id it repeats", async () => {
+    const t = start(80, 30);
+    await goTo(t, "4", "un-amortized");
+    await waitForFrame(t.lastFrame, "esc menu");
+    await writeUntil(t.stdin, "cont", t.lastFrame, "/ cont");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "original part");
+    await settle();
+    await writeUntil(t.stdin, "continued", t.lastFrame, "/ continued");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    expect(t.lastFrame().split("\n")[1]).toContain("continued part");
+    expect(t.lastFrame()).toContain("3 turns ·");
+    t.unmount();
+  });
+});
+
+describe("App: keys that arrive in one burst all count", () => {
+  const TEN = DOWN.repeat(10);
+
+  test("in the turns list, its steps, the transcript and a scrolled tab", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    await waitForFrame(t.lastFrame, "❯ #1");
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "❯ #11");
+    t.stdin.write("\u001b[A".repeat(3));
+    await waitForFrame(t.lastFrame, "❯ #8");
+    // Down, then read that turn: the transcript opens at the turn just reached.
+    t.stdin.write(`${DOWN}${DOWN}`);
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "── turn #10");
+    await settle();
+    // Four items a turn, so turn 10 starts at item 37.
+    expect(t.lastFrame()).toContain("item 37 / 80");
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "item 47 / 80");
+    t.stdin.write("s");
+    await waitForFrame(t.lastFrame, "1–");
+    await settle();
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "11–");
+    t.unmount();
+  });
+
+  test("in a filterable list, including the enter that follows", async () => {
+    const t = start(80, 40);
+    await goTo(t, "3", "sessions");
+    await writeUntil(t.stdin, "/dev/company/platform/billing", t.lastFrame, "12/42");
+    const rowOf = () =>
+      t
+        .lastFrame()
+        .split("\n")
+        .findIndex((l) => l.includes("❯"));
+    const first = rowOf();
+    t.stdin.write(TEN);
+    await waitFor(() => rowOf() === first + 10);
+    const title = (l: string) => /job \d+/.exec(l)?.[0];
+    const lines = t.lastFrame().split("\n");
+    const below = title(lines[first + 11] ?? "");
+    expect(below).toBeDefined();
+    t.stdin.write(`${DOWN}\r`);
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    expect(title(t.lastFrame().split("\n")[1] ?? "")).toBe(below);
+    t.unmount();
+  });
+
+  test("in the nav rail and the help", async () => {
+    const t = start();
+    await writeUntil(t.stdin, ESC, t.lastFrame, "switch view", { retryEvery: 300 });
+    t.stdin.write(DOWN.repeat(4));
+    await waitFor(() => /trends\s*$/.test(t.lastFrame().split("\n")[1] ?? ""));
+    t.stdin.write("?");
+    await waitForFrame(t.lastFrame, "scroll (1-");
+    await settle();
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "scroll (11-");
     t.unmount();
   });
 });
@@ -436,6 +529,44 @@ describe("App: 80x24 and smaller", () => {
   });
 });
 
+describe("App: 62x15", () => {
+  test("the heatmap and the calendar scroll to every weekday and the legend", async () => {
+    const t = start(62, 15);
+    await goTo(t, "5", "burn ·");
+    for (const [key, shows] of [
+      ["2", "heatmap ·"],
+      ["3", "calendar ·"],
+    ] as const) {
+      await writeUntil(t.stdin, key, t.lastFrame, shows);
+      await waitForFrame(t.lastFrame, "1–6 / 11");
+      await settle();
+      const top = t.lastFrame();
+      for (const day of ["Mon", "Tue", "Wed", "Thu"])
+        expect(top).toMatch(new RegExp(`^ ${day}\\b`, "m"));
+      expectFits(t, 62, 15);
+      t.stdin.write("G");
+      await waitForFrame(t.lastFrame, "6–11 / 11");
+      for (const seen of [" Fri", " Sat", " Sun", "busiest", "cc-analyzer v", "? help"])
+        expect(t.lastFrame()).toContain(seen);
+      expectFits(t, 62, 15);
+    }
+    t.unmount();
+  });
+
+  test("the export tab scrolls instead of printing rows over each other", async () => {
+    const t = start(62, 15);
+    await openById(t, "efront-0");
+    t.stdin.write("e");
+    await waitForFrame(t.lastFrame, "1–5 / 10");
+    expect(t.lastFrame()).toContain("Export session");
+    await settle();
+    t.stdin.write("G");
+    await waitForFrame(t.lastFrame, "press w to write");
+    expectFits(t, 62, 15);
+    t.unmount();
+  });
+});
+
 describe("App: sessions with nothing usual to show", () => {
   test("a damaged session says lines were skipped", async () => {
     const t = start();
@@ -462,7 +593,7 @@ describe("App: sessions with nothing usual to show", () => {
   test("an orphan explains its cost, and its transcript claims no turn", async () => {
     const t = start();
     await goTo(t, "3", "sessions");
-    await writeUntil(t.stdin, "orphan", t.lastFrame, "1/40");
+    await writeUntil(t.stdin, "orphan", t.lastFrame, "1/42");
     t.stdin.write("\r");
     await waitForFrame(t.lastFrame, "no longer exists");
     await settle();

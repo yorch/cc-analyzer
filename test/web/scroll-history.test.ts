@@ -134,4 +134,29 @@ describe("scroll history", () => {
     jest.advanceTimersByTime(200);
     expect(b.win.scrollY).toBe(2500);
   });
+
+  test("the rows a list had open belong to the entry, through replace and reload", () => {
+    const b = fakeWindow();
+    const h = createScrollHistory(b.win);
+    b.click("#/session/x");
+    expect(h.shown("turns")).toBe(0);
+    h.setShown("turns", 400);
+    h.setShown("timeline", 60);
+    h.replace("#/session/x?sort=cost");
+    b.win.scrollTo(0, 3500);
+
+    // Another section of the same page keeps them: its lists may still be mounted.
+    h.push("#/session/x?tab=tools");
+    expect(h.shown("turns")).toBe(400);
+    h.setShown("turns", 500);
+    b.click("#/session/y");
+    expect(h.shown("turns")).toBe(0);
+
+    b.go(-2);
+    expect(h.shown("turns")).toBe(400);
+    expect(h.shown("timeline")).toBe(60);
+    jest.advanceTimersByTime(200);
+    expect(b.win.scrollY).toBe(3500); // the entry kept its scroll key as well
+    expect(createScrollHistory(b.win).shown("turns")).toBe(400); // reload
+  });
 });

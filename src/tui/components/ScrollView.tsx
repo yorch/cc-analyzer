@@ -1,5 +1,6 @@
 import { Box, type DOMElement, useBoxMetrics, useInput } from "ink";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
+import { useLive } from "../useLive.ts";
 import { ScrollRange } from "./ui.tsx";
 
 /**
@@ -23,12 +24,13 @@ export function ScrollView({
 }) {
   const content = useRef<DOMElement>(null);
   const { height: total } = useBoxMetrics(content);
-  const [pos, setPos] = useState<number | "end">(follow ? "end" : 0);
+  const [pos, setPos, readPos] = useLive<number | "end">(follow ? "end" : 0);
 
   const overflows = total > height;
   const size = Math.max(1, overflows ? height - 1 : height);
   const max = Math.max(0, total - size);
-  const offset = pos === "end" ? max : Math.min(pos, max);
+  const offsetOf = (p: number | "end") => (p === "end" ? max : Math.min(p, max));
+  const offset = offsetOf(pos);
 
   useInput(
     (input, key) => {
@@ -48,7 +50,7 @@ export function ScrollView({
                     ? max
                     : 0;
       if (delta === 0) return;
-      const next = Math.max(0, Math.min(offset + delta, max));
+      const next = Math.max(0, Math.min(offsetOf(readPos()) + delta, max));
       setPos(follow && next === max ? "end" : next);
     },
     { isActive },

@@ -715,7 +715,7 @@ function Turns({
   // exists by the time the effect below looks for it. Its POSITION, not its
   // number: under a cost sort turn #480 can be the first row.
   const focusPos = focus ? rows.findIndex((t) => t.index === focus.turn) : -1;
-  const { limit, more } = useWindowed(rows.length, TURNS_WINDOW, focusPos + 1);
+  const { limit, more } = useWindowed("turns", rows.length, TURNS_WINDOW, focusPos + 1);
   useTurnFocus(focus, handled, turnAnchorId);
   const toggle = (i: number) =>
     setOpen((prev) => {
@@ -806,7 +806,7 @@ function TurnCalls({
   turn: Turn;
   growthByCall: Map<string, ContextGrowthEntry>;
 }) {
-  const { limit, more } = useWindowed(turn.apiCalls.length, CALLS_WINDOW);
+  const { limit, more } = useWindowed(`calls:${turn.index}`, turn.apiCalls.length, CALLS_WINDOW);
   return (
     <div className="turncalls">
       {turn.apiCalls.slice(0, limit).map((call, ci) => (
@@ -965,7 +965,7 @@ function Transcript({
     return starts;
   }, [items]);
   const focusPos = focus ? (turnStarts.get(focus.turn) ?? -1) : -1;
-  const { limit, more } = useWindowed(items.length, TRANSCRIPT_WINDOW, focusPos + 1);
+  const { limit, more } = useWindowed("transcript", items.length, TRANSCRIPT_WINDOW, focusPos + 1);
   useTurnFocus(focus, handled, transcriptTurnAnchorId);
   if (loading) return <LoadingNotice>Loading transcript…</LoadingNotice>;
   if (error)

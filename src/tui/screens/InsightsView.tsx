@@ -62,8 +62,9 @@ interface Props {
   columns: number;
   pageSize: number;
   isActive: boolean;
-  /** Open a session's full detail by id. */
-  onOpenSession: (sessionId: string) => void;
+  /** Open a session's full detail. Takes the transcript path, the one unique key:
+   *  a continuation file or a copy repeats another row's session id. */
+  onOpenSession: (path: string) => void;
   /** Called on esc from the top-level project list (focus the rail). */
   onBack: () => void;
   /** Reports whether a project is drilled into, so esc can be labeled right. */
@@ -248,9 +249,7 @@ function InsightsBody({
           label={(s) => s.title ?? s.sessionId ?? "(untitled)"}
           previewTitle={(s) => s.title ?? s.sessionId ?? "(untitled)"}
           previewHint="↵ open full session"
-          onOpen={(s) => {
-            if (s.sessionId) onOpenSession(s.sessionId);
-          }}
+          onOpen={(s) => onOpenSession(s.path)}
           onBack={() => setDrilled(null)}
         />
       )}

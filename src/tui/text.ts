@@ -68,16 +68,22 @@ export function wrapText(text: string, width: number): string[] {
         used += cells(word);
         continue;
       }
-      let rest = graphemes(word);
-      while (cells(rest.join("").trimEnd()) > max) {
-        const head = takeColumns(rest, max);
+      // One pass over the characters: a pasted base64 blob is one word of megabytes.
+      const letters = word.trimEnd();
+      for (const g of graphemes(letters)) {
+        const w = cells(g);
         // A character wider than the whole line still has to go somewhere.
-        const n = Math.max(1, head.length);
-        out.push(rest.slice(0, n).join(""));
-        rest = rest.slice(n);
+        if (used > 0 && used + w > max) {
+          out.push(line);
+          line = "";
+          used = 0;
+        }
+        line += g;
+        used += w;
       }
-      line = rest.join("");
-      used = cells(line);
+      const spaces = word.slice(letters.length);
+      line += spaces;
+      used += cells(spaces);
     }
     out.push(line.trimEnd());
   }
