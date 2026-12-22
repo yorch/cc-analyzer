@@ -25,6 +25,7 @@ import {
   type Granularity,
   MIN_PX_PER_POINT,
   metricValue,
+  seriesTotal,
   weekOf,
 } from "./api.ts";
 import {
@@ -532,7 +533,7 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
   const series = useMemo(() => bucketSeries(filled, granularity), [filled, granularity]);
   const values = useMemo(() => series.map((p) => metricValue(p, metric)), [series, metric]);
   const labels = useMemo(() => series.map((p) => p.label), [series]);
-  const total = values.reduce((s, v) => s + v, 0);
+  const total = seriesTotal(daily, metric);
   const peakIdx = values.reduce((b, v, i) => (v > (values[b] ?? -1) ? i : b), 0);
   const avg = values.length ? total / values.length : 0;
   return (

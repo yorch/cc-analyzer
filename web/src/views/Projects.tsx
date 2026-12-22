@@ -172,7 +172,7 @@ export function Projects() {
                   {r.cache ? (
                     <>
                       {usd(r.cache.waste)}{" "}
-                      <span className={`verdict ${cacheVerdict(r.cache.ratio)}`}>
+                      <span className={`verdict ${cacheVerdict(r.cache)}`}>
                         {r.cache.ratio.toFixed(1)}×
                       </span>
                     </>

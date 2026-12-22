@@ -53,6 +53,8 @@ function cacheProject(over: Partial<ProjectCacheRow> = {}): ProjectCacheRow {
     totalCost: 80,
     ratio: 5,
     waste: 0.8,
+    rewrites: 0,
+    rewriteCost: 0,
     ...over,
   };
 }

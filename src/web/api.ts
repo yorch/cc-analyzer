@@ -310,7 +310,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
 
   api.get("/api/projects", (c) => c.json(listIndexedProjects(db) satisfies IndexedProject[]));
 
-  // Cache-efficiency insights: projects ranked by un-amortized cache-write $,
+  // Cache-efficiency insights: projects ranked by wasted cache-write $,
   // plus a portfolio summary; drill into one project's sessions. The TTL split
   // and idle-share buckets diagnose *why* writes didn't amortize. The ranked
   // portfolio diagnostics ride along: their signals include the setup audit

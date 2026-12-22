@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
+  ATTRIBUTION_NOTE,
   api,
   buildDigestMarkdown,
   CORRECTION_CAVEAT,
@@ -544,9 +545,9 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
     <section>
       <h2>Weekly digest</h2>
       <p className="muted">
-        {data.period.start} → {data.period.end} · vs {data.prior.start} → {data.prior.end} ·
-        sessions are attributed to their start day
+        {data.period.start} → {data.period.end} · vs {data.prior.start} → {data.prior.end}
       </p>
+      <p className="muted">{ATTRIBUTION_NOTE}</p>
       {isEmptyPeriod(data) ? (
         <EmptyNotice>No sessions in this period.</EmptyNotice>
       ) : (

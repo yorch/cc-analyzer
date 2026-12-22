@@ -255,7 +255,7 @@ describe("App: opening and closing a session", () => {
 
   test("insights: esc is labeled for where it goes, and keeps the drill level", async () => {
     const t = start(80, 30);
-    await goTo(t, "4", "un-amortized");
+    await goTo(t, "4", "wasted (est.)");
     await waitForFrame(t.lastFrame, "esc menu");
     await settle();
     t.stdin.write("\r");
@@ -264,7 +264,7 @@ describe("App: opening and closing a session", () => {
     t.stdin.write("\r");
     await waitForFrame(t.lastFrame, "charts  transcript");
     t.stdin.write(ESC);
-    await waitForFrame(t.lastFrame, "un-amortized");
+    await waitForFrame(t.lastFrame, "wasted (est.)");
     expect(t.lastFrame()).toContain("esc back"); // still inside the project
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, "esc menu");
@@ -275,7 +275,7 @@ describe("App: opening and closing a session", () => {
 describe("App: opening the session on the row", () => {
   test("insights opens a continuation, not the session whose id it repeats", async () => {
     const t = start(80, 30);
-    await goTo(t, "4", "un-amortized");
+    await goTo(t, "4", "wasted (est.)");
     await waitForFrame(t.lastFrame, "esc menu");
     await writeUntil(t.stdin, "cont", t.lastFrame, "/ cont");
     t.stdin.write("\r");

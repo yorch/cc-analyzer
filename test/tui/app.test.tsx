@@ -72,10 +72,10 @@ describe("App (smoke render)", () => {
     stdin.write("4"); // jump to the 4th view (insights)
     // Insights assembles off the first paint, so a "Loading insights…" frame comes first.
     await waitForFrame(lastFrame, "Loading insights");
-    await waitForFrame(lastFrame, (f) => f.includes("un-amortized") && !f.includes("Loading"));
+    await waitForFrame(lastFrame, (f) => f.includes("wasted (est.)") && !f.includes("Loading"));
     const frame = lastFrame() ?? "";
     expect(frame).toContain("insights"); // breadcrumb
-    expect(frame).toContain("un-amortized"); // the cache summary header
+    expect(frame).toContain("wasted (est.)"); // the cache summary header
     unmount();
   });
 

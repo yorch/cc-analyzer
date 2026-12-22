@@ -40,7 +40,11 @@ describe("buildSessionDiagnostics", () => {
     const analysis = analyzeSession(
       [
         prompt("u1", 0),
-        assistant("a1", 0, { input_tokens: 100, output_tokens: 1 }),
+        assistant("a1", 0, {
+          input_tokens: 100,
+          output_tokens: 1,
+          cache_creation_input_tokens: 2_000,
+        }),
         prompt("u2", 6),
         assistant("a2", 6, {
           input_tokens: 100,
@@ -54,7 +58,7 @@ describe("buildSessionDiagnostics", () => {
     const diagnostic = buildSessionDiagnostics(analysis).find(
       (d) => d.code === "idle-cache-rewrite",
     );
-    expect(diagnostic?.evidence).toContain("2,000 cache tokens");
+    expect(diagnostic?.evidence).toContain("2,000 already cached tokens");
     expect(diagnostic?.turnIndex).toBe(1);
   });
 
@@ -312,9 +316,9 @@ describe("buildSessionDiagnostics · idle-cache-rewrite precision", () => {
       prompt("u1", 0),
       oneHour("a1", 0, 5_000),
       prompt("u2", 90),
-      oneHour("a2", 90, 2_000),
+      oneHour("a2", 90, 5_000),
     ]);
-    expect(d?.evidence).toContain("2,000 cache tokens");
+    expect(d?.evidence).toContain("5,000 already cached tokens");
   });
 });
 

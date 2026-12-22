@@ -1,4 +1,11 @@
 import {
+  type CacheRewrite,
+  type CacheRewriteRun,
+  CacheRewriteTracker,
+  type CacheWaste,
+  rewriteCost,
+} from "./cache-rewrites.ts";
+import {
   type AgentMeta,
   type AssistantEvent,
   type ContentBlock,
@@ -30,7 +37,7 @@ import {
   zeroCost,
   zeroTokens,
 } from "./pricing.ts";
-import { isPlausibleMs } from "./stats-types.ts";
+import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
 import {
   capDetail,
   makeResultHint,
@@ -49,6 +56,8 @@ export interface ApiCall {
   stopReason?: string;
   tokens: TokenCounts;
   cost: CostBreakdown;
+  /** Set when this call paid again for a prefix that had already been cached. */
+  cacheRewrite?: CacheRewrite;
   /** Ordered timeline of this inference: narration, thinking, tool operations. */
   steps: TurnStep[];
 }
@@ -192,6 +201,26 @@ export interface IdlePeriod {
   durationMs: number;
 }
 
+/** One model's usage within one local clock hour, so a session's spend lands on
+ * the days it was spent, not on the day the session started. */
+export interface HourUsage {
+  /** Local YYYY-MM-DD the calls were made; null when nothing in the session
+   * carries a usable timestamp (the indexer then falls back to the file's). */
+  day: string | null;
+  /** Local hour, 0-23. */
+  hour: number;
+  /** Empty for calls that name no model. */
+  model: string;
+  apiCalls: number;
+  tokens: TokenCounts;
+  cost: CostBreakdown;
+  sidechainApiCalls: number;
+  sidechainCost: number;
+  /** This hour's part of `CacheWaste`: rewrites when they happened, unread
+   * writes (known only once the session is over) in proportion to its writes. */
+  cacheWaste: number;
+}
+
 export interface SessionAnalysis {
   sessionId?: string;
   title?: string;
@@ -205,6 +234,15 @@ export interface SessionAnalysis {
   /** Per-turn timeline. Empty when analysis ran in aggregate-only mode. */
   turns: Turn[];
   models: Record<string, ModelUsage>;
+  /**
+   * The same usage as `totals`, split by the local hour each call was made and
+   * by model; summed, it equals `totals`. A call without a usable timestamp goes
+   * to the hour of the event before it, or to the session's first dated one.
+   * Available in aggregate mode.
+   */
+  usageByHour: HourUsage[];
+  /** What the prompt cache cost without paying back. Available in aggregate mode. */
+  cacheWaste: CacheWaste;
   /** Calls that could not be priced exactly, per model and speed: what was
    * estimated, and what counts as $0 because no price is known. Empty when
    * every call was priced from its own model's published rates. */
@@ -737,6 +775,12 @@ interface ToolCursor {
   json?: string;
 }
 
+/** An `HourUsage` being filled; the extra field is what `finish()` needs to
+ * tell the rewritten part of its writes from the rest. */
+interface OpenHourUsage extends HourUsage {
+  rewriteWriteCost: number;
+}
+
 /**
  * Streaming accumulator behind both `analyzeSession` (array) and
  * `analyzeSessionStream`. A single forward pass: tool_uses register in
@@ -766,6 +810,21 @@ class SessionAnalyzer {
   private readonly retriesByTool: Record<string, number> = {};
   private readonly turnDepths: number[] = [];
   private readonly compactions: Compaction[] = [];
+  private readonly usageHours = new Map<string, OpenHourUsage>();
+  /** Latest event with a usable timestamp, in stream order. */
+  private lastMs: number | undefined;
+  private readonly cacheTracker = new CacheRewriteTracker();
+  private readonly cacheWaste: CacheWaste = {
+    rewrites: 0,
+    rewriteTokens: 0,
+    rewriteCost: 0,
+    idleRewrites: 0,
+    idleRewriteTokens: 0,
+    idleRewriteCost: 0,
+    unreadCost: 0,
+  };
+  /** The open run of rewrites without an idle gap, per chain. */
+  private readonly rewriteRuns = new Map<string, CacheRewriteRun>();
   // A compact_boundary is immediately followed by its isCompactSummary prompt;
   // pairing them (per chain kind, since subagents compact too) keeps one
   // compaction from being recorded twice. Cleared on the next assistant line,
@@ -904,6 +963,7 @@ class SessionAnalyzer {
       if (!this.current.endTime || ts > this.current.endTime) this.current.endTime = ts;
     }
     this.eventMs.push(ms);
+    this.lastMs = ms;
   }
 
   /**
@@ -1053,7 +1113,11 @@ class SessionAnalyzer {
         uuid?: string;
         compactMetadata?: { trigger?: string; preTokens?: number };
       };
+      // Clearing old tool results leaves its own marker; the context is replaced
+      // just the same, but it is not a compaction the user would recognize.
+      if (sys.subtype === "microcompact_boundary") this.cacheTracker.reset(chain);
       if (sys.subtype === "compact_boundary") {
+        this.cacheTracker.reset(chain);
         const side = (event as { isSidechain?: boolean }).isSidechain === true;
         this.compactions.push({
           timestamp: sys.timestamp,
@@ -1072,6 +1136,7 @@ class SessionAnalyzer {
         // Only record when no boundary event announced this compaction —
         // older Claude Code versions write just the summary prompt.
         const side = event.isSidechain === true;
+        this.cacheTracker.reset(chain);
         if (this.pendingBoundarySidechain === side) this.pendingBoundarySidechain = undefined;
         else
           this.compactions.push({
@@ -1387,6 +1452,18 @@ class SessionAnalyzer {
       this.firstPromptTokens = promptTokens(tokens);
     }
 
+    const model = event.message.model;
+    const fast = usage?.speed === "fast";
+    // Followed before the claim check: a call another file counts still left its
+    // prefix in the cache for the calls this file counts.
+    const at = event.timestamp ? Date.parse(event.timestamp) : Number.NaN;
+    const rewrite = this.cacheTracker.observe(
+      chain,
+      `${model}|${fast}`,
+      tokens,
+      isPlausibleMs(at) ? at : undefined,
+    );
+
     // Cross-file de-dup: when the indexer's claim callback refuses this call's
     // identity (another indexed file already counted it — continuation files
     // copy their parent's entries verbatim), skip its usage and cost exactly
@@ -1407,11 +1484,9 @@ class SessionAnalyzer {
     this.webSearches += num(stu?.web_search_requests);
     this.webFetches += num(stu?.web_fetch_requests);
 
-    const model = event.message.model;
     // Priced per call, on the de-duplicated line: the long-prompt tier and fast
     // mode are both properties of one request, never of an aggregate.
-    const fast = usage?.speed === "fast";
-    const { cost, quality, resolved } = priceCall(this.pricing, model, tokens, fast);
+    const { cost, quality, resolved, rates } = priceCall(this.pricing, model, tokens, fast);
     if (quality !== "exact") this.addPricingGap(model ?? "(unknown)", quality, fast, cost, tokens);
 
     const stopReason = event.message.stop_reason ?? undefined;
@@ -1447,6 +1522,22 @@ class SessionAnalyzer {
     }
     this.totalTokens = addTokens(this.totalTokens, tokens);
     this.totalCost = addCost(this.totalCost, cost);
+    const hour = this.usageHour(model ?? "");
+    hour.apiCalls += 1;
+    hour.tokens = addTokens(hour.tokens, tokens);
+    hour.cost = addCost(hour.cost, cost);
+    if (isSidechain) {
+      hour.sidechainApiCalls += 1;
+      hour.sidechainCost += cost.total;
+    }
+    let cacheRewrite: CacheRewrite | undefined;
+    if (rewrite) {
+      const { written, premium } = rewriteCost(rewrite.tokens, tokens, cost.cacheWrite, rates);
+      cacheRewrite = { ...rewrite, cost: premium };
+      hour.cacheWaste += premium;
+      hour.rewriteWriteCost += written;
+    }
+    this.addRewrite(chain, cacheRewrite, cost.cacheWrite);
     // Every call in the open turn — main chain and the subagents it spawned —
     // counts toward the skills that turn invoked.
     this.currentTurnCost += cost.total;
@@ -1473,6 +1564,7 @@ class SessionAnalyzer {
         stopReason,
         tokens,
         cost,
+        ...(cacheRewrite ? { cacheRewrite } : {}),
         steps,
       };
       if (key !== undefined) this.callsByKey.set(key, apiCall);
@@ -1484,6 +1576,95 @@ class SessionAnalyzer {
         if (model && !this.current.models.includes(model)) this.current.models.push(model);
       }
     }
+  }
+
+  /** The open bucket for a call of `model` made now. */
+  private usageHour(model: string): OpenHourUsage {
+    const ms = this.lastMs;
+    const day = ms === undefined ? null : localDayOfMs(ms);
+    const hour = ms === undefined ? 0 : new Date(ms).getHours();
+    const key = `${day}|${hour}|${model}`;
+    let usage = this.usageHours.get(key);
+    if (!usage) {
+      usage = {
+        day,
+        hour,
+        model,
+        apiCalls: 0,
+        tokens: zeroTokens(),
+        cost: zeroCost(),
+        sidechainApiCalls: 0,
+        sidechainCost: 0,
+        cacheWaste: 0,
+        rewriteWriteCost: 0,
+      };
+      this.usageHours.set(key, usage);
+    }
+    return usage;
+  }
+
+  /** Fold one call into the session's cache waste and its chain's open run. */
+  private addRewrite(chain: string, rewrite: CacheRewrite | undefined, writeCost: number): void {
+    if (!rewrite || rewrite.idle) this.rewriteRuns.delete(chain);
+    if (!rewrite) return;
+    const w = this.cacheWaste;
+    w.rewrites += 1;
+    w.rewriteTokens += rewrite.tokens;
+    w.rewriteCost += rewrite.cost;
+    if (rewrite.idle) {
+      w.idleRewrites += 1;
+      w.idleRewriteTokens += rewrite.tokens;
+      w.idleRewriteCost += rewrite.cost;
+      return;
+    }
+    let run = this.rewriteRuns.get(chain);
+    if (!run) {
+      run = { calls: 0, tokens: 0, cost: 0, writeCost: 0 };
+      if (this.hasTurn) run.turnIndex = this.turnCount - 1;
+      this.rewriteRuns.set(chain, run);
+    }
+    run.calls += 1;
+    run.tokens += rewrite.tokens;
+    run.cost += rewrite.cost;
+    run.writeCost += writeCost;
+    // Tokens too, so an unpriced model still has a worst run.
+    const worst = w.worstRun;
+    if (!worst || run.cost > worst.cost || (run.cost === worst.cost && run.tokens > worst.tokens)) {
+      w.worstRun = run;
+    }
+  }
+
+  /**
+   * Close the hour buckets: calls made before any dated event move to the
+   * session's first dated hour, and the writes nothing read back are spread over
+   * the buckets by what each wrote. Rewritten tokens are left out of that second
+   * part, so no token is charged as both.
+   */
+  private finishUsage(): HourUsage[] {
+    const first = this.eventMs[0];
+    const undated = [...this.usageHours.entries()].filter(([, u]) => u.day === null);
+    if (first !== undefined && undated.length > 0) {
+      for (const [key] of undated) this.usageHours.delete(key);
+      this.lastMs = first;
+      for (const [, u] of undated) {
+        const into = this.usageHour(u.model);
+        into.apiCalls += u.apiCalls;
+        into.tokens = addTokens(into.tokens, u.tokens);
+        into.cost = addCost(into.cost, u.cost);
+        into.sidechainApiCalls += u.sidechainApiCalls;
+        into.sidechainCost += u.sidechainCost;
+        into.cacheWaste += u.cacheWaste;
+        into.rewriteWriteCost += u.rewriteWriteCost;
+      }
+    }
+    const t = this.totalTokens;
+    const fresh = t.cacheWrite5mTokens + t.cacheWrite1hTokens - this.cacheWaste.rewriteTokens;
+    const unread = fresh > 0 ? Math.max(0, 1 - t.cacheReadTokens / fresh) : 0;
+    return [...this.usageHours.values()].map(({ rewriteWriteCost, ...usage }) => {
+      const cost = Math.max(0, usage.cost.cacheWrite - rewriteWriteCost) * unread;
+      this.cacheWaste.unreadCost += cost;
+      return { ...usage, cacheWaste: usage.cacheWaste + cost };
+    });
   }
 
   /**
@@ -1597,6 +1778,8 @@ class SessionAnalyzer {
       else idlePeriods.push({ startMs: prev, durationMs: gap });
     }
 
+    const usageByHour = this.finishUsage(); // `eventMs` is sorted now
+
     // Most re-read first (by total session-wide reads), so the first entry is
     // the file to name in diagnostics; ties break alphabetically.
     const rereadFiles = [...this.rereadFiles]
@@ -1636,6 +1819,8 @@ class SessionAnalyzer {
       totals,
       turns: this.turns,
       models: this.models,
+      usageByHour,
+      cacheWaste: this.cacheWaste,
       pricingGaps: [...this.pricingGaps.values()],
       tools: this.tools,
       toolErrors: this.toolErrors,

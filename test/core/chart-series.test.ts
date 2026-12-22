@@ -520,7 +520,7 @@ const point = (over: Partial<TurnPoint>): TurnPoint => ({
   ioTokens: 0,
   cacheTokens: 0,
   apiCalls: 0,
-  cacheWriteCalls: 0,
+  cacheRewrites: 0,
   mainApiCalls: 0,
   kindCounts: {},
   toolErrors: 0,
@@ -554,20 +554,15 @@ describe("turnCostShape", () => {
   });
 
   test("cache-write dominance is context churn, and counts the rewrites", () => {
-    const shape = turnCostShape(point({ cost: 10, costCacheWrite: 6, cacheWriteCalls: 7 }));
+    const shape = turnCostShape(point({ cost: 10, costCacheWrite: 6, cacheRewrites: 7 }));
     expect(shape?.kind).toBe("cache-churn");
     expect(shape?.detail).toContain("the cache was rewritten 7 times");
   });
 
-  test("a single cache write is the healthy shape, not churn", () => {
-    expect(
-      turnCostShape(point({ cost: 10, costCacheWrite: 9, cacheWriteCalls: 1 })),
-    ).toBeUndefined();
-  });
-
-  test("two rewrites is the smallest churn", () => {
-    const shape = turnCostShape(point({ cost: 10, costCacheWrite: 9, cacheWriteCalls: 2 }));
-    expect(shape?.kind).toBe("cache-churn");
+  test("writing new content is the healthy shape, not churn, until a call re-writes", () => {
+    expect(turnCostShape(point({ cost: 10, costCacheWrite: 9, apiCalls: 5 }))).toBeUndefined();
+    const shape = turnCostShape(point({ cost: 10, costCacheWrite: 9, cacheRewrites: 1 }));
+    expect(shape?.detail).toContain("the cache was rewritten 1 time in this turn");
   });
 
   test("output dominance is a long generation", () => {
@@ -598,15 +593,14 @@ describe("turnCostShape", () => {
 });
 
 describe("buildTurnSeries · cost composition", () => {
-  test("splits sidechain cost out of the turn and counts cache writes", () => {
+  test("splits sidechain cost out of the turn, and a first cache write is no rewrite", () => {
     const series = buildTurnSeries(analysis);
     const first = series[0];
     // Call `b` in the shared fixture runs on a sidechain inside turn 1.
     expect(first?.costSidechain).toBeGreaterThan(0);
     expect(first?.costSidechain).toBeLessThan(first?.cost ?? 0);
-    // No call in turn 1 writes to cache; turn 2's single call does.
-    expect(first?.cacheWriteCalls).toBe(0);
-    expect(series[1]?.cacheWriteCalls).toBe(1);
+    expect(series[1]?.costCacheWrite).toBeGreaterThan(0);
+    expect(series[1]?.cacheRewrites).toBe(0);
     expect(series[1]?.costSidechain).toBe(0);
   });
 });

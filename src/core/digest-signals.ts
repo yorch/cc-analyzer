@@ -5,13 +5,12 @@
  * that touches `bun:sqlite`, the filesystem, or `Date.now()` lives here, so the
  * shapes and the markdown stay pure (and importable by the SPA).
  *
- * PERIOD SCOPING (the one thing to be honest about): the index stores one row
- * per session, dated by the session's START day (the `day` column). So a
- * period's metrics are "the sessions that STARTED in the period", counted with
- * their full cost — a session that ran past midnight is not split across days,
- * and a session begun on Sunday night lands in that week entirely. Every
- * period-scoped query below filters `day BETWEEN start AND end`, and the
- * rendered digest says so in its footer.
+ * PERIOD SCOPING (the one thing to be honest about): spend, tokens, models,
+ * projects, cache figures and session counts are dated by each API call, off
+ * `session_usage`, so a week is exactly the sum of its days and a session that
+ * ran past midnight on Sunday is split between two weeks. Activity (active time,
+ * tools, turns, corrections, skills) is stored once per session and counts on
+ * the day the session started. `ATTRIBUTION_NOTE` prints that in the footer.
  */
 
 import type { Database } from "bun:sqlite";
@@ -67,9 +66,8 @@ export interface WeeklyDigestOptions {
   insights?: PortfolioDiagnostic[];
 }
 
-/** The headline aggregates, straight off indexed columns. Cache economics come
- * from `cacheSummary(db, period)` instead — same table, one shared definition
- * of "waste". */
+/** The headline aggregates. Cache economics come from `cacheSummary(db, period)`
+ * instead — same rows, one shared definition of "waste". */
 interface PeriodTotals {
   sessions: number;
   cost: number;
@@ -81,12 +79,12 @@ interface PeriodTotals {
 function periodTotals(db: Database, p: DayRange): PeriodTotals {
   return db
     .query(
-      `SELECT COUNT(*) AS sessions,
+      `SELECT COUNT(DISTINCT path) AS sessions,
           COALESCE(SUM(cost_total), 0) AS cost,
-          COALESCE(SUM(active_ms), 0) AS activeMs,
+          (SELECT COALESCE(SUM(active_ms), 0) FROM sessions WHERE day BETWEEN ?1 AND ?2) AS activeMs,
           COALESCE(SUM(${IO_TOKENS}), 0) AS ioTokens,
           COALESCE(SUM(${CACHE_TOKENS}), 0) AS cacheTokens
-        FROM sessions WHERE day BETWEEN ? AND ?`,
+        FROM session_usage WHERE day BETWEEN ?1 AND ?2`,
     )
     .get(p.start, p.end) as PeriodTotals;
 }

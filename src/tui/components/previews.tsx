@@ -101,12 +101,10 @@ export function ProjectPreview({
         {cache && (
           <Field label="cache eff.">
             {/* Dot + verdict word: the word keeps it legible without color. */}
-            <Text color={VERDICT_COLOR[cacheVerdict(cache.ratio)]}>
-              ● {cacheVerdict(cache.ratio)}
-            </Text>
+            <Text color={VERDICT_COLOR[cacheVerdict(cache)]}>● {cacheVerdict(cache)}</Text>
             <Text color={role.muted}> · {cache.ratio.toFixed(1)}× read:write · </Text>
             <Text color={role.cost}>{formatUSD(cache.waste)}</Text>
-            <Text color={role.muted}> un-amortized</Text>
+            <Text color={role.muted}> wasted</Text>
           </Field>
         )}
         <Field label="last active">
@@ -252,7 +250,7 @@ export function CachePreview({
   hint: string;
 }) {
   if (!row) return <Text color={role.muted}>(no selection)</Text>;
-  const verdict = cacheVerdict(row.ratio);
+  const verdict = cacheVerdict(row);
   const pct = (c: number) =>
     row.totalCost > 0 ? `${Math.round((c / row.totalCost) * 100)}%` : "—";
   const money = (label: string, cost: number, extra: string) => (
@@ -276,7 +274,12 @@ export function CachePreview({
         </Field>
         <Field label="waste">
           <Text color={role.cost}>{formatUSD(row.waste)}</Text>
-          <Text color={role.muted}> un-amortized</Text>
+          <Text color={role.muted}>
+            {" "}
+            est.
+            {row.rewrites > 0 &&
+              ` · ${formatCount(row.rewrites)} rewrite${row.rewrites === 1 ? "" : "s"} cost ${formatUSD(row.rewriteCost)}`}
+          </Text>
         </Field>
         <Box marginTop={1} flexDirection="column">
           {money("cache-write", row.writeCost, `${formatCount(row.writeTokens)} tok`)}
