@@ -8,7 +8,16 @@ import {
   isTestCommand,
   type SessionAnalysis,
 } from "../../src/core/analyze.ts";
-import { assistantEvent, clock, toolResultEvent, toolUseBlock } from "../helpers/events.ts";
+import type { SessionEvent } from "../../src/core/events.ts";
+import { inspectSessionHealth } from "../../src/core/session-health.ts";
+import { buildTranscript } from "../../src/core/transcript.ts";
+import {
+  assistantEvent,
+  clock,
+  promptEvent,
+  toolResultEvent,
+  toolUseBlock,
+} from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
 type Events = Parameters<typeof analyzeSession>[0];
@@ -685,4 +694,175 @@ describe("per-turn signals and sidechain bursts", () => {
     // The sidechain totals still count — only the per-burst detail is skipped.
     expect(agg.totals.sidechainApiCalls).toBe(1);
   });
+});
+
+describe("shell segmentation", () => {
+  const analyzeBash = (command: string) =>
+    analyzeSession(
+      [
+        promptEvent("u1", "2026-07-01T10:00:00.000Z"),
+        assistantEvent({
+          uuid: "a1",
+          timestamp: "2026-07-01T10:00:01.000Z",
+          content: [toolUseBlock("t1", "Bash", { command })],
+        }),
+      ],
+      pricing,
+    );
+  const heads = (command: string) => Object.keys(analyzeBash(command).commandHeads);
+
+  test("heredoc bodies are data, not commands", () => {
+    const a = analyzeBash(
+      "API_TOKEN=sk-secret; python3 - <<'E'\nconst x = 1; bun test\ndon't | stop\nE\ngit status",
+    );
+    expect(Object.keys(a.commandHeads)).toEqual(["python3 - <<'E'", "git status"]);
+    expect(a.testRuns).toBe(0);
+    expect(JSON.stringify(a.commandHeads)).not.toContain("secret");
+  });
+
+  test("a heredoc inside a quoted substitution, and an apostrophe in it", () => {
+    expect(
+      heads("git commit -m \"$(cat <<'EOF'\nfix: don't; break (it\nEOF\n)\" && bun test"),
+    ).toEqual(["git commit -m", "bun test"]);
+  });
+
+  test("separators inside quotes and substitutions do not split", () => {
+    expect(heads(`node -e "const a = 1; b | c\nd" ; ls`)).toEqual(['node -e "const', "ls"]);
+    expect(heads("X=$(git log | head -1) && echo $X")).toEqual(["echo $X"]);
+    expect(heads("bun run build 2>&1 | tail -3 & wait")).toEqual([
+      "bun run build",
+      "tail -3",
+      "wait",
+    ]);
+  });
+
+  test("comments, keywords, and bare assignments are not commands", () => {
+    expect(
+      heads(
+        "# don't\nS=/tmp/scratch\nfor f in *.ts; do\n  wc -l $f\ndone\nif [ -f x ]; then cat x; fi",
+      ),
+    ).toEqual(["wc -l $f", "cat x"]);
+    expect(heads("case $1 in\n start) npm start ;;\nesac")).toEqual(["npm start"]);
+    expect(heads("(cd web && bun test) || exit 1")).toEqual(["bun test", "exit 1"]);
+    expect(heads("if (timeout 5 ls); then ls; fi")).toEqual(["ls"]);
+  });
+
+  test("an unterminated quote or heredoc neither throws nor loses the command", () => {
+    expect(heads("echo 'oops")).toEqual(["echo 'oops"]);
+    expect(heads("cat <<EOF\nls")).toEqual(["cat <<EOF", "ls"]);
+    expect(commandFamily("S=/a/scratchpad")).toBeUndefined();
+  });
+
+  test("an exported value never reaches the head", () => {
+    expect(commandHead("export TOKEN=sk-secret")).toBe("export TOKEN=");
+  });
+
+  test("test runs are seen through wrappers and launchers", () => {
+    for (const command of [
+      "npx vitest run",
+      "npx --yes jest",
+      "python -m pytest -q",
+      "uv run pytest",
+      "uv run python -m pytest",
+      "poetry run pytest",
+      "pnpm exec vitest",
+      "timeout 60 bun test",
+      "timeout -k 5 -s KILL 60s bun test",
+      "time bun test",
+      "env CI=1 bun test",
+      "./node_modules/.bin/jest",
+    ]) {
+      expect([command, isTestCommand(command)]).toEqual([command, true]);
+      // The index classifies the stored head; it must agree with the live view.
+      expect([command, heads(command).some(isTestCommand)]).toEqual([command, true]);
+    }
+    expect(isTestCommand("npx eslint test")).toBe(false);
+    expect(isTestCommand("python -m http.server")).toBe(false);
+    expect(commandFamily("timeout 60 bun test")).toBe("bun");
+  });
+});
+
+describe("tolerance of drifted content", () => {
+  test("null and mistyped blocks are skipped by every consumer", () => {
+    const message = (type: string, content: unknown) =>
+      ({ type, uuid: "x", message: { role: type, content } }) as unknown as SessionEvent;
+    const events = [
+      message("user", [null]),
+      message("user", [{ type: "text", text: 5 }]),
+      message("user", [{ type: "tool_result", tool_use_id: "t1", content: [null, 3] }]),
+      message("assistant", [
+        null,
+        { type: "text", text: 5 },
+        { type: "thinking", thinking: {} },
+        { type: "tool_use", id: "t1", name: null },
+        { type: "tool_use", id: "t2", name: "Bash" },
+      ]),
+      message("user", [{ type: "tool_result", tool_use_id: "t2", content: [null, 3] }]),
+    ];
+    for (const detail of [true, false]) {
+      expect(analyzeSession(events, pricing, { detail }).totals.toolCalls).toBe(1);
+    }
+    expect(buildTranscript(events).length).toBeGreaterThan(0);
+    expect(inspectSessionHealth(events).events).toBe(5);
+  });
+});
+
+test("a notebook edit counts as a file touched", () => {
+  const a = analyzeSession(
+    [
+      assistantEvent({
+        uuid: "a1",
+        timestamp: "2026-07-01T10:00:01.000Z",
+        content: [toolUseBlock("t1", "NotebookEdit", { notebook_path: "/p/n.ipynb" })],
+      }),
+    ],
+    pricing,
+  );
+  expect(a.filesTouched).toEqual(["/p/n.ipynb"]);
+});
+
+test("a /rename title outranks the generated one, in any order", () => {
+  const custom = { type: "custom-title", customTitle: "mine" };
+  const ai = { type: "ai-title", aiTitle: "auto" };
+  expect(analyzeSession([ai, custom, ai], pricing).title).toBe("mine");
+  expect(analyzeSession([ai], pricing).title).toBe("auto");
+});
+
+test("only prompts open turns; typed skills are recorded, local commands are not", () => {
+  const at = (s: number) => `2026-07-01T10:00:0${s}.000Z`;
+  const a = analyzeSession(
+    [
+      promptEvent("u1", at(0), "start the job"),
+      assistantEvent({ uuid: "a1", timestamp: at(1) }),
+      promptEvent("n1", at(2), "<task-notification><task-id>x</task-id></task-notification>"),
+      assistantEvent({ uuid: "a2", timestamp: at(3) }),
+      promptEvent(
+        "u2",
+        at(4),
+        "<command-message>deploy</command-message>\n<command-name>/deploy</command-name>",
+      ),
+      assistantEvent({ uuid: "a3", timestamp: at(5) }),
+      promptEvent("x1", at(6), "<command-name>/exit</command-name>"),
+      promptEvent("x2", at(7), "<local-command-stdout>Bye!</local-command-stdout>"),
+    ],
+    pricing,
+  );
+  expect(a.totals.turns).toBe(2);
+  expect(a.turnDepths).toEqual([2, 1]);
+  expect(a.slashCommands).toEqual({ deploy: 1 });
+  expect(a.skills).toEqual({});
+});
+
+test("an implausible timestamp does not stretch the session", () => {
+  const a = analyzeSession(
+    [
+      promptEvent("u0", "0001-01-01T00:00:00.000Z"),
+      promptEvent("u1", "2026-07-01T10:00:00.000Z"),
+      promptEvent("u2", "2026-07-01T10:01:00.000Z"),
+      promptEvent("u3", "9999-12-31T00:00:00.000Z"),
+    ],
+    pricing,
+  );
+  expect(a.startTime).toBe("2026-07-01T10:00:00.000Z");
+  expect(a.durationMs).toBe(60_000);
 });

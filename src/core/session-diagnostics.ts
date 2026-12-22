@@ -9,6 +9,7 @@
 import type { ApiCall, SessionAnalysis } from "./analyze.ts";
 import { buildContextSeries } from "./chart-series.ts";
 import { pct } from "./format-shared.ts";
+import { isEmptyCall } from "./pricing.ts";
 import { CORRECTION_CAVEAT, THRASH_REREAD_MIN, THRASH_STREAK_MIN } from "./stats-types.ts";
 
 /** Prompt-cache rewrites become interesting after the five-minute TTL boundary. */
@@ -67,30 +68,11 @@ interface TimedCall {
   ms: number;
 }
 
-/**
- * Session-wide `Read` counts per file, off the detail-mode step timeline —
- * richer evidence for `repeated-file-reads` (counts span chains, unlike the
- * per-chain analyzer counters, so they are display evidence, not the trigger).
- */
-function readCountsByFile(analysis: SessionAnalysis): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const turn of analysis.turns) {
-    for (const call of turn.apiCalls) {
-      for (const step of call.steps) {
-        // The Read step's summary is its file_path (see `summarizeToolUse`).
-        if (step.tool !== "Read" || !step.summary) continue;
-        counts.set(step.summary, (counts.get(step.summary) ?? 0) + 1);
-      }
-    }
-  }
-  return counts;
-}
-
 function mainCallsByTime(analysis: SessionAnalysis): TimedCall[] {
   return analysis.turns
     .flatMap((turn) =>
       turn.apiCalls.flatMap((call) => {
-        if (call.isSidechain || !call.timestamp) return [];
+        if (call.isSidechain || !call.timestamp || isEmptyCall(call.tokens)) return [];
         const ms = Date.parse(call.timestamp);
         return Number.isNaN(ms) ? [] : [{ call, turnIndex: turn.index, ms }];
       }),
@@ -216,7 +198,7 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
   }
 
   const refills = context.markers.flatMap((marker) => {
-    const point = context.points[marker.pos];
+    const point = marker.after;
     const preTokens = marker.compaction.preTokens;
     if (!point || !preTokens || preTokens <= 0) return [];
     const share = point.contextTokens / preTokens;
@@ -249,18 +231,10 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
   }
 
   {
-    const reads = readCountsByFile(analysis);
-    // Only files with per-chain redundant reads are candidates; their
-    // session-wide count (across chains) is display evidence, never the trigger.
-    let topFile: string | undefined = analysis.rereadFiles[0];
-    let topReads = topFile !== undefined ? (reads.get(topFile) ?? 0) : 0;
-    for (const file of analysis.rereadFiles) {
-      const n = reads.get(file) ?? 0;
-      if (n > topReads) {
-        topFile = file;
-        topReads = n;
-      }
-    }
+    // Only files with per-chain redundant reads are candidates (most re-read
+    // first); their session-wide count is display evidence, never the trigger.
+    const topFile = analysis.rereadFiles[0];
+    const topReads = topFile !== undefined ? (analysis.rereadCounts[topFile] ?? 0) : 0;
     if (
       analysis.redundantReads >= THRASH_REREAD_MIN ||
       (analysis.redundantReads >= 2 && topFile !== undefined && topReads >= SINGLE_FILE_READS)

@@ -331,7 +331,8 @@ CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, pro
   subagent work inline are typed best-effort by matching burst root prompts to
   `Task` spawns, and each view says which it did.
 - **Per-turn** breakdown, where a *turn* is one genuine user prompt plus every
-  assistant API call and tool loop until the next prompt.
+  assistant API call and tool loop until the next prompt. Local commands
+  (`/exit`), their output, and background-task notifications do not start one.
 - **Actionable diagnostics** with observed evidence and a suggested next step for
   context pressure, large context jumps, cache rewrites after idle gaps,
   post-compaction refills, concentrated per-turn spend, edit-test thrash
@@ -343,7 +344,8 @@ CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, pro
   heuristics, not a session-quality score.
 - **Parse coverage**: how much of the session file this build actually
   understood — lines skipped as unreadable, and lines kept as tolerant
-  "unknown" events. The JSONL format is undocumented and changes between Claude
+  "unknown" events. Claude Code's own bookkeeping records are not counted
+  against it. The JSONL format is undocumented and changes between Claude
   Code releases, so the parser is tolerant by design; this makes that tolerance
   visible instead of silent. `cc-analyzer insights` warns (and points at
   `cc-analyzer update`) when the newest Claude Code version's sessions stop
@@ -574,7 +576,8 @@ inventory summary plus findings:
 
 - **Unused MCP server** (a warning: its tool schemas are re-sent to the model
   every turn, so an unused one is pure context tax).
-- **Unused skill or subagent**.
+- **Unused skill or subagent**. A skill you run yourself as `/name` counts as
+  used, though not as an invocation with a cost.
 - **Error-prone skill** (≥25% errors over ≥5 invocations).
 - **Stale skill** (unused for 30+ days).
 - **Unused plugin** — nothing it ships (skills, subagents, or MCP servers) was

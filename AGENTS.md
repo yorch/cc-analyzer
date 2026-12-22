@@ -78,10 +78,24 @@ see the session-tree note below.
 **Turn segmentation.** A *turn* is one genuine user prompt plus every assistant
 API call and tool loop until the next prompt. The discriminator `isRealPrompt()`
 lives in `events.ts` (a user event that is not a sidechain, not `isMeta`, not a
-machine-written compaction summary (`isCompactSummary`), and carries something
-other than `tool_result` blocks) and is shared by both
+machine-written compaction summary (`isCompactSummary`), not a record
+`machineRecordLabel()` recognizes, and carries something other than
+`tool_result` blocks) and is shared by both
 `analyze.ts` and `transcript.ts`, so turn boundaries can't drift between them —
-change the rule in one place.
+change the rule in one place. **Only human turns count**: Claude Code also writes
+user records nobody addressed to the model, with no `isMeta`: the echo of a
+local-only command (`/exit`, `!ls`; built-ins are the `LOCAL_COMMANDS` list),
+`<local-command-stdout>`/`<bash-stdout>` output, and `<task-notification>`s
+(also `origin.kind` `task-notification`/`peer`). None opens a turn, so work a
+notification triggers belongs to the turn before it; the transcript still shows
+them as labeled `system` items. Prompt-type slash commands (`/review`, skills)
+do open one, told apart by tag order (`<command-message>` first) and by not being
+in the list; an unknown name or origin opens a turn, because swallowing a real
+prompt is the worse error. A `/name` run leaves no `Skill` tool_use, so its name
+goes to `SessionAnalysis.slashCommands` (`slash_commands_json`, schema v24),
+which only the setup audit reads, as usedness. All block access goes through
+`contentBlocks()`/`textOf()` in `events.ts`, so drifted content (a `null` block,
+a numeric `text`) is skipped rather than dereferenced.
 
 **Streamed responses are de-duplicated — in the file and across files.** A
 single API response is logged as one `assistant` line per content block, each
@@ -156,7 +170,12 @@ session diagnostic and the `correction-heavy` insight rule, and roll up (with a
 weekly trend) as `AnalyticsRollup.corrections`. For
 shell commands the index stores a **raw signal, not a
 classification**: normalized per-segment command heads (`commandHead()`, schema
-v6). Command families and test-run detection (`isTestCommand()`) classify those
+v6). `shellSegments()` is a small tokenizer that splits only outside quotes and
+`$(…)` and drops heredoc bodies, comments, shell keywords, bare assignments, and
+transparent wrappers (`timeout 60`, `time`); an assignment argument keeps only its
+name (`export TOKEN=`), because heads are printed and the value may be a secret.
+`isTestCommand()` judges `commandHead()` output, so the live and the query-time
+answer cannot differ. Command families and test-run detection (`isTestCommand()`) classify those
 heads **at query time** in `stats.ts`, so the heuristics can evolve without a
 reindex; `analyze.ts` still classifies live for single-session views. All of
 these flatten into index columns and roll up in `stats.ts` — the per-session
@@ -319,7 +338,10 @@ portfolio pressure for `/api/analytics` and the web Tools view.
 *Context tax* is what a session pays before the user types: `analyze.ts`
 records `SessionAnalysis.firstPromptTokens` — the prompt-side tokens (input +
 cache-read + both cache-write TTLs) of the **first main-chain** API call, read
-off the de-duplicated call so streamed continuation lines can't shift it, and
+off the de-duplicated call so streamed continuation lines can't shift it, read **before** the `claimUsage`
+check so a continuation file reports its real first call, never from a zero-token
+error stub (`isEmptyCall()` in `pricing.ts`, which the context series and context
+growth skip too), and
 populated in aggregate mode like `promptChars`/`turnDepths`. Sidechains are
 skipped (subagents have their own context window). It flattens to the
 `first_prompt_tokens` INT column — NULL, not 0, when the session made no
@@ -402,7 +424,8 @@ usage, today)` — `today` is a parameter, never `Date.now()` — folds
 emits `session-diagnostics`-shaped findings: `unused-mcp-server` and
 `error-prone-skill` (≥25% errors over ≥5 invocations) as warnings,
 `unused-skill`, `unused-agent`, `unused-plugin`, `stale-skill` (≥30 days), and
-`missing-but-used` as info. **One classifier answers every name question**:
+`missing-but-used` as info. A skill the user ran as `/name` (`rollup.slashCommands`)
+counts as *used* and never as an invocation with cost. **One classifier answers every name question**:
 `attribute(observed, item, owners, userNames)` in `setup-audit.ts` — findings
 ask it loosely (anything but `"none"` counts as used, because a loose match is
 a false negative, which beats accusing a daily-driver skill of being unused),
@@ -754,7 +777,7 @@ verbatim once per portfolio surface, beside the cost-framing note — CLI
 `stats`, the TUI portfolio lede and Trends models panel, the web Dashboard
 and Insights views.
 
-**Archive copies are deduped per session, by provable containment.** A session is identified by `(encoded project directory name, session id)` (`sessionKey` and `sessionRowKey` in `discover.ts`), never by the machine that holds it. `dedupeSessions()` runs inside `listAllSessions`/`scanSessions`, so `projects`, `sessions`, `analyze`/`doctor` (`findSessionById`), the indexer, and the archiver all see the same files. `planSessions(roots, existing, retained, debtKeys)` is the one planning seam `reindex()` and `inspectIndexStatus()` share, so `index --check` predicts exactly the work `index` does. A copy is dropped **only** when it is provably redundant (`isRedundant`): every file of it (the parent transcript, and each subagent transcript or meta file matched by basename) exists in another copy at least as large, with identical bytes in the last `min(size, TAIL_WINDOW_BYTES)` (64 KiB) at the same offsets (`fileCoveredBy`). Transcripts are append-only, so a true prefix has an identical tail and a diverged copy does not; any I/O error keeps the copy. Among copies the preference is parent present, live over archive, larger size, newer mtime, then smaller root path. Two non-archive copies of one session are never dropped against each other. The rule is "keep when in doubt": a diverged pair (two computers continued one session) keeps both. A kept copy never double-counts cost, because the `usage_keys` ledger claims each API call once; turns and tool counts can repeat the shared base across the kept rows. Hiding a copy would silently lose real calls. Live rows kept because their root is unreadable (`retainsMissingRows()`) count as live copies (`retainedLive`), so their archived copies stay hidden rather than doubling the session while the root is away. The total is briefly short while that root is away, not doubled: a retained row's claims survive a `--rebuild` too, so the archived copy's calls stay blocked whether or not that copy is visible. An unreadable subagent file is skipped by the parser (it degrades, see the tree note below), so its row is written without it and `index --check` stays fresh; that undercount persists until the file is readable and the session changes or a rebuild runs. When a row is pruned, its usage claims stop blocking this run, and every surviving file that shares its session key is re-analyzed so it can take over the calls (`planSessions` marks them `reingest`). Any such survivor that does not succeed leaves a debt, persisted in the `reanalyze_keys` table. That table holds **session keys** (encoded project directory + session id), not paths: a survivor's unchanged size and mtime give no scan a reason to revisit it. `reindex()` sets a key in its write transaction when (i) a re-analyzed row released a claim it held before while another row of the same session exists, or (ii) a key was pruned and some surviving row with it was not re-analyzed successfully, or (iii) a `--rebuild` could not analyze a file that had a row. It clears a key only once every row with that key was re-analyzed successfully, or none remain. `planSessions` treats a survivor whose key is in the table as needing work, so `index` re-analyzes it and `index --check` reports it until then. A freed claim therefore converges in two runs: the shedding file's copies pick the calls up on the next run, not this one. The scope is the same session key only; continuation files with different session ids that share message ids are not healed. A key whose rows are all retained or unreadable stays in the table, and `--check` reports it only once the row is back in the scan. `index --rebuild` does not clear `reanalyze_keys`: a session whose file cannot be read stays owed through a rebuild, and the settle rule above is the only thing that clears it. A rebuild also skips the sibling comparison in (i), since it has no prior claims to compare against. `reindex()` builds the per-file claim map that comparison reads once per run (`claimedBy`), so a full index or rebuild does not rescan the run's claims for every sibling row. **Schema v22** creates that table (a later schema change drops it with `usage_keys`) and forces a rebuild, because rows indexed under an unreleased build's rules could sit at $0 with `--check` reporting the index fresh: their size and mtime never change, so no scan would revisit them. **Schema v23** is the analysis-hardening rebuild: drifted events no longer vanish from counts, replayed tool blocks are not double-registered, turn depth counts calls whose usage a refused claim skipped, late-arriving test results attribute to the issuing turn, local-day bucketing goes through the shared `localDayOfMs`, and bundled prices back ids the remote table dropped — all change stored numbers that unchanged files would never revisit. **`index --rebuild` is atomic**: the `usage_keys` ledger is no longer wiped up front (an interrupted run would have left rows with an empty ledger that double counted later). The claims of rows the run keeps (an unreadable root) are held in memory (`keptClaims`) and consulted in place of the ledger, and the DELETE plus re-insert happens inside the write transaction. A failed analysis releases the claims it took in memory (`runClaims`) and, whenever another row of the same session exists (or, on a rebuild, the failed file had a row), leaves a `reanalyze_keys` debt. A fork is always detected by the tail comparison, however early it happened, because it changes every byte after the fork point, including the shorter copy's tail. What the check can miss is an equal-length in-place edit located wholly before the last 64 KiB window (a different head with an identical tail reads as covered); append-only transcripts do not do that. Several surviving copies yield several rows; that is an accepted limit, not a hidden one.
+**Archive copies are deduped per session, by provable containment.** A session is identified by `(encoded project directory name, session id)` (`sessionKey` and `sessionRowKey` in `discover.ts`), never by the machine that holds it. `dedupeSessions()` runs inside `listAllSessions`/`scanSessions`, so `projects`, `sessions`, `analyze`/`doctor` (`findSessionById`), the indexer, and the archiver all see the same files. `planSessions(roots, existing, retained, debtKeys)` is the one planning seam `reindex()` and `inspectIndexStatus()` share, so `index --check` predicts exactly the work `index` does. A copy is dropped **only** when it is provably redundant (`isRedundant`): every file of it (the parent transcript, and each subagent transcript or meta file matched by basename) exists in another copy at least as large, with identical bytes in the last `min(size, TAIL_WINDOW_BYTES)` (64 KiB) at the same offsets (`fileCoveredBy`). Transcripts are append-only, so a true prefix has an identical tail and a diverged copy does not; any I/O error keeps the copy. Among copies the preference is parent present, live over archive, larger size, newer mtime, then smaller root path. Two non-archive copies of one session are never dropped against each other. The rule is "keep when in doubt": a diverged pair (two computers continued one session) keeps both. A kept copy never double-counts cost, because the `usage_keys` ledger claims each API call once; turns and tool counts can repeat the shared base across the kept rows. Hiding a copy would silently lose real calls. Live rows kept because their root is unreadable (`retainsMissingRows()`) count as live copies (`retainedLive`), so their archived copies stay hidden rather than doubling the session while the root is away. The total is briefly short while that root is away, not doubled: a retained row's claims survive a `--rebuild` too, so the archived copy's calls stay blocked whether or not that copy is visible. An unreadable subagent file is skipped by the parser (it degrades, see the tree note below), so its row is written without it and `index --check` stays fresh; that undercount persists until the file is readable and the session changes or a rebuild runs. When a row is pruned, its usage claims stop blocking this run, and every surviving file that shares its session key is re-analyzed so it can take over the calls (`planSessions` marks them `reingest`). Any such survivor that does not succeed leaves a debt, persisted in the `reanalyze_keys` table. That table holds **session keys** (encoded project directory + session id), not paths: a survivor's unchanged size and mtime give no scan a reason to revisit it. `reindex()` sets a key in its write transaction when (i) a re-analyzed row released a claim it held before while another row of the same session exists, or (ii) a key was pruned and some surviving row with it was not re-analyzed successfully, or (iii) a `--rebuild` could not analyze a file that had a row. It clears a key only once every row with that key was re-analyzed successfully, or none remain. `planSessions` treats a survivor whose key is in the table as needing work, so `index` re-analyzes it and `index --check` reports it until then. A freed claim therefore converges in two runs: the shedding file's copies pick the calls up on the next run, not this one. The scope is the same session key only; continuation files with different session ids that share message ids are not healed. A key whose rows are all retained or unreadable stays in the table, and `--check` reports it only once the row is back in the scan. `index --rebuild` does not clear `reanalyze_keys`: a session whose file cannot be read stays owed through a rebuild, and the settle rule above is the only thing that clears it. A rebuild also skips the sibling comparison in (i), since it has no prior claims to compare against. `reindex()` builds the per-file claim map that comparison reads once per run (`claimedBy`), so a full index or rebuild does not rescan the run's claims for every sibling row. **Schema v22** creates that table (a later schema change drops it with `usage_keys`) and forces a rebuild, because rows indexed under an unreleased build's rules could sit at $0 with `--check` reporting the index fresh: their size and mtime never change, so no scan would revisit them. **Schema v23** is the analysis-hardening rebuild: drifted events no longer vanish from counts, replayed tool blocks are not double-registered, turn depth counts calls whose usage a refused claim skipped, late-arriving test results attribute to the issuing turn, local-day bucketing goes through the shared `localDayOfMs`, and bundled prices back ids the remote table dropped — all change stored numbers that unchanged files would never revisit. **Schema v24** adds `slash_commands_json` and re-derives turns, command heads, `first_prompt_tokens`, files touched, titles, and `unknown_events`; a timestamp outside 2020–2099 (`isPlausibleMs()` in stats-types) now counts as missing, because one corrupt line used to break the week math of every portfolio view. **`index --rebuild` is atomic**: the `usage_keys` ledger is no longer wiped up front (an interrupted run would have left rows with an empty ledger that double counted later). The claims of rows the run keeps (an unreadable root) are held in memory (`keptClaims`) and consulted in place of the ledger, and the DELETE plus re-insert happens inside the write transaction. A failed analysis releases the claims it took in memory (`runClaims`) and, whenever another row of the same session exists (or, on a rebuild, the failed file had a row), leaves a `reanalyze_keys` debt. A fork is always detected by the tail comparison, however early it happened, because it changes every byte after the fork point, including the shorter copy's tail. What the check can miss is an equal-length in-place edit located wholly before the last 64 KiB window (a different head with an identical tail reads as covered); append-only transcripts do not do that. Several surviving copies yield several rows; that is an accepted limit, not a hidden one.
 
 **Project ids are lossy encodings.** A project's stable id is its encoded directory
 name under `<claudeRoot>/projects/`. `decodeProjectLabel()` is best-effort display only;
@@ -842,7 +865,9 @@ work out of the parent transcript: it now lives in
 `.meta.json` (`{agentType, spawnDepth}`). Those events still carry the
 **parent's** `sessionId` and `isSidechain: true`, which is why merging them into
 the parent's stream makes every existing sidechain metric work with no change to
-the accounting. The two layouts are **mutually exclusive** — a session with a
+the accounting. Past `LAZY_OPEN_FILES` (64) subagents the merge opens each file
+only when its first timestamp is due, since opening a thousand at once hits the
+process's file limit and silently loses the rest. The two layouts are **mutually exclusive** — a session with a
 `subagents/` directory has no inline sidechain usage — so merging cannot
 double-count older sessions.
 
@@ -897,12 +922,16 @@ a missing file — throws.)
 
 Because the JSONL format is undocumented and moves between Claude Code
 releases, that tolerance is **counted**: `countLine` folds every outcome into a
-`ParseCoverage` (`{ lines, parseErrors, unknownEvents }`, declared in
+`ParseCoverage` (`{ lines, parseErrors, unknownEvents, bookkeepingEvents }`, declared in
 `events.ts` so `analyze.ts` — and through it the SPA — can name the shape
 without pulling the Bun-only reader into the browser typecheck graph).
 `parseErrors` counts lines that produced **no** event; `unknownEvents` counts
-lines kept as tolerant unknowns — schema-drifted known types *and* unrecognized
-types in one counter, because they are one actionable signal. The array paths
+lines kept as tolerant unknowns that may hold data the metrics need —
+schema-drifted known types *and* unrecognized types carrying a `message` or
+`usage` — in one counter, because they are one actionable signal. An
+unrecognized type with neither is a `bookkeepingEvents` line (`queue-operation`,
+`call-started`, …): current Claude Code writes over 10% of its lines that way, so
+counting them as drift would keep every alarm on. It is not indexed. The array paths
 return it on `ParseResult`; `streamSessionEvents` returns it as the
 **generator's return value**, which `analyzeSessionStream` captures by driving
 the iterator by hand (a `for await` discards it) — so the streaming path stays

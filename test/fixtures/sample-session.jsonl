@@ -7,4 +7,4 @@
 {"type":"user","cwd":"/Users/dev/proj","gitBranch":"main","version":"1.3.0","isSidechain":false,"userType":"external","sessionId":"sess-1","uuid":"u4","parentUuid":"a3","timestamp":"2026-07-01T10:01:08.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","is_error":true,"content":"1 test failed"}]}}
 {"type":"ai-title","sessionId":"sess-1","aiTitle":"Add hello function and run tests"}
 {"type":"file-history-snapshot","isSnapshotUpdate":false,"messageId":"msg_1","snapshot":{"trackedFileBackups":{}}}
-{"type":"some-future-type","sessionId":"sess-1","brandNewField":42}
+{"type":"some-future-type","sessionId":"sess-1","brandNewField":42,"message":{"role":"future"}}

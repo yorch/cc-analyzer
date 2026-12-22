@@ -22,7 +22,7 @@ import {
   projectAliasId,
   readProjectAliases,
 } from "./project-aliases.ts";
-import { localDayOfMs } from "./stats-types.ts";
+import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
 
 export interface SessionRow {
   path: string;
@@ -74,6 +74,7 @@ export interface SessionRow {
   skills_json: string;
   skill_errors_json: string;
   skill_turn_costs_json: string;
+  slash_commands_json: string;
   subagents_json: string;
   turn_depths_json: string;
   permission_modes_json: string;
@@ -96,7 +97,7 @@ export interface SessionRow {
  */
 function localDay(iso: string): string | null {
   const ms = new Date(iso).getTime();
-  if (Number.isNaN(ms)) return null;
+  if (!isPlausibleMs(ms)) return null;
   return localDayOfMs(ms);
 }
 
@@ -166,6 +167,7 @@ export function toSessionRow(
     skills_json: JSON.stringify(analysis.skills),
     skill_errors_json: JSON.stringify(analysis.skillErrors),
     skill_turn_costs_json: JSON.stringify(analysis.skillTurnCosts),
+    slash_commands_json: JSON.stringify(analysis.slashCommands),
     subagents_json: JSON.stringify(analysis.subagents),
     turn_depths_json: JSON.stringify(analysis.turnDepths),
     permission_modes_json: JSON.stringify(analysis.permissionModes),
@@ -233,6 +235,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "skills_json",
   "skill_errors_json",
   "skill_turn_costs_json",
+  "slash_commands_json",
   "subagents_json",
   "turn_depths_json",
   "permission_modes_json",

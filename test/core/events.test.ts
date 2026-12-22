@@ -5,6 +5,9 @@ import {
   isCorrectionPrompt,
   isInterruptionEvent,
   isInterruptionMarker,
+  isRealPrompt,
+  slashCommandName,
+  type UserEvent,
 } from "../../src/core/events.ts";
 
 describe("isInterruptionMarker", () => {
@@ -172,5 +175,51 @@ describe("CORRECTION_PATTERN_SOURCE", () => {
       .digest("hex")
       .slice(0, 16);
     expect(digest).toBe("043e008d156800f8");
+  });
+});
+
+describe("isRealPrompt · machine-written records", () => {
+  const user = (content: unknown, extra: object = {}) =>
+    ({ type: "user", message: { role: "user", content }, ...extra }) as UserEvent;
+  // Tag order as Claude Code writes it: local commands lead with the name,
+  // prompt-type ones with the message.
+  const local = (name: string) =>
+    user(`<command-name>/${name}</command-name>\n<command-message>${name}</command-message>`);
+  const promptType = (name: string) =>
+    user(`<command-message>${name}</command-message>\n<command-name>/${name}</command-name>`);
+
+  test("local commands, their output, and notifications do not open a turn", () => {
+    for (const e of [
+      local("exit"),
+      local("model"),
+      user("<local-command-stdout>Set model</local-command-stdout>"),
+      user("<local-command-stderr>oops</local-command-stderr>"),
+      user("<bash-input>ls</bash-input>"),
+      user("<bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>"),
+      user("<task-notification>\n<task-id>x</task-id></task-notification>"),
+      user("agent finished", { origin: { kind: "task-notification" } }),
+    ]) {
+      expect(isRealPrompt(e)).toBe(false);
+    }
+  });
+
+  test("prompts, prompt-type slash commands, and unfamiliar origins do", () => {
+    for (const e of [
+      user("fix the bug"),
+      user("fix it", { origin: { kind: "human" } }),
+      user("fix it", { origin: { kind: "unclassified" } }),
+      promptType("review"),
+      promptType("status"), // a custom command reusing a built-in's name
+      local("deploy"), // not a known built-in
+      user("why does <local-command-stdout> appear here?"),
+    ]) {
+      expect(isRealPrompt(e)).toBe(true);
+    }
+  });
+
+  test("slashCommandName reads either tag order, bare or qualified", () => {
+    expect(slashCommandName(promptType("tools:fmt"))).toBe("tools:fmt");
+    expect(slashCommandName(local("deploy"))).toBe("deploy");
+    expect(slashCommandName(user("run /deploy"))).toBeUndefined();
   });
 });

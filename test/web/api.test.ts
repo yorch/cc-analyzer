@@ -454,9 +454,19 @@ describe("web API", () => {
     }[];
     const id = list[0]?.sessionId as string;
     const body = (await (await api.request(`/api/sessions/${id}`)).json()) as {
-      parseCoverage?: { lines: number; parseErrors: number; unknownEvents: number };
+      parseCoverage?: {
+        lines: number;
+        parseErrors: number;
+        unknownEvents: number;
+        bookkeepingEvents: number;
+      };
     };
-    expect(body.parseCoverage).toEqual({ lines: 10, parseErrors: 0, unknownEvents: 1 });
+    expect(body.parseCoverage).toEqual({
+      lines: 10,
+      parseErrors: 0,
+      unknownEvents: 1,
+      bookkeepingEvents: 0,
+    });
   });
 
   test("GET /api/audit cross-references the installed setup with usage", async () => {

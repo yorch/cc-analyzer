@@ -11,7 +11,7 @@
  */
 
 import type { Compaction, IdlePeriod, SessionAnalysis, SidechainBurst } from "./analyze.ts";
-import { cacheTokens, ioTokens, promptTokens } from "./pricing.ts";
+import { cacheTokens, ioTokens, isEmptyCall, promptTokens } from "./pricing.ts";
 
 /**
  * A session's *own* compaction: not a subagent's (which compacted its own
@@ -116,6 +116,9 @@ export interface ContextMarker {
    * length when the compaction closed the session). */
   pos: number;
   compaction: Compaction;
+  /** The first timed call after the compaction. Not always `points[pos]`: the
+   * drawn position may sit on an untimed call that predates it. */
+  after?: ContextPoint;
   /** Context tokens the compaction reclaimed: `preTokens` minus the first
    * post-compaction call's context. Undefined when either side is unknown
    * (no preTokens on older files, or the compaction closed the session), and
@@ -141,7 +144,8 @@ export interface ContextSeries {
 /**
  * Context-window fill per main-chain API call — the sawtooth. Sidechain calls
  * run in their own context windows, so mixing them in would fake collapses;
- * they're excluded here and charted via the burn series instead.
+ * they're excluded here and charted via the burn series instead. So are error
+ * stubs (`isEmptyCall`), which would drop the line to zero and back.
  */
 export function buildContextSeries(analysis: SessionAnalysis): ContextSeries {
   const points: ContextPoint[] = [];
@@ -149,10 +153,9 @@ export function buildContextSeries(analysis: SessionAnalysis): ContextSeries {
   let contextLimit: number | undefined;
   for (const turn of analysis.turns) {
     for (const call of turn.apiCalls) {
-      if (call.isSidechain) continue;
+      if (call.isSidechain || isEmptyCall(call.tokens)) continue;
       const t = call.tokens;
-      const contextTokens =
-        t.inputTokens + t.cacheReadTokens + t.cacheWrite5mTokens + t.cacheWrite1hTokens;
+      const contextTokens = promptTokens(t);
       const ms = call.timestamp ? Date.parse(call.timestamp) : Number.NaN;
       const limit = call.model ? analysis.models[call.model]?.contextLimit : undefined;
       points.push({
@@ -198,7 +201,12 @@ export function buildContextSeries(analysis: SessionAnalysis): ContextSeries {
       compaction.preTokens !== undefined && after !== undefined
         ? Math.max(0, compaction.preTokens - after.contextTokens)
         : undefined;
-    markers.push({ pos, compaction, ...(reclaimed !== undefined ? { reclaimed } : {}) });
+    markers.push({
+      pos,
+      compaction,
+      ...(after ? { after } : {}),
+      ...(reclaimed !== undefined ? { reclaimed } : {}),
+    });
   }
   return { points, markers, peakTokens, contextLimit };
 }
@@ -327,7 +335,7 @@ export function buildContextGrowth(analysis: SessionAnalysis): ContextGrowthSeri
 
   for (const turn of analysis.turns) {
     for (const [callIndex, call] of turn.apiCalls.entries()) {
-      if (call.isSidechain) continue;
+      if (call.isSidechain || isEmptyCall(call.tokens)) continue;
       const parsed = call.timestamp ? Date.parse(call.timestamp) : Number.NaN;
       const current: Issued = {
         turnIndex: turn.index,

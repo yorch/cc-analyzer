@@ -8,6 +8,18 @@
  * One canonical implementation of each date rule; the indexer, stats layer,
  * TUI, and web all bucket days/weeks through these so they cannot drift. */
 
+/** No session predates this or, for any index in use, follows it. */
+const MIN_PLAUSIBLE_MS = Date.UTC(2020, 0, 1);
+const MAX_PLAUSIBLE_MS = Date.UTC(2100, 0, 1);
+
+/**
+ * Could a session have happened at this instant? A corrupt timestamp (year 1,
+ * year 9999, epoch zero) must be treated as missing: its day string breaks the
+ * `YYYY-MM-DD` math every weekly series runs on, for the whole portfolio.
+ */
+export const isPlausibleMs = (ms: number): boolean =>
+  ms >= MIN_PLAUSIBLE_MS && ms < MAX_PLAUSIBLE_MS;
+
 /** Local-time YYYY-MM-DD of an epoch ms (the rule behind the `day` column). */
 export function localDayOfMs(ms: number): string {
   const d = new Date(ms);
@@ -359,6 +371,11 @@ export interface ToolUsageRow {
 export interface NameUsageRow {
   name: string;
   sessions: number;
+}
+
+/** A prompt-type slash command users typed, and when it last ran. */
+export interface SlashCommandRow extends NameUsageRow {
+  lastUsed: string | null;
 }
 
 /** A day and how many times a skill was invoked on it (adoption sparkline). */
@@ -730,6 +747,9 @@ export interface PortfolioStats {
 export interface AnalyticsRollup {
   tools: ToolUsageRow[];
   skills: SkillUsageRow[];
+  /** `/name` runs, most used first: evidence a skill is in use (see the setup
+   * audit), never counted into `skills`. */
+  slashCommands: SlashCommandRow[];
   subagents: NameUsageRow[];
   bash: BashCommandRow[];
   tests: TestRunSummary;

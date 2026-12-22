@@ -140,6 +140,14 @@ export const promptTokens = (t: TokenCounts): number =>
   t.inputTokens + t.cacheReadTokens + t.cacheWrite5mTokens + t.cacheWrite1hTokens;
 
 /**
+ * Did this call report no tokens at all? Claude Code writes such a stub (model
+ * `<synthetic>`) for a rate limit, overload, or login error: no request ran, so
+ * its 0 is not a context size and must not enter a context reading.
+ */
+export const isEmptyCall = (t: TokenCounts): boolean =>
+  promptTokens(t) === 0 && t.outputTokens === 0;
+
+/**
  * The rates one API call is billed at. Anthropic's long-context tier switches
  * the WHOLE request to the higher rates once the prompt exceeds 200K tokens —
  * it is not a marginal rate on the excess — so callers pass one call's tokens,

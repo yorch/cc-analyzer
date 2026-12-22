@@ -296,7 +296,7 @@ describe("reindex · parse coverage (schema v11)", () => {
           message: { role: "user", content: "hi" },
         }),
         "not json at all",
-        JSON.stringify({ type: "some-future-type", brandNewField: 1 }),
+        JSON.stringify({ type: "some-future-type", message: {} }),
       ].join("\n"),
     );
 
@@ -602,5 +602,43 @@ describe("reindex · cross-file usage de-dup (schema v16)", () => {
     await reindex(db, { pricing, rebuild: true });
     expect(tokensByPath(db).get(contPath())).toEqual({ input: 30, output: 60 });
     db.close();
+  });
+});
+
+describe("reindex · analysis fixes (schema v24)", () => {
+  const index = async (name: string, lines: object[]) => {
+    const own = tempClaudeDir("cc-analyzer-v24");
+    const dir = join(own.dir, "projects", "proj");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${name}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n"));
+    const db = openDb(":memory:");
+    await reindex(db, { pricing });
+    own.cleanup();
+    return db;
+  };
+  const user = (timestamp: string, content: string) => ({
+    type: "user",
+    uuid: timestamp,
+    timestamp,
+    message: { role: "user", content },
+  });
+
+  test("a typed skill lands in the rollup as a slash command, not an invocation", async () => {
+    const db = await index("s", [
+      user("2026-07-05T12:00:00.000Z", "<command-name>/deploy</command-name>"),
+    ]);
+    const rollup = analyticsRollup(db);
+    expect(rollup.slashCommands).toEqual([{ name: "deploy", sessions: 1, lastUsed: "2026-07-05" }]);
+    expect(rollup.skills).toEqual([]);
+    db.close();
+  });
+
+  test("a session dated in year 1 or 9999 has no day, so no rollup can throw or hang", async () => {
+    for (const stamp of ["0001-01-01T00:00:00.000Z", "9999-12-31T00:00:00.000Z"]) {
+      const db = await index("s", [user(stamp, "hi")]);
+      expect(db.query("SELECT day, month FROM sessions").get()).toEqual({ day: null, month: null });
+      expect(analyticsRollup(db).corrections.weekly).toEqual([]);
+      db.close();
+    }
   });
 });

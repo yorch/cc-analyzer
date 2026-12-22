@@ -167,8 +167,8 @@ describe("parse coverage", () => {
     "",
   ].join("\n");
 
-  /** 7 non-empty lines: 2 lost outright, 2 kept as tolerant unknowns. */
-  const expected = { lines: 7, parseErrors: 2, unknownEvents: 2 };
+  /** 7 non-empty lines: 2 lost outright, 1 drifted, 1 bookkeeping record. */
+  const expected = { lines: 7, parseErrors: 2, unknownEvents: 1, bookkeepingEvents: 1 };
 
   test("parseSessionText counts lines, hard errors and tolerant unknowns", () => {
     const { events, errors, coverage } = parseSessionText(MIXED);
@@ -205,7 +205,12 @@ describe("parse coverage", () => {
     const p = write("empty.jsonl", "");
     try {
       const { coverage } = await parseSessionFile(p);
-      expect(coverage).toEqual({ lines: 0, parseErrors: 0, unknownEvents: 0 });
+      expect(coverage).toEqual({
+        lines: 0,
+        parseErrors: 0,
+        unknownEvents: 0,
+        bookkeepingEvents: 0,
+      });
       expect(parseSessionText("").coverage).toEqual(coverage);
       expect(parseSessionText("\n\n\n").coverage.lines).toBe(0);
     } finally {
@@ -218,7 +223,12 @@ describe("parse coverage", () => {
     const p = write("clean.jsonl", clean.repeat(3));
     try {
       const { coverage } = await parseSessionFile(p);
-      expect(coverage).toEqual({ lines: 3, parseErrors: 0, unknownEvents: 0 });
+      expect(coverage).toEqual({
+        lines: 3,
+        parseErrors: 0,
+        unknownEvents: 0,
+        bookkeepingEvents: 0,
+      });
     } finally {
       rmSync(p, { force: true });
     }

@@ -29,12 +29,14 @@ async function baseAnalysis(): Promise<SessionAnalysis> {
   a.gitBranches = ["feat/x"];
   a.filesTouched = ["/p/proj/a.ts", "/p/proj/b.ts"];
   a.rereadFiles = ["/p/proj/a.ts"];
+  a.rereadCounts = { "/p/proj/a.ts": 4 };
   a.bashCommands = { git: 2 };
   a.bashErrors = { git: 1 };
   a.commandHeads = { "git status": 2 };
   a.commandHeadErrors = { "git status": 1 };
   a.skills = { "my-skill": 2 };
   a.skillErrors = { "my-skill": 1 };
+  a.slashCommands = { "my-skill": 1, "my-typed-skill": 2 };
   a.skillTurnCosts = { "my-skill": { turns: 1, cost: 0.5 } };
   a.subagents = ["Explore"];
   a.sidechainBursts = [
@@ -105,6 +107,8 @@ describe("redactAnalysis", () => {
       "skills",
       "skillErrors",
       "skillTurnCosts",
+      "slashCommands",
+      "rereadCounts",
       "stopReasons",
       "permissionModes",
       "bashCommands",
@@ -295,4 +299,10 @@ describe("user-authored config names", () => {
     expect(r.subagents).toEqual(["Explore"]);
     expect(r.compactions[0]?.trigger).toBe("auto");
   });
+});
+
+test("typed skill names are anonymized and re-read paths dropped", async () => {
+  const out = redactAnalysis(await baseAnalysis());
+  expect(out.slashCommands).toEqual({ "skill-1": 1, "skill-2": 2 });
+  expect(out.rereadCounts).toEqual({});
 });

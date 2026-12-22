@@ -150,9 +150,19 @@ describe("CLI dispatch & exit codes", () => {
       "--json",
     ]);
     const parsed = JSON.parse(r.stdout) as {
-      parseCoverage: { lines: number; parseErrors: number; unknownEvents: number };
+      parseCoverage: {
+        lines: number;
+        parseErrors: number;
+        unknownEvents: number;
+        bookkeepingEvents: number;
+      };
     };
-    expect(parsed.parseCoverage).toEqual({ lines: 10, parseErrors: 0, unknownEvents: 1 });
+    expect(parsed.parseCoverage).toEqual({
+      lines: 10,
+      parseErrors: 0,
+      unknownEvents: 1,
+      bookkeepingEvents: 0,
+    });
   });
 
   test("analyze with a missing session exits 1", async () => {

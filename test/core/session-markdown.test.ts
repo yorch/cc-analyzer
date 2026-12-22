@@ -150,7 +150,12 @@ describe("buildSessionMarkdown", () => {
 
   test("health section included when provided", () => {
     const { analysis, events } = makeAnalysis();
-    const health = inspectSessionHealth(events, [], { lines: 2, parseErrors: 0, unknownEvents: 0 });
+    const health = inspectSessionHealth(events, [], {
+      lines: 2,
+      parseErrors: 0,
+      unknownEvents: 0,
+      bookkeepingEvents: 0,
+    });
     const md = buildSessionMarkdown(analysis, { health });
     expect(md).toContain("## Health");
     expect(md).toContain(health.status);
@@ -211,7 +216,12 @@ describe("buildSessionHtml", () => {
     const analysis = result.analysis;
     const events = result.events;
     // Build with title injection that flows into list? Use health injection
-    const health = inspectSessionHealth(events, [], { lines: 3, parseErrors: 0, unknownEvents: 0 });
+    const health = inspectSessionHealth(events, [], {
+      lines: 3,
+      parseErrors: 0,
+      unknownEvents: 0,
+      bookkeepingEvents: 0,
+    });
     // Manually craft health with injection
     const evilHealth = {
       ...health,
