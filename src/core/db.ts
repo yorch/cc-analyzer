@@ -368,6 +368,7 @@ function replaceDamagedIndex(
 ): Database {
   const release = tryLock(`${path}.lock`, BUSY_TIMEOUT_MS);
   try {
+    let damage: unknown;
     try {
       const db = openAndMigrate(path);
       let damaged = true;
@@ -382,16 +383,15 @@ function replaceDamagedIndex(
       if (!isDamaged(error)) throw error;
       damage = error;
     }
+    // Someone else is indexing, and may be writing to this very file.
+    if (!release) throw damage;
     for (const suffix of ["", "-wal", "-shm"]) {
       if (existsSync(path + suffix)) renameSync(path + suffix, `${path}.corrupt${suffix}`);
-    let damage: unknown;
     }
     warn(
       `warning: the session index was damaged and has been moved to ${path}.corrupt. ` +
         `${next}; no session data is lost.`,
     );
-    // Someone else is indexing, and may be writing to this very file.
-    if (!release) throw damage;
     ensurePrivateFile(path);
     return openAndMigrate(path);
   } finally {
@@ -399,13 +399,6 @@ function replaceDamagedIndex(
   }
 }
 
-/**
- * Open (and migrate) the index database. The index is a disposable cache — it
- * can be deleted and rebuilt from the JSONL files at any time, so a damaged one
- * is replaced. A merely locked one (`SQLITE_BUSY`) never is.
- */
-export function openDb(
-  path: string = indexDbPath(),
 /**
  * Replace the open index if it is damaged: most damage sits past the first
  * pages, where opening the file does not meet it. Returns the new, empty index
@@ -422,6 +415,13 @@ export function replaceIfDamaged(
   return replaceDamagedIndex(path, warn, "Building a new one");
 }
 
+/**
+ * Open (and migrate) the index database. The index is a disposable cache — it
+ * can be deleted and rebuilt from the JSONL files at any time, so a damaged one
+ * is replaced. A merely locked one (`SQLITE_BUSY`) never is.
+ */
+export function openDb(
+  path: string = indexDbPath(),
   warn: (line: string) => void = (line) => console.error(line),
 ): Database {
   ensureStateDir();

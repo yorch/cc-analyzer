@@ -1394,8 +1394,6 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
       },
       onWait: printWaiting,
     });
-  } catch (error) {
-    db.close();
   try {
     // An incremental run may never read the damaged part, so a rebuild looks for it.
     if (rebuild) db = replaceIfDamaged(db) ?? db;
@@ -1407,6 +1405,8 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
       db = fresh;
       result = await run(); // once: damage to a new file is not ours to repair
     }
+  } catch (error) {
+    db.close();
     process.stderr.write("\n");
     console.error(`error: ${indexErrorMessage(error)}`);
     return 1;
