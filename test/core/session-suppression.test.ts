@@ -1395,7 +1395,7 @@ describe("the CLI listings agree with the index", () => {
     expect(liveList.code).toBe(0);
     expect(liveList.out).toContain(SESSION);
     expect(liveList.out).not.toContain(OTHER);
-    expect(liveList.out).toContain("1 sessions");
+    expect(liveList.out).toContain("1 session\n");
 
     const archiveList = await cli("sessions", archiveProject.id);
     expect(archiveList.out).toContain(OTHER);

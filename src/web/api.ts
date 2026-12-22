@@ -14,7 +14,7 @@ import type { CostBasis } from "../core/cost-framing.ts";
 import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
 import { buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
-import { exportBundle, parseFormats } from "../core/export.ts";
+import { exportBundle, parseFormats, zipExport } from "../core/export.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
 import { parseSessionTree } from "../core/parser.ts";
 import { buildPortfolioDiagnostics } from "../core/portfolio-diagnostics.ts";
@@ -33,14 +33,9 @@ import {
   sessionRefs,
   sessionRowById,
 } from "../core/queries.ts";
-import { buildSessionJsonPayload, capTranscript } from "../core/redact.ts";
-import { inspectSessionHealth } from "../core/session-health.ts";
+import { type SessionExportFormat, sessionExporter } from "../core/session-export.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
-import {
-  buildSessionHtml,
-  buildSessionMarkdown,
-  sanitizeFilename,
-} from "../core/session-markdown.ts";
+import { sanitizeFilename } from "../core/session-markdown.ts";
 import {
   activityHeatmap,
   analyticsRollup,
@@ -98,6 +93,12 @@ export interface ApiDeps {
    *  deliberately network-exposed server stays read-only. Default: true. */
   allowWrites?: boolean;
 }
+
+const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
+  md: "text/markdown; charset=utf-8",
+  html: "text/html; charset=utf-8",
+  json: "application/json; charset=utf-8",
+};
 
 const WRITES_DISABLED_MESSAGE =
   "This action is disabled when the web UI is reached over the network; " +
@@ -557,6 +558,16 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return c.json(buildTranscript(parsed.events));
   });
 
+  // One reading of an on/off query param for both export routes. Anything else is
+  // refused rather than read as "off": `redact=yes` must never return a private
+  // file to someone about to share it.
+  const boolParam = (c: Context, name: string): boolean | undefined => {
+    const v = c.req.query(name)?.toLowerCase();
+    if (v === "1" || v === "true") return true;
+    return v === undefined || v === "" || v === "0" || v === "false" ? false : undefined;
+  };
+  const badBoolParam = { error: "redact, transcript and split take 1/true or 0/false" };
+
   // Shareable per-session export — markdown / html / json, single-file, no server needed
   // to view. Mirrors the CLI `analyze --md|--html|--json --out` builder so both
   // surfaces produce byte-identical reports. Redaction hides prompt/transcript
@@ -574,61 +585,29 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const format = (c.req.query("format") ?? "md").toLowerCase();
     if (format !== "md" && format !== "markdown" && format !== "html" && format !== "json")
       return c.json({ error: 'format must be "md", "html", or "json"' }, 400);
-    const redact = c.req.query("redact") === "1";
-    const includeTranscript = c.req.query("transcript") === "1";
-    const whatIf = sessionWhatIf(analysis.models, pricing);
-    const health = inspectSessionHealth(parsed.events, parsed.errors, parsed.coverage);
-    const rank = sessionCostRank(db, row.path) ?? null;
-    const costBasis = getCostBasis();
-    // The builders cap (and, when redacting, blank) the transcript themselves.
-    const rawTranscript = includeTranscript ? buildTranscript(parsed.events) : undefined;
-    const transcript = rawTranscript ? capTranscript(rawTranscript) : undefined;
+    const redact = boolParam(c, "redact");
+    const includeTranscript = boolParam(c, "transcript");
+    if (redact === undefined || includeTranscript === undefined) return c.json(badBoolParam, 400);
+    const type: SessionExportFormat = format === "markdown" ? "md" : format;
+    const content = sessionExporter({
+      analysis,
+      parsed,
+      pricing,
+      rank: sessionCostRank(db, row.path) ?? null,
+      costBasis: getCostBasis(),
+      redact,
+      includeTranscript,
+    })(type);
     const base = sanitizeFilename(analysis.sessionId ?? id);
-    if (format === "html") {
-      const html = buildSessionHtml(analysis, {
-        costBasis,
-        whatIf,
-        health,
-        rank,
-        redact,
-        includeTranscript,
-        transcript,
-      });
-      c.header("Content-Type", "text/html; charset=utf-8");
+    c.header("Content-Type", REPORT_CONTENT_TYPE[type]);
+    c.header("Content-Disposition", `attachment; filename="cc-analyzer-${base}.${type}"`);
+    if (type === "html") {
       c.header(
         "Content-Security-Policy",
         "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
       );
-      c.header("Content-Disposition", `attachment; filename="cc-analyzer-${base}.html"`);
-      return c.body(html);
     }
-    if (format === "json") {
-      // One shared builder keeps web output byte-identical to the CLI/TUI.
-      const payload = buildSessionJsonPayload(analysis, {
-        redact,
-        includeTranscript,
-        transcript: rawTranscript,
-        parseErrors: parsed.errors.length,
-        health,
-        whatIf,
-        rank,
-        costBasis,
-      });
-      c.header("Content-Disposition", `attachment; filename="cc-analyzer-${base}.json"`);
-      return c.json(payload);
-    }
-    const md = buildSessionMarkdown(analysis, {
-      costBasis,
-      whatIf,
-      health,
-      rank,
-      redact,
-      includeTranscript,
-      transcript,
-    });
-    c.header("Content-Type", "text/markdown; charset=utf-8");
-    c.header("Content-Disposition", `attachment; filename="cc-analyzer-${base}.md"`);
-    return c.body(md);
+    return c.body(content);
   });
 
   // Bulk export: portfolio / project / session × json / csv / md / html, mixable,
@@ -648,6 +627,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     }
     const project = c.req.query("project");
     const session = c.req.query("session");
+    // Ids only: a path would name a file, and HTTP never reads one the index does not.
+    if (session && /[\\/]/.test(session)) return c.json({ error: "session not found" }, 404);
     if (project && session)
       return c.json({ error: "project and session are mutually exclusive" }, 400);
     const scope = session
@@ -678,14 +659,13 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     ) {
       return c.json({ error: "index is empty" }, 404);
     }
-    const redactParam = c.req.query("redact");
-    const split = c.req.query("split") === "1" || c.req.query("split") === "true";
-    const redact = split ? false : redactParam === "1" || redactParam === "true";
-    // Fix P1: any redact value with split should 400 (was only "1")
-    if (redactParam && split)
+    const redact = boolParam(c, "redact");
+    const split = boolParam(c, "split");
+    const includeTranscript = boolParam(c, "transcript");
+    if (redact === undefined || split === undefined || includeTranscript === undefined)
+      return c.json(badBoolParam, 400);
+    if (c.req.query("redact") && split)
       return c.json({ error: "redact and split are mutually exclusive" }, 400);
-    const includeTranscript =
-      c.req.query("transcript") === "1" || c.req.query("transcript") === "true";
     // Auth warning for network-exposed export (loopback-only is default; --host 0.0.0.0 disables it)
     const host = c.req.header("host") ?? "";
     const isLoopback = host === "" || isLoopbackHost(host);
@@ -694,7 +674,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         `export requested from non-loopback host ${host} — bulk export contains portfolio data; consider using ?redact=1 or restricting --host`,
       );
     }
-    const { mkdtempSync, rmSync, existsSync } = await import("node:fs");
+    const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join: joinPath } = await import("node:path");
     const tmpBase = mkdtempSync(joinPath(tmpdir(), "cc-analyzer-export-"));
@@ -711,19 +691,12 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         zip: false,
       });
       const zipPath = `${outDir}.zip`;
-      // Best-effort zip via CLI (available on macOS/Linux). Fallback: stream folder listing as JSON if zip missing.
       let zipped = false;
       try {
-        const { dirname: dirName2, basename: baseName2 } = await import("node:path");
-        const proc = Bun.spawn(["zip", "-r", "-q", zipPath, baseName2(outDir)], {
-          stdout: "pipe",
-          stderr: "pipe",
-          cwd: dirName2(outDir) || ".",
-        });
-        await proc.exited;
-        if (proc.exitCode === 0 && existsSync(zipPath)) zipped = true;
-      } catch (_e) {
-        zipped = false;
+        await zipExport(outDir, zipPath);
+        zipped = true;
+      } catch {
+        // no `zip` command here, or it failed: the manifest fallback below
       }
       if (zipped) {
         const suffix =

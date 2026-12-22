@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,11 +17,13 @@ import { openDb } from "../../src/core/db.ts";
 import {
   csvEscape,
   exportBundle,
+  freeExportName,
   parseFormats,
   parseScope,
   writeCsv,
 } from "../../src/core/export.ts";
 import { reindex } from "../../src/core/indexer.ts";
+import { sessionRowById } from "../../src/core/queries.ts";
 import { tempClaudeDir, tempStateDir } from "../helpers/claude-dir.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
@@ -77,6 +80,18 @@ afterAll(() => {
 });
 
 describe("parseScope", () => {
+  test("a typo never falls through to the whole portfolio", () => {
+    expect(parseScope(["nope"])).toEqual({ kind: "session", idOrPath: "nope" });
+    expect(() => parseScope(["-o", "dir"])).toThrow(/unknown flag '-o'/);
+    expect(() => parseScope(["a", "b"])).toThrow(/unexpected argument 'b'/);
+    expect(() => parseScope(["--project", "p", "extra"])).toThrow(/unexpected argument/);
+  });
+  test("a bare encoded id is a value for --project in the space form too", () => {
+    expect(parseScope(["--project", "-home-ana-x", "--redact"])).toEqual({
+      kind: "project",
+      projectId: "-home-ana-x",
+    });
+  });
   test("defaults to portfolio", () => {
     expect(parseScope([])).toEqual({ kind: "portfolio" });
     expect(parseScope(["--format", "json"])).toEqual({ kind: "portfolio" });
@@ -110,10 +125,7 @@ describe("parseScope", () => {
     expect(parseScope(["--session=-abc"])).toEqual({ kind: "session", idOrPath: "-abc" });
   });
   test("positional path becomes a session", () => {
-    expect(parseScope(["export", "/a/b.jsonl"])).toEqual({
-      kind: "session",
-      idOrPath: "/a/b.jsonl",
-    });
+    expect(parseScope(["/a/b.jsonl"])).toEqual({ kind: "session", idOrPath: "/a/b.jsonl" });
     expect(parseScope(["--format", "json,csv"])).toEqual({ kind: "portfolio" });
   });
 });
@@ -199,6 +211,129 @@ describe("exportBundle", () => {
     expect(res.sessions).toBe(2);
     expect(existsSync(join(dir, "project.json"))).toBe(true);
     expect(readdirSync(join(dir, "sessions"))).toHaveLength(2);
+  });
+
+  test("project.json carries that project's own totals; the redacted one keeps no text", async () => {
+    for (const redact of [false, true]) {
+      const dir = join(out, `project-stats-${redact}`);
+      await exportBundle(db, pricing, {
+        ...base,
+        redact,
+        formats: new Set(["json"]),
+        scope: { kind: "project", projectId },
+        outDir: dir,
+      });
+      const text = readFileSync(join(dir, "project.json"), "utf-8");
+      const { stats } = JSON.parse(text);
+      expect(stats.summary.sessions).toBe(2);
+      expect(stats.summary.cost).toBeGreaterThan(0);
+      expect(stats.byMonth.length).toBeGreaterThan(0);
+      expect(stats.byModel.length).toBeGreaterThan(0);
+      if (redact) expect(text).not.toContain("/Users/");
+    }
+  });
+
+  describe("an export never merges into something else", () => {
+    const run = (outDir: string, extra: Partial<Parameters<typeof exportBundle>[2]> = {}) =>
+      exportBundle(db, pricing, {
+        ...base,
+        formats: new Set(base.formats),
+        scope: { kind: "session", idOrPath: "sess-1" },
+        outDir,
+        ...extra,
+      });
+    const redacted = { redact: true, formats: new Set(["json"] as const) };
+
+    test("a used folder is refused; --force replaces it and leaves no private file", async () => {
+      const dir = join(out, "reuse");
+      await run(dir, { zip: true });
+      const before = walk(dir).length;
+      await expect(run(dir, redacted)).rejects.toThrow(/not empty/);
+      await expect(run(join(out, "reuse2"), { zip: true })).resolves.toBeDefined();
+      expect(walk(dir)).toHaveLength(before);
+
+      writeFileSync(join(dir, "mine.txt"), "MINE");
+      const res = await run(dir, { ...redacted, zip: true, force: true });
+      expect(existsSync(join(dir, "html"))).toBe(false);
+      expect(existsSync(join(dir, "csv"))).toBe(false);
+      expect(readFileSync(join(dir, "mine.txt"), "utf-8")).toBe("MINE");
+      for (const f of walk(dir)) expect(readFileSync(f, "utf-8")).not.toContain(CANARY);
+
+      const list = Bun.spawnSync(["unzip", "-Z1", res.zipPath as string]).stdout.toString();
+      expect(list).toContain("reuse/manifest.json");
+      expect(list).not.toMatch(/html|csv|mine\.txt/);
+    });
+
+    test("an existing zip alone is refused", async () => {
+      const dir = join(out, "zip-only");
+      writeFileSync(`${dir}.zip`, "someone's file");
+      await expect(run(dir, { zip: true })).rejects.toThrow(/already exists/);
+      expect(readFileSync(`${dir}.zip`, "utf-8")).toBe("someone's file");
+      expect(existsSync(dir)).toBe(false);
+    });
+
+    test("--force does not touch a folder this tool did not write", async () => {
+      const dir = join(out, "foreign");
+      mkdirSync(join(dir, "html"), { recursive: true });
+      writeFileSync(join(dir, "html", "index.html"), "site");
+      await expect(run(dir, { force: true })).rejects.toThrow(/not written by cc-analyzer/);
+      expect(readFileSync(join(dir, "html", "index.html"), "utf-8")).toBe("site");
+    });
+
+    test("--out x.zip names the archive, not a folder", async () => {
+      const res = await run(join(out, "named.zip"), { zip: true });
+      expect(res.zipPath).toBe(join(out, "named.zip"));
+      expect(existsSync(join(out, "named.zip.zip"))).toBe(false);
+      expect(existsSync(join(out, "named", "manifest.json"))).toBe(true);
+    });
+
+    test("default names step past ones in use", () => {
+      const name = join(out, "dated");
+      expect(freeExportName(name)).toBe(name);
+      mkdirSync(name);
+      writeFileSync(`${name}-2.zip`, "");
+      expect(freeExportName(name)).toBe(`${name}-3`);
+    });
+
+    test("files and folders are readable by their owner only", async () => {
+      const dir = join(out, "modes");
+      const res = await run(dir, { zip: true });
+      for (const f of [...walk(dir), res.zipPath as string])
+        expect({ f, mode: statSync(f).mode & 0o777 }).toEqual({ f, mode: 0o600 });
+      for (const d of [dir, join(dir, "sessions")]) expect(statSync(d).mode & 0o777).toBe(0o700);
+    });
+  });
+
+  test("session scope exports the same copy the session page shows", async () => {
+    const copy = openDb(":memory:");
+    try {
+      await reindex(copy, { pricing });
+      // An archived copy of sess-1, inserted before the live row.
+      const cols = (copy.query("SELECT * FROM sessions LIMIT 1").get() ?? {}) as object;
+      const names = Object.keys(cols).filter((c) => c !== "path" && c !== "claude_dir");
+      const root = "/arch/machines/m/roots/r";
+      copy.run(
+        `CREATE TEMP TABLE live AS SELECT * FROM sessions WHERE session_id = 'sess-1';
+         DELETE FROM sessions WHERE session_id = 'sess-1';`,
+      );
+      copy.run(
+        `INSERT INTO sessions (path, claude_dir, ${names.join(",")})
+         SELECT '${root}/projects/proj-a/sess-1.jsonl', '${root}', ${names.join(",")} FROM live`,
+      );
+      copy.run("INSERT INTO sessions SELECT * FROM live");
+      const dir = join(out, "copies");
+      await exportBundle(copy, pricing, {
+        ...base,
+        formats: new Set(["json"]),
+        scope: { kind: "session", idOrPath: "sess-1" },
+        outDir: dir,
+      });
+      const rows = JSON.parse(readFileSync(join(dir, "sessions.json"), "utf-8"));
+      expect(rows[0].path).toBe(sessionRowById(copy, "sess-1")?.path);
+      expect(rows[0].path).toStartWith(claude.dir);
+    } finally {
+      copy.close();
+    }
   });
 
   test("session scope exports only that session, not portfolio stats", async () => {

@@ -224,7 +224,7 @@ cc-analyzer index                             # after any change
 
 ```sh
 cc-analyzer --claude-dir=/mnt/backup/.claude projects
-cc-analyzer --claude-dir=/mnt/backup/.claude sessions <projectId>
+cc-analyzer --claude-dir=/mnt/backup/.claude sessions <project>
 cc-analyzer --claude-dir=/mnt/backup/.claude analyze <session-id>
 cc-analyzer --claude-dir=/mnt/backup/.claude doctor <session-id>
 ```

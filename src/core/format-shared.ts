@@ -68,6 +68,15 @@ export function formatSignedUSD(n: number): string {
 export const pct = (value: number, digits = 0): string =>
   digits > 0 ? `${(value * 100).toFixed(digits)}%` : `${Math.round(value * 100)}%`;
 
+/** `pct` rounded DOWN, for a share where "100%" is a claim: 17,797 of 17,800
+ *  lines understood is 99.98%, never 100%. Exactly 1 still reads "100%". */
+export const pctFloor = (value: number, digits = 0): string => {
+  if (value >= 1) return "100%";
+  const scale = 10 ** digits;
+  // The epsilon absorbs float noise (0.57 * 100 = 56.99…) without rounding up.
+  return `${(Math.floor(value * 100 * scale + 1e-9) / scale).toFixed(digits)}%`;
+};
+
 /** errors/calls as a whole-percent string; "0%" when there were no calls. */
 export const errorRate = (errors: number, calls: number): string =>
   calls > 0 ? pct(errors / calls) : "0%";

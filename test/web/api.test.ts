@@ -3,15 +3,20 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { analyzeSession } from "../../src/core/analyze.ts";
 import type { Spawner } from "../../src/core/claude-handoff.ts";
 import { openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
+import { parseSessionTree } from "../../src/core/parser.ts";
 import { getCostBasis, setCostBasis } from "../../src/core/prefs.ts";
 import { projectIdParts } from "../../src/core/project-labels.ts";
+import { sessionExporter } from "../../src/core/session-export.ts";
+import { sessionCostRank } from "../../src/core/stats.ts";
 import { createApi } from "../../src/web/api.ts";
 import { hostChecker } from "../../src/web/loopback.ts";
 import { createApp, isLoopbackHost, spaCsp } from "../../src/web/server.ts";
 import { tempClaudeDir } from "../helpers/claude-dir.ts";
+import { promptEvent } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
 const fixture = fileURLToPath(new URL("../fixtures/sample-session.jsonl", import.meta.url));
@@ -58,6 +63,62 @@ async function withStateDir<T>(fn: () => Promise<T> | T): Promise<T> {
     rmSync(stateDir, { recursive: true, force: true });
   }
 }
+
+describe("session report route", () => {
+  const report = (query: string) => api.request(`/api/sessions/sess-1/report?${query}`);
+
+  test("redact=true redacts like redact=1, and an unknown value is refused, never private", async () => {
+    const one = await (await report("redact=1&transcript=1")).text();
+    const word = await (await report("redact=true&transcript=true")).text();
+    expect(word).toBe(one);
+    expect(word).toContain("Redacted export");
+    expect(word).not.toContain("hello function");
+    for (const q of ["redact=yes", "transcript=maybe"]) {
+      expect((await report(q)).status).toBe(400);
+      expect((await api.request(`/api/export?${q}`)).status).toBe(400);
+    }
+  });
+
+  test("a long transcript says it was cut, in the same bytes the CLI writes", async () => {
+    const dir = join(claude.dir, "projects", "proj-long");
+    const path = join(dir, "long.jsonl");
+    mkdirSync(dir, { recursive: true });
+    const lines = Array.from({ length: 700 }, (_, i) =>
+      JSON.stringify({
+        ...promptEvent(`p${i}`, "2026-01-01T00:00:00Z", `prompt ${i}`),
+        sessionId: "long",
+      }),
+    );
+    writeFileSync(path, lines.join("\n"));
+    const own = openDb(":memory:");
+    try {
+      await reindex(own, { pricing });
+      const app = createApi(own, pricing);
+      for (const format of ["md", "html", "json"] as const) {
+        const res = await app.request(
+          `/api/sessions/long/report?format=${format}&transcript=1&redact=1`,
+        );
+        const body = await res.text();
+        const parsed = await parseSessionTree({ parent: path, subagents: [] });
+        const direct = sessionExporter({
+          analysis: analyzeSession(parsed.events, pricing, { coverage: parsed.coverage }),
+          parsed,
+          pricing,
+          rank: sessionCostRank(own, "long") ?? null,
+          costBasis: getCostBasis(),
+          redact: true,
+          includeTranscript: true,
+        })(format);
+        expect(body).toBe(direct);
+        if (format === "json") expect(JSON.parse(body).transcriptTotal).toBe(700);
+        else expect(body).toContain("100 more items truncated");
+      }
+    } finally {
+      own.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("web API", () => {
   test("GET /api/stats returns a portfolio view", async () => {

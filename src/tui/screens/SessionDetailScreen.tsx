@@ -40,24 +40,19 @@ import {
 } from "../../core/claude-handoff.ts";
 import { openDb } from "../../core/db.ts";
 import { sessionSourceAt, sessionTree } from "../../core/discover.ts";
+import { writePrivateFile } from "../../core/export.ts";
 import { parseSessionTree } from "../../core/parser.ts";
 import { getAnalysisModel, getCostBasis, setAnalysisModel } from "../../core/prefs.ts";
 import { cacheTokens, ioTokens, type PricingTable } from "../../core/pricing.ts";
 import type { IndexedSession } from "../../core/queries.ts";
-import { buildSessionJsonPayload } from "../../core/redact.ts";
 import { buildSessionDiagnostics } from "../../core/session-diagnostics.ts";
-import { inspectSessionHealth } from "../../core/session-health.ts";
+import { sessionExporter, sessionExportFilename } from "../../core/session-export.ts";
 import {
   OUTCOME_CAVEAT,
   outcomeRows,
   sessionOutcomes,
   sessionWhatIf,
 } from "../../core/session-insights.ts";
-import {
-  buildSessionHtml,
-  buildSessionMarkdown,
-  sanitizeFilename,
-} from "../../core/session-markdown.ts";
 import { sessionCostRank } from "../../core/stats.ts";
 import {
   CONTEXT_GROWTH_CAVEAT,
@@ -67,6 +62,7 @@ import {
   type WhatIfRepricing,
 } from "../../core/stats-types.ts";
 import type { TurnStep } from "../../core/steps.ts";
+import { singleLine, stripControl } from "../../core/terminal-text.ts";
 import { buildTranscript, type TranscriptItem } from "../../core/transcript.ts";
 import { brailleChart, markerRow, sparkline } from "../charts.ts";
 import { Loading, ScrollRange } from "../components/ui.tsx";
@@ -265,7 +261,6 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
           <ExportView
             key={`${session.path}-${mode}`}
             analysis={analysis}
-            transcript={data.transcript}
             events={data.events}
             coverage={data.coverage}
             errors={data.errors}
@@ -595,7 +590,7 @@ function StepRow({
       <Text {...selection(selected)}>
         {chevron}{" "}
         <Text color={selected ? palette.bg : STEP_COLOR[step.kind]}>
-          {STEP_ICON[step.kind]} {step.label}
+          {STEP_ICON[step.kind]} {singleLine(step.label)}
         </Text>
         {step.summary ? <Text> {truncate(step.summary, 36)}</Text> : null}
         <Text color={selected ? palette.bg : step.status === "error" ? role.error : role.ok}>
@@ -641,7 +636,7 @@ function stepDetailLines(step: TurnStep): string[] {
 }
 
 function capLines(s: string, n: number): string[] {
-  const lines = s.split("\n");
+  const lines = stripControl(s).split("\n");
   if (lines.length <= n) return lines;
   return [...lines.slice(0, n), `… +${lines.length - n} more lines`];
 }
@@ -1001,7 +996,7 @@ function TranscriptView({
               </Text>
             ) : null}
             <Text bold {...(selected ? selection(true) : { color: KIND_COLOR[item.kind] })}>
-              {chevron} {item.label}
+              {chevron} {singleLine(item.label)}
               {item.isError ? " ✗" : ""}
               {!isOpen && item.body ? (
                 <Text color={selected ? palette.bg : role.muted}> {truncate(preview, 56)}</Text>
@@ -1193,7 +1188,7 @@ function ClaudeView({
     { isActive },
   );
 
-  const lines = output ? output.split("\n") : [];
+  const lines = output ? stripControl(output).split("\n") : [];
   const visibleRows = Math.max(3, rows - 12);
   const maxOffset = Math.max(0, lines.length - visibleRows);
   const off = Math.min(scroll, maxOffset);
@@ -1409,7 +1404,6 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
 
 function ExportView({
   analysis,
-  transcript,
   events,
   coverage,
   errors,
@@ -1418,7 +1412,6 @@ function ExportView({
   isActive,
 }: {
   analysis: SessionAnalysis;
-  transcript: TranscriptItem[];
   events: import("../../core/events.ts").SessionEvent[];
   coverage: import("../../core/events.ts").ParseCoverage | undefined;
   errors: import("../../core/parser.ts").ParseError[];
@@ -1432,71 +1425,40 @@ function ExportView({
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const ext = format === "md" ? ".md" : format === "html" ? ".html" : ".json";
-  const filename = `cc-analyzer-${sanitizeFilename(sessionId)}${ext}`;
+  const filename = sessionExportFilename(sessionId, format);
 
   const write = async () => {
     if (busy) return;
     setBusy(true);
     setStatus(null);
     try {
-      const costBasis = getCostBasis();
-      const whatIf = sessionWhatIf(analysis.models, pricing);
-      const health = inspectSessionHealth(events, errors, coverage);
       let rank: ReturnType<typeof sessionCostRank> | null = null;
       try {
         const db = openDb();
-        rank = sessionCostRank(db, sessionId) ?? null;
-        db.close();
+        try {
+          rank = sessionCostRank(db, sessionId) ?? null;
+        } finally {
+          db.close();
+        }
       } catch {
         // index unavailable — export without rank
       }
-      // Raw transcript: the builders cap and (when redacting) blank it themselves.
-      const tx = includeTranscript ? transcript : undefined;
-      let content: string;
-      if (format === "md") {
-        content = buildSessionMarkdown(analysis, {
-          costBasis,
-          whatIf,
-          health,
-          rank,
-          redact,
-          includeTranscript,
-          transcript: tx,
-        });
-      } else if (format === "html") {
-        content = buildSessionHtml(analysis, {
-          costBasis,
-          whatIf,
-          health,
-          rank,
-          redact,
-          includeTranscript,
-          transcript: tx,
-        });
-      } else {
-        content = JSON.stringify(
-          buildSessionJsonPayload(analysis, {
-            redact,
-            includeTranscript,
-            transcript: tx,
-            parseErrors: errors.length,
-            health,
-            whatIf,
-            rank,
-            costBasis,
-          }),
-          null,
-          2,
-        );
-      }
+      const content = sessionExporter({
+        analysis,
+        parsed: { events, errors, coverage },
+        pricing,
+        rank,
+        costBasis: getCostBasis(),
+        redact,
+        includeTranscript,
+      })(format);
       // Never overwrite an earlier export silently, and say where it went.
       const target = resolve(filename);
       if (await Bun.file(target).exists()) {
         setStatus(`Failed: ${target} already exists — move or delete it first.`);
         return;
       }
-      await Bun.write(target, content);
+      writePrivateFile(target, content);
       setStatus(`Wrote ${target} (${formatCount(content.length)} chars)`);
     } catch (err) {
       setStatus(`Failed: ${err instanceof Error ? err.message : String(err)}`);

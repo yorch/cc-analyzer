@@ -92,7 +92,7 @@ describe("CLI dispatch & exit codes", () => {
   test("sessions without a projectId exits 2", async () => {
     const r = await run(["sessions"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("missing <projectId>");
+    expect(r.stderr).toContain("missing <project>");
   });
 
   test("launching the TUI without a TTY exits non-zero with a hint", async () => {
@@ -569,7 +569,7 @@ describe("CLI dispatch & exit codes", () => {
     const r = await run(["index", "--check"]);
     expect(r.code).toBe(0);
     // Two fixture sessions × 10 lines, one unknown event type each.
-    expect(r.stdout).toContain("Parse coverage: 90.0% of 20 indexed lines fully parsed");
+    expect(r.stdout).toContain("Parse coverage: 90.00% of 20 indexed lines fully parsed");
     expect(r.stdout).toContain("(0 unreadable, 2 unknown events)");
   });
 
@@ -610,7 +610,7 @@ describe("Claude data directories", () => {
     // the project id, so this would fail on a missing operand instead.
     const r = await run([`--claude-dir=${second}`, "sessions"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("missing <projectId>");
+    expect(r.stderr).toContain("missing <project>");
   });
 
   test("the space-separated form is rejected rather than silently ignored", async () => {
@@ -783,7 +783,7 @@ describe("Claude data directories", () => {
     // Stored ids are root-qualified; nobody should have to type a hash.
     const r = await run(["sessions", "proj-a"]);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("sessions");
+    expect(r.stdout).toContain("sess-1");
   });
 
   test("`sessions` accepts the full stored id too", async () => {

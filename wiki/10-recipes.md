@@ -74,9 +74,9 @@ Transcripts are huge and sensitive — they are **omitted by default** in every 
 
 ```bash
 cc-analyzer analyze SESSION --md --include-transcript --out postmortem.md
-# Markdown: 600 items × 2000 chars cap, “ … 412 more truncated” note
+# Markdown: 600 items × 2000 chars cap, “… 412 more items truncated” note
 # HTML: same cap, code-fenced, standalone
-# JSON: same 600×2000 cap, highest fidelity (still capped) — jq it:
+# JSON: same 600×2000 cap, highest fidelity (still capped, see .transcriptTotal) — jq it:
 cc-analyzer analyze SESSION --json --include-transcript --redact | jq '.transcript | length'
 
 cc-analyzer analyze SESSION --md --include-transcript --redact --out postmortem-redacted.md
