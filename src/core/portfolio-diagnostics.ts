@@ -15,6 +15,7 @@
  * `audit.today`).
  */
 
+import { unpricedNote } from "./cost-framing.ts";
 import { formatUSD, pct } from "./format-shared.ts";
 import type { SetupAudit } from "./setup-audit.ts";
 import type {
@@ -32,6 +33,7 @@ import type {
 } from "./stats-types.ts";
 import {
   COMPACTION_MIN_SESSIONS,
+  CONTEXT_TAX_MIN_SESSIONS,
   CORRECTION_CAVEAT,
   shiftDay,
   THRASH_REREAD_MIN,
@@ -59,6 +61,7 @@ export const PORTFOLIO_DIAGNOSTIC_CODES = [
   "test-thrash-pattern",
   "reread-heavy",
   "correction-heavy",
+  "unpriced-model",
 ] as const;
 
 export type PortfolioDiagnosticCode = (typeof PORTFOLIO_DIAGNOSTIC_CODES)[number];
@@ -137,14 +140,20 @@ export const IDLE_RATIO_FACTOR = 0.5;
 
 export { COMPACTION_MIN_SESSIONS };
 
+/** How long this portfolio's cache writes live, going by the TTLs it wrote with. */
+function cacheLifetime({ write5mTokens, write1hTokens }: CacheTtlSplit): string {
+  if (write1hTokens === 0) return "5 minutes";
+  if (write5mTokens === 0) return "1 hour";
+  return "5 minutes (1 hour for 1-hour writes)";
+}
+
 /** Half a project's sessions compacting is chronic ceiling pressure; five
  * sessions keeps one long session in a three-session project from firing it. */
 export const COMPACTION_SHARE = 0.5;
 
 /** A 30k-token median floor is ~15% of a 200k window paid before the first
- * word; 50k (a quarter of the window) escalates to a warning. Five sessions so
- * a single continuation file can't set the median by itself. */
-export const CONTEXT_TAX_MIN_SESSIONS = 5;
+ * word; 50k (a quarter of the window) escalates to a warning. */
+export { CONTEXT_TAX_MIN_SESSIONS };
 export const CONTEXT_TAX_INFO_TOKENS = 30_000;
 export const CONTEXT_TAX_WARN_TOKENS = 50_000;
 
@@ -178,6 +187,10 @@ export const CONCENTRATION_SHARE = 0.6;
 /** A quarter of spend on heuristic (family-matched) pricing is enough drift
  * to flag; below that the totals are still directionally solid. */
 export const ESTIMATED_SHARE = 0.25;
+
+/** One real session on an unpriced model runs well past this; a stray call to
+ * an odd model id does not. The totals' own note has no floor. */
+export const UNPRICED_MIN_TOKENS = 100_000;
 
 /** Parse coverage: 1% of a version's lines unreadable is well past noise (a
  * healthy version parses at ~0%), and 10k lines is roughly a handful of real
@@ -223,6 +236,9 @@ const tok = (value: number): string => Math.round(value).toLocaleString("en-US")
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** A century of weeks: far past any real portfolio, only a stop for the fill. */
+const MAX_ERROR_WEEKS = 5_300;
+
 /** Ascending weekly rows, gaps zero-filled (a quiet week is a real week of zero
  * calls, not a missing one, otherwise "last 4 weeks" would span a longer
  * period), with the newest row dropped only when it is the current week. When
@@ -233,7 +249,12 @@ function fullErrorWeeks(rows: ErrorWeekRow[], today: string | undefined): ErrorW
   if (!first || !last) return [];
   const byWeek = new Map(rows.map((r) => [r.week, r]));
   const filled: ErrorWeekRow[] = [];
-  for (let week = first.week; week <= last.week; week = shiftDay(week, 7)) {
+  // Bounded: a week string outside four-digit years never sorts past `last`.
+  for (
+    let week = first.week;
+    week <= last.week && filled.length < MAX_ERROR_WEEKS;
+    week = shiftDay(week, 7)
+  ) {
     filled.push(byWeek.get(week) ?? { week, toolCalls: 0, errors: 0, errorRate: 0 });
   }
   const newestIsCurrent = today === undefined || last.week >= weekOf(today);
@@ -285,7 +306,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         `${formatUSD(cache.summary.writeCost)} paid to write cache, ${formatUSD(cache.summary.waste)} of it never read back.`,
       action:
         "Batch related work so the cache amortizes: avoid long idle gaps mid-task and finish " +
-        "related turns together — the prompt cache expires after 5 minutes.",
+        `related turns together — the prompt cache expires after ${cacheLifetime(cache.ttl)}.`,
       impact: cache.summary.waste,
     });
   }
@@ -531,10 +552,29 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         `${pct(summary.estimatedShare)} of the ${formatUSD(summary.cost)} total was priced by the ` +
         "model-family heuristic rather than an exact rate match.",
       action:
-        "Refresh the pricing table (`cc-analyzer pricing update`); until the model ids resolve " +
-        "exactly, expect the affected totals to drift from the true numbers.",
+        "Run `cc-analyzer pricing update`, then `cc-analyzer index`: sessions whose models now " +
+        "have a published price are re-priced. Until then, expect the affected totals to drift " +
+        "from the true numbers.",
       impact: 0,
     });
+  }
+
+  // 17. unpriced-model — tokens that count as $0, which no share of cost shows.
+  {
+    const tokens = summary.unpriced.reduce((sum, u) => sum + u.tokens, 0);
+    const note = unpricedNote(summary.unpriced);
+    if (note && tokens >= UNPRICED_MIN_TOKENS) {
+      findings.push({
+        code: "unpriced-model",
+        severity: "warning",
+        title: "Some usage has no known price and is missing from every total",
+        evidence: note,
+        action:
+          "Run `cc-analyzer pricing update`, then `cc-analyzer index`: sessions whose models now " +
+          "have a price are re-priced. If it stays, the pricing source does not list the model yet.",
+        impact: 0,
+      });
+    }
   }
 
   // 11. setup-debt — the setup audit has warnings worth reading.

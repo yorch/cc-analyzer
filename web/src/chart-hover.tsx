@@ -34,6 +34,22 @@ export type HoverController = [IndexHover | null, (h: IndexHover | null) => void
 /** Clamp `v` into [lo, hi]. */
 export const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
+/** Run `close` on Escape while `open`: a tooltip under the pointer (or pinned)
+ *  covers the marks beneath it, and moving the pointer away is not an option
+ *  for everyone. */
+export function useEscape(open: boolean, close: () => void) {
+  const latest = useRef(close);
+  latest.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") latest.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+}
+
 /** Convert a pointer event's clientX into the chart's viewBox x-coordinate.
  *  The SVG is `width:100%` with a viewBox whose aspect ratio matches the
  *  element (see `chartBox`), so there is no horizontal letterboxing and the
@@ -111,6 +127,7 @@ export function usePointerIndex(
     if (pinnable && pinned) setPinned(false);
     setHover(null);
   };
+  useEscape(hover !== null, unpin);
   return {
     hover,
     pinned: pinnable && pinned,
@@ -205,6 +222,7 @@ export function usePointerNearest<T>(
     pending.current = null;
     setHover(null);
   };
+  useEscape(hover !== null, leave);
   return {
     hover,
     bind: {
@@ -253,7 +271,8 @@ export function ActiveDot({ cx, cy, cls = "" }: { cx: number; cy: number; cls?: 
 }
 
 /**
- * The themed tooltip. Positioned as an HTML overlay inside a `.chart-wrap`
+ * The themed tooltip. `y` anchors it off the top or bottom of the box, for a
+ * chart too tall to carry it at the top (the timeline). Positioned as an HTML overlay inside a `.chart-wrap`
  * whose width equals the SVG's, so a viewBox x maps to a left-percentage that
  * lands on the crosshair. It anchors left, centered, or right depending on
  * where the pointer is, so it never spills past the chart edge.
@@ -261,11 +280,13 @@ export function ActiveDot({ cx, cy, cls = "" }: { cx: number; cy: number; cls?: 
 export function ChartTip({
   x,
   width = CHART_W,
+  y,
   pinned = false,
   children,
 }: {
   x: number;
   width?: number;
+  y?: { top: number } | { bottom: number };
   pinned?: boolean;
   children: ReactNode;
 }) {
@@ -280,7 +301,7 @@ export function ChartTip({
   return (
     <div
       className={`chart-tip ${side}${pinned ? " pinned" : ""}`}
-      style={style}
+      style={{ ...style, ...(y && "bottom" in y ? { top: "auto" } : {}), ...y }}
       role="presentation"
     >
       {pinned ? <span className="tip-pin">📌 pinned — click to release</span> : null}

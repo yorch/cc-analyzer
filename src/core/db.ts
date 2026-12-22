@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
-import { indexDbPath, stateDir } from "./paths.ts";
+import { existsSync, renameSync } from "node:fs";
+import { indexDbPath } from "./paths.ts";
+import { ensurePrivateFile, ensureStateDir, tryLock } from "./state-files.ts";
 
 // The meta table holds the schema version; it must exist before the version
 // check, so it's created ahead of the rest of the schema (see openDb).
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   cost_cache_read REAL,
   cost_total REAL,
   cost_estimated INTEGER,
+  estimated_cost REAL,
   web_searches INTEGER,
   web_fetches INTEGER,
   active_ms INTEGER,
@@ -55,11 +57,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   interruption_turns INTEGER,
   reread_files_json TEXT,
   models_json TEXT,
+  pricing_gaps_json TEXT,
   tools_json TEXT,
   tool_errors_json TEXT,
   skills_json TEXT,
   skill_errors_json TEXT,
   skill_turn_costs_json TEXT,
+  slash_commands_json TEXT,
   subagents_json TEXT,
   turn_depths_json TEXT,
   permission_modes_json TEXT,
@@ -91,6 +95,10 @@ CREATE INDEX IF NOT EXISTS idx_usage_keys_path ON usage_keys(path);
 
 CREATE TABLE IF NOT EXISTS reanalyze_keys (
   key TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS reanalyze_done (
+  path TEXT PRIMARY KEY
 );
 `;
 
@@ -206,34 +214,237 @@ CREATE TABLE IF NOT EXISTS reanalyze_keys (
 // analysis releasing its in-run claims, local-day bucketing through the shared
 // helper, bundled prices backing ids the remote table dropped); rows indexed
 // under v22 are stale and unchanged files would never revisit them.
-export const SCHEMA_VERSION = "23";
+// v24: adds `slash_commands_json` (prompt-type slash commands the user typed,
+// which the setup audit reads as proof a skill is in use) and re-derives rows
+// whose stored numbers changed: only human prompts open a turn, command heads
+// no longer hold heredoc bodies / comments / assignments, `first_prompt_tokens`
+// skips error stubs and is read before the cross-file claim check, notebook
+// edits count as files touched, test detection sees through wrappers, a
+// `/rename` title wins, `unknown_events` no longer counts bookkeeping records,
+// and an implausible timestamp no longer yields a `day`.
+// Also in v24, cost: long-prompt tiers at any published threshold (Haiku 5.5's
+// 100K), fast mode, and the nearest known version for a borrowed price. New
+// columns `estimated_cost` (the dollars that were estimated, not the whole
+// session's) and `pricing_gaps_json` (`PricingGap[]`: which models had no exact
+// price), which `pricedBetterNow` reads to re-price a row once they do.
+// `reanalyze_done` holds the rows that already did their part for a key still in
+// `reanalyze_keys`, while another row of the session cannot be read.
+export const SCHEMA_VERSION = "24";
 
-/**
- * Open (and migrate) the index database. The index is a disposable cache — it
- * can be deleted and rebuilt from the JSONL files at any time.
- */
-export function openDb(path: string = indexDbPath()): Database {
-  mkdirSync(stateDir(), { recursive: true });
-  const db = new Database(path, { create: true });
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA synchronous = NORMAL;");
-  // Check the version before applying SCHEMA: creating a new index against a
-  // stale sessions table (missing the indexed column) would fail.
-  db.exec(META_SCHEMA);
+/** How long a statement waits for another process's write before "database is locked". */
+const BUSY_TIMEOUT_MS = 5000;
+
+/** Bumped by every index write; `reindex()` compares it to detect a concurrent one. */
+export const GENERATION_KEY = "generation";
+
+export function readGeneration(db: Database): number {
+  const row = db.query("SELECT value FROM meta WHERE key = ?").get(GENERATION_KEY) as
+    | { value: string }
+    | undefined;
+  return Number(row?.value ?? 0);
+}
+
+export function bumpGeneration(db: Database): void {
+  db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+    GENERATION_KEY,
+    String(readGeneration(db) + 1),
+  );
+}
+
+export function readSchemaVersion(db: Database): string | undefined {
   const row = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as
     | { value: string }
     | undefined;
-  if (row?.value !== SCHEMA_VERSION) {
-    // The index is a disposable cache: on a schema change, drop and recreate the
-    // sessions table (with the current columns) so a rebuild fills it accurately.
-    db.exec("DROP TABLE IF EXISTS sessions;");
-    db.exec("DROP TABLE IF EXISTS usage_keys;");
-    db.exec("DROP TABLE IF EXISTS reanalyze_keys;");
-    db.query("DELETE FROM meta WHERE key = 'last_scan_at'").run();
-    db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
-      SCHEMA_VERSION,
-    );
+  return row?.value;
+}
+
+const hasCode = (error: unknown, ...codes: string[]): boolean => {
+  const code = String((error as { code?: unknown })?.code);
+  return codes.some((c) => code === c || code.startsWith(`${c}_`));
+};
+
+/**
+ * Switch to WAL. Converting a brand-new database needs an exclusive lock, and
+ * SQLite does not consult the busy handler for all of that switch, so processes
+ * creating the index at the same moment retry here.
+ */
+function enableWal(db: Database): void {
+  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+      return;
+    } catch (error) {
+      if (!hasCode(error, "SQLITE_BUSY") || Date.now() >= deadline) throw error;
+      Bun.sleepSync(25);
+    }
   }
-  db.exec(SCHEMA);
-  return db;
+}
+
+function openAndMigrate(path: string): Database {
+  const db = new Database(path, { create: true });
+  try {
+    // First, before anything that can contend: the default is to fail at once.
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+    enableWal(db);
+    db.exec("PRAGMA synchronous = NORMAL;");
+    db.exec(META_SCHEMA);
+    if (readSchemaVersion(db) !== SCHEMA_VERSION) {
+      // One write transaction, re-reading the version inside it: another
+      // process may be migrating at the same time, and must not find (or drop)
+      // a half-created schema.
+      db.transaction(() => {
+        // Check the version before applying SCHEMA: creating a new index against
+        // a stale sessions table (missing the indexed column) would fail.
+        if (readSchemaVersion(db) !== SCHEMA_VERSION) {
+          // The index is a disposable cache: on a schema change, drop and recreate
+          // the sessions table (with the current columns) so a rebuild fills it
+          // accurately.
+          db.exec("DROP TABLE IF EXISTS sessions;");
+          db.exec("DROP TABLE IF EXISTS usage_keys;");
+          db.exec("DROP TABLE IF EXISTS reanalyze_keys;");
+          db.exec("DROP TABLE IF EXISTS reanalyze_done;");
+          db.query("DELETE FROM meta WHERE key = 'last_scan_at'").run();
+          db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
+            SCHEMA_VERSION,
+          );
+          bumpGeneration(db);
+        }
+        db.exec(SCHEMA);
+      }).immediate();
+    } else {
+      db.exec(SCHEMA);
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+/** SQLite says the file itself is broken; never true for a lock, disk, or permission error. */
+export const isDamaged = (error: unknown): boolean =>
+  hasCode(error, "SQLITE_NOTADB", "SQLITE_CORRUPT");
+
+/** What to print for an error: a damaged index is named, with the way out. */
+export function indexErrorMessage(error: unknown, path: string = indexDbPath()): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!isDamaged(error)) return message;
+  return (
+    `the session index is damaged (${message}): ${path}. Run \`cc-analyzer index --rebuild\` to ` +
+    "replace it, or delete the file and run `cc-analyzer index`; no session data is lost."
+  );
+}
+
+/** SQLITE_CORRUPT and SQLITE_NOTADB, as integrity_check prints them inside a finding. */
+const DAMAGE_CODES = [11, 26];
+
+/**
+ * Whether SQLite itself confirms the damage. Anything that kept the check from
+ * reading the file (a lock, a disk error) throws instead of counting as damage.
+ */
+function failsIntegrityCheck(db: Database): boolean {
+  let findings: string[];
+  try {
+    findings = db
+      .query("PRAGMA integrity_check")
+      .values()
+      .map((row) => String(row[0]));
+  } catch (error) {
+    if (isDamaged(error)) return true;
+    throw error;
+  }
+  for (const finding of findings) {
+    const code = /error code=(\d+)/.exec(finding)?.[1];
+    if (code !== undefined && !DAMAGE_CODES.includes(Number(code) & 0xff)) {
+      throw new Error(`The session index could not be checked: ${finding}`);
+    }
+  }
+  return findings.join() !== "ok";
+}
+
+/**
+ * Set a damaged index aside as `<path>.corrupt` and start an empty one. Runs
+ * under a lock and checks again first, so two processes that both hit the
+ * damage cannot move each other's fresh index away.
+ */
+function replaceDamagedIndex(
+  path: string,
+  warn: (line: string) => void,
+  next = "Run `cc-analyzer index` to rebuild it",
+): Database {
+  const release = tryLock(`${path}.lock`, BUSY_TIMEOUT_MS);
+  try {
+    let damage: unknown;
+    try {
+      const db = openAndMigrate(path);
+      let damaged = true;
+      try {
+        damaged = failsIntegrityCheck(db);
+      } finally {
+        if (damaged) db.close();
+      }
+      if (!damaged) return db;
+      damage = Object.assign(new Error("integrity check failed"), { code: "SQLITE_CORRUPT" });
+    } catch (error) {
+      if (!isDamaged(error)) throw error;
+      damage = error;
+    }
+    // Someone else is indexing, and may be writing to this very file.
+    if (!release) throw damage;
+    for (const suffix of ["", "-wal", "-shm"]) {
+      if (existsSync(path + suffix)) renameSync(path + suffix, `${path}.corrupt${suffix}`);
+    }
+    warn(
+      `warning: the session index was damaged and has been moved to ${path}.corrupt. ` +
+        `${next}; no session data is lost.`,
+    );
+    ensurePrivateFile(path);
+    return openAndMigrate(path);
+  } finally {
+    release?.();
+  }
+}
+
+/**
+ * Replace the open index if it is damaged: most damage sits past the first
+ * pages, where opening the file does not meet it. Returns the new, empty index
+ * and closes `db`; undefined (and `db` still open) when SQLite finds no damage.
+ * For a caller about to index: the note says a new index is being built.
+ */
+export function replaceIfDamaged(
+  db: Database,
+  warn: (line: string) => void = (line) => console.error(line),
+): Database | undefined {
+  const path = db.filename;
+  if (path === "" || path === ":memory:" || !failsIntegrityCheck(db)) return undefined;
+  db.close();
+  return replaceDamagedIndex(path, warn, "Building a new one");
+}
+
+/**
+ * Open (and migrate) the index database. The index is a disposable cache — it
+ * can be deleted and rebuilt from the JSONL files at any time, so a damaged one
+ * is replaced. A merely locked one (`SQLITE_BUSY`) never is.
+ */
+export function openDb(
+  path: string = indexDbPath(),
+  warn: (line: string) => void = (line) => console.error(line),
+): Database {
+  ensureStateDir();
+  const onDisk = path !== ":memory:" && path !== "";
+  // SQLite gives -wal/-shm the mode of the main file, so creating that one
+  // private covers all three; the siblings are tightened for older installs.
+  if (onDisk) {
+    for (const suffix of ["-wal", "-shm"]) {
+      if (existsSync(path + suffix)) ensurePrivateFile(path + suffix);
+    }
+    ensurePrivateFile(path);
+  }
+  try {
+    return openAndMigrate(path);
+  } catch (error) {
+    if (!onDisk || !isDamaged(error)) throw error;
+    return replaceDamagedIndex(path, warn);
+  }
 }

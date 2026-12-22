@@ -5,17 +5,26 @@
  * `stats-types.ts`, so both pages chart the same numbers.
  */
 
-import { type CSSProperties, memo, type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  memo,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { EmptyNotice } from "./AsyncNotice.tsx";
 import type { DayRow, ModelDayRow, ScatterSession } from "./api.ts";
 import {
   type BurnMetric,
   bucketSeries,
+  calendarDays,
+  fillDailyGaps,
   fitGranularity,
   type Granularity,
   MIN_PX_PER_POINT,
   metricValue,
-  shiftDay,
   weekOf,
 } from "./api.ts";
 import {
@@ -31,12 +40,15 @@ import {
   usePointerNearest,
   viewBoxX,
 } from "./chart-hover.tsx";
+import { areaPath, linePath } from "./chart-path.ts";
 import { maxOf } from "./extent.ts";
 import { count, duration, usd } from "./format.ts";
 import { link, useHashParam } from "./router.ts";
 import { Seg } from "./Seg.tsx";
+import { SessionLink } from "./SessionLink.tsx";
 
 export type { BurnMetric, Granularity };
+export { areaPath, linePath };
 export type HeatMetric = "sessions" | "cost";
 
 /** Metric label: dollars for cost, compact counts for everything else. */
@@ -73,6 +85,9 @@ export const chartBox = (w: number, h: number): CSSProperties => ({ aspectRatio:
  * here and the session charts in `SessionCharts.tsx` alike. Rendering it
  * first (as all of them did until this fix) still works and still type-checks,
  * it just puts the label back under the line, which is the bug.
+ *
+ * `scale` is `useChartFrame`'s viewBox-units-per-pixel. Without it the labels
+ * shrink with the drawing, down to 3.5px on a phone.
  */
 export function YAxis({
   max,
@@ -80,12 +95,14 @@ export function YAxis({
   format,
   width = CHART_W,
   pad = CHART_PAD,
+  scale = 1,
 }: {
   max: number;
   y: (v: number) => number;
   format: (v: number) => string;
   width?: number;
   pad?: number;
+  scale?: number;
 }) {
   if (!(max > 0)) return null;
   const ticks = [
@@ -99,16 +116,27 @@ export function YAxis({
     <g className="y-axis">
       {ticks.map((t) => {
         const label = format(t.value);
-        const ty = Math.max(y(t.value) - 3, 9);
-        // Rough monospace glyph width (`--font-mono` at the `.y-tick` 10px
-        // size, ~6px/char) — only needs to cover the text, not measure it
-        // exactly, since it's a backdrop rather than a layout constraint.
-        const labelW = label.length * 6 + 6;
+        const ty = Math.max(y(t.value) - 3 * scale, 10 * scale);
+        // Rough monospace glyph width (`--font-mono` is ~0.6em per character)
+        // — only needs to cover the text, not measure it exactly, since it's a
+        // backdrop rather than a layout constraint.
+        const labelW = (label.length * CHART_TEXT_PX * 0.6 + 6) * scale;
         return (
           <g key={t.key}>
             <line className="y-grid" x1={pad} x2={width - pad} y1={y(t.value)} y2={y(t.value)} />
-            <rect className="y-tick-bg" x={pad} y={ty - 8} width={labelW} height={11} />
-            <text className="y-tick" x={pad + 2} y={ty}>
+            <rect
+              className="y-tick-bg"
+              x={pad}
+              y={ty - 9 * scale}
+              width={labelW}
+              height={12 * scale}
+            />
+            <text
+              className="y-tick"
+              x={pad + 2 * scale}
+              y={ty}
+              style={{ fontSize: CHART_TEXT_PX * scale }}
+            >
               {label}
             </text>
           </g>
@@ -131,25 +159,64 @@ export function YAxis({
  * callers get the coarsest bucketing for one paint rather than a wrong-but-
  * confident fine one, then settle on the real answer.
  */
-export function useRenderedWidth<T extends Element>(): [RefObject<T | null>, number] {
-  const ref = useRef<T | null>(null);
+export function useRenderedWidth<T extends Element>(): [(el: T | null) => void, number] {
+  // The element is state, not a ref object: a chart that first renders an empty
+  // notice mounts its svg later, and the observer has to follow it.
+  const [el, setEl] = useState<T | null>(null);
   const [width, setWidth] = useState(0);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+  // Layout effect: the first real width lands before paint, so nothing is seen
+  // resizing itself.
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measured = el.getBoundingClientRect().width;
+    if (measured > 0) setWidth(measured);
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w && w > 0) setWidth(w);
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
-  return [ref, width];
+  }, [el]);
+  return [setEl, width];
+}
+
+/** Rendered size of every in-chart label, whatever width the chart paints at. */
+export const CHART_TEXT_PX = 11;
+/** How much taller a chart may grow, relative to its width, on a narrow screen.
+ *  At a fixed ratio a 900x160 chart is under 60px tall on a phone. */
+const MAX_CHART_STRETCH = 2;
+
+/**
+ * What a chart needs to know about the screen: a ref for its svg, the viewBox
+ * height to draw at, and how many viewBox units one CSS pixel covers. Text
+ * sized `px * scale` renders at `px` on every screen.
+ */
+export function useChartFrame(baseHeight: number, width = CHART_W) {
+  const [ref, rendered] = useRenderedWidth<SVGSVGElement>();
+  const scale = rendered > 0 ? width / rendered : 1;
+  return { ref, scale, H: Math.round(baseHeight * clamp(scale, 1, MAX_CHART_STRETCH)) };
+}
+
+/** A collapsed data table whose rows exist only while it is open. `<details>`
+ *  hides its content but React still builds it, and a 30,000-call session
+ *  carries five of these. */
+export function DataDetails({ summary, children }: { summary: string; children: () => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="chart-data" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>{summary}</summary>
+      {open ? children() : null}
+    </details>
+  );
 }
 
 /** The tabular fallback every chart carries: exact values for keyboard, touch,
- *  and assistive-technology users, and the app's copy/export escape hatch. */
-export function ChartData({
+ *  and assistive-technology users, and the app's copy/export escape hatch.
+ *  Memoized: pass stable `labels` / `values` / `format` from a chart that
+ *  re-renders on hover, or an open table is rebuilt on every pointer move.
+ *  A null value is a period with nothing to measure. */
+export const ChartData = memo(function ChartData({
   labels,
   values,
   format = String,
@@ -157,35 +224,39 @@ export function ChartData({
   valueHeading = "Value",
 }: {
   labels: string[];
-  values: number[];
+  values: (number | null)[];
   format?: (value: number) => string;
   labelHeading?: string;
   valueHeading?: string;
 }) {
   return (
-    <details className="chart-data">
-      <summary>View Chart Data</summary>
-      <div className="tablewrap">
-        <table>
-          <thead>
-            <tr>
-              <th>{labelHeading}</th>
-              <th className="num">{valueHeading}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {labels.map((label, index) => (
-              <tr key={label}>
-                <td>{label}</td>
-                <td className="num">{format(values[index] ?? 0)}</td>
+    <DataDetails summary="View Chart Data">
+      {() => (
+        <div className="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{labelHeading}</th>
+                <th className="num">{valueHeading}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </details>
+            </thead>
+            <tbody>
+              {labels.map((label, index) => {
+                const value = values[index] ?? null;
+                return (
+                  <tr key={label}>
+                    <td>{label}</td>
+                    <td className="num">{value === null ? "—" : format(value)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </DataDetails>
   );
-}
+});
 
 /** x position of point i out of n across a `width` viewport. */
 export const xScale =
@@ -193,41 +264,70 @@ export const xScale =
   (i: number): number =>
     n <= 1 ? pad : (i / (n - 1)) * (width - pad * 2) + pad;
 
-/** SVG path ("M … L …") through every value. */
-export function linePath(
-  values: number[],
-  x: (i: number) => number,
-  y: (v: number) => number,
-): string {
-  return values
-    .map((v, i) => `${i === 0 ? "M" : "L"} ${x(i).toFixed(1)},${y(v).toFixed(1)}`)
-    .join(" ");
-}
+/** The marks of a line chart: everything that does not depend on the pointer,
+ *  so a hover re-renders one crosshair instead of the whole series. */
+export const LineMarks = memo(function LineMarks({
+  values,
+  max,
+  H,
+  area = false,
+}: {
+  values: (number | null)[];
+  max: number;
+  H: number;
+  /** Fill down to the baseline. Only for series without nulls. */
+  area?: boolean;
+}) {
+  const n = values.length;
+  const x = xScale(n);
+  const y = valueScale(max, H);
+  const line = linePath(values, x, y);
+  return (
+    <>
+      {area && <path className="burn-area" d={areaPath(line, x, n, H)} />}
+      <path className="burn-line" d={line} />
+      {n <= MAX_LINE_DOTS &&
+        values.map((v, i) =>
+          v === null ? null : (
+            // biome-ignore lint/suspicious/noArrayIndexKey: point order is fixed
+            <circle key={i} cx={x(i)} cy={y(v)} r={3.5} className="dot" />
+          ),
+        )}
+    </>
+  );
+});
 
-/** Close a line path down to the baseline, for area fills. */
-export function areaPath(line: string, x: (i: number) => number, n: number, h: number): string {
-  return `M ${x(0).toFixed(1)},${h} ${line.replace(/^M/, "L")} L ${x(n - 1).toFixed(1)},${h} Z`;
-}
+/** Linear value scale from the chart floor (0) to its top (`max`). */
+export const valueScale =
+  (max: number, H: number, pad = CHART_PAD) =>
+  (v: number): number =>
+    H - pad - (v / max) * (H - pad * 2);
+
+const present = (values: (number | null)[]): number[] => values.filter((v) => v !== null);
+
+const formatCountTick = (v: number): string => count(Math.round(v));
 
 export function LineChart({
   values,
   labels,
-  format,
+  format = formatCountTick,
   height = 140,
   area = false,
-  title = "Series",
+  title,
   color = "var(--signal)",
 }: {
-  values: number[];
+  /** One per label; null is a period with nothing to measure, drawn as a gap. */
+  values: (number | null)[];
   labels: string[];
   format?: (v: number) => string;
   height?: number;
   area?: boolean;
-  title?: string;
+  /** What the line measures: the tooltip row, svg title and aria-label. */
+  title: string;
   color?: string;
 }) {
-  const H = height;
-  const tick = format ?? ((v: number) => count(Math.round(v)));
+  const { ref, scale, H } = useChartFrame(height);
+  const tick = format;
   const full = values.length;
   // Brush-to-zoom keeps a window [lo, hi] into the full series; drag across the
   // chart to set it, and everything below (hover, dots, axis) reads the window
@@ -236,16 +336,18 @@ export function LineChart({
   const lo = zoom ? clamp(zoom[0], 0, Math.max(full - 1, 0)) : 0;
   const hi = zoom ? clamp(zoom[1], lo, Math.max(full - 1, 0)) : Math.max(full - 1, 0);
   const zoomed = zoom !== null && hi - lo >= 1 && (lo > 0 || hi < full - 1);
-  const vValues = zoomed ? values.slice(lo, hi + 1) : values;
+  const vValues = useMemo(
+    () => (zoomed ? values.slice(lo, hi + 1) : values),
+    [zoomed, values, lo, hi],
+  );
   const vLabels = zoomed ? labels.slice(lo, hi + 1) : labels;
   const n = vValues.length;
-  const max = maxOf(vValues, 1e-9);
+  const max = maxOf(present(vValues), 1e-9);
   // aria-label describes the whole series, not the mouse-only zoom window — an
   // AT user can't brush, so the summary must not silently narrow.
-  const fullMax = maxOf(values, 1e-9);
+  const fullMax = maxOf(present(values), 1e-9);
   const x = xScale(n);
-  const y = (v: number) => H - CHART_PAD - (v / max) * (H - CHART_PAD * 2);
-  const line = linePath(vValues, x, y);
+  const y = valueScale(max, H);
   const { hover, pinned, unpin, bind } = usePointerIndex(n, lineLocate(n));
   // Guarded so a pin left over from before a brush-zoom can't index outside the
   // now-smaller window.
@@ -327,6 +429,7 @@ export function LineChart({
     <>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart hoverable"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -341,15 +444,10 @@ export function LineChart({
           onPointerCancel={onPointerCancel}
         >
           <title>{title}</title>
-          {area && <path className="burn-area" d={areaPath(line, x, n, H)} />}
-          <path className="burn-line" d={line} />
-          {n <= MAX_LINE_DOTS &&
-            vValues.map((v, i) => (
-              <circle key={vLabels[i]} cx={x(i)} cy={y(v)} r={3.5} className="dot" />
-            ))}
+          <LineMarks values={vValues} max={max} H={H} area={area} />
           {/* Drawn after the marks above, so a label's backdrop actually sits
            *  on top of whatever data crosses its point — see YAxis's doc. */}
-          <YAxis max={max} y={y} format={tick} />
+          <YAxis max={max} y={y} format={tick} scale={scale} />
           {brushRect && (
             <rect
               className="brush-sel"
@@ -362,14 +460,18 @@ export function LineChart({
           {active && (
             <>
               <Crosshair x={active.x} bottom={H - CHART_PAD} pinned={pinned} />
-              <ActiveDot cx={active.x} cy={y(active.p)} />
+              {active.p !== null && <ActiveDot cx={active.x} cy={y(active.p)} />}
             </>
           )}
         </svg>
         {active && (
           <ChartTip x={active.x} pinned={pinned}>
             <TipHead>{vLabels[active.i]}</TipHead>
-            <TipRow label={title} value={tick(active.p)} color={color} />
+            <TipRow
+              label={title}
+              value={active.p === null ? "no data" : tick(active.p)}
+              color={color}
+            />
           </ChartTip>
         )}
       </div>
@@ -384,18 +486,24 @@ export function LineChart({
         )}
         <span>{vLabels[n - 1]}</span>
       </div>
-      <ChartData labels={labels} values={values} format={format} />
+      <ChartData labels={labels} values={values} format={format} valueHeading={title} />
     </>
   );
 }
 
 /* ——— Burn panel (owns its metric/granularity controls) ———————————————— */
 
+const BURN_TITLES: Record<BurnMetric, string> = {
+  cost: "Spend",
+  tokens: "Tokens",
+  sessions: "Sessions",
+};
+
 export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] }) {
   const metrics = ["cost", "tokens", "sessions"] as const;
   const granularities = ["day", "week", "month"] as const;
   const [metric, setMetric] = useHashParam<BurnMetric>("burn", "cost", metrics);
-  // Day granularity plots one point per `daily` row, and a long history
+  // Day granularity plots one point per calendar day, and a long history
   // collapses into moiré. `fitGranularity` picks the finest bucketing that
   // still gives each point `MIN_PX_PER_POINT`.
   //
@@ -410,6 +518,7 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
   // So the URL carries an explicit `"auto"` instead, and the fit is derived
   // on every render from the measured width. An explicit `by=day` still wins
   // and still survives a resize.
+  const filled = useMemo(() => fillDailyGaps(daily), [daily]);
   const [wrapRef, renderedWidth] = useRenderedWidth<HTMLDivElement>();
   const [byParam, setBy] = useHashParam<Granularity | "auto">("by", "auto", [
     "auto",
@@ -417,11 +526,12 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
   ]);
   const granularity =
     byParam === "auto"
-      ? fitGranularity(daily.length, Math.floor(renderedWidth / MIN_PX_PER_POINT))
+      ? fitGranularity(filled.length, Math.floor(renderedWidth / MIN_PX_PER_POINT))
       : byParam;
   const setGranularity = setBy as (next: Granularity) => void;
-  const series = bucketSeries(daily, granularity);
-  const values = series.map((p) => metricValue(p, metric));
+  const series = useMemo(() => bucketSeries(filled, granularity), [filled, granularity]);
+  const values = useMemo(() => series.map((p) => metricValue(p, metric)), [series, metric]);
+  const labels = useMemo(() => series.map((p) => p.label), [series]);
   const total = values.reduce((s, v) => s + v, 0);
   const peakIdx = values.reduce((b, v, i) => (v > (values[b] ?? -1) ? i : b), 0);
   const avg = values.length ? total / values.length : 0;
@@ -459,11 +569,11 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
           </p>
           <LineChart
             values={values}
-            labels={series.map((p) => p.label)}
+            labels={labels}
             format={(v) => fmt(metric, v)}
             height={220}
             area
-            title="Spend over time"
+            title={BURN_TITLES[metric]}
           />
         </>
       )}
@@ -472,13 +582,6 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
 });
 
 /* ——— Model mix stacked area ————————————————————————————————————————— */
-
-/** Every day from `from` to `to` inclusive (rows arrive sorted ascending). */
-function fillDays(from: string, to: string): string[] {
-  const out: string[] = [];
-  for (let day = from; day <= to; day = shiftDay(day, 1)) out.push(day);
-  return out;
-}
 
 /** Distinct band colors (`mix-0`…`mix-6`). Past this the tail folds into one
  *  "other" band — reusing a color would make two bands claim one swatch. */
@@ -525,7 +628,7 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
     totals.set(band, (totals.get(band) ?? 0) + cost);
   }
   const grandTotal = [...totals.values()].reduce((s, v) => s + v, 0);
-  const days = fillDays(firstDay, lastDay);
+  const days = calendarDays(firstDay, lastDay);
   const byDay = new Map<string, Map<string, number>>();
   for (const r of rows) {
     let m = byDay.get(r.day);
@@ -536,9 +639,9 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
     const band = bandOf(r.model);
     m.set(band, (m.get(band) ?? 0) + r.cost);
   }
-  const W = 900;
-  const H = 220;
-  const pad = 6;
+  const W = CHART_W;
+  const pad = CHART_PAD;
+  const { ref, scale, H } = useChartFrame(220);
   const maxTotal = Math.max(
     ...days.map((d) => models.reduce((s, m) => s + (byDay.get(d)?.get(m) ?? 0), 0)),
     1e-9,
@@ -571,6 +674,7 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
     <>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart hoverable"
           viewBox={`0 0 ${W} ${H}`}
           style={chartBox(W, H)}
@@ -589,7 +693,7 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
             />
           ))}
           {/* After the bands, so a label's backdrop sits on top — see YAxis's doc. */}
-          <YAxis max={maxTotal} y={y} format={usd} width={W} pad={pad} />
+          <YAxis max={maxTotal} y={y} format={usd} scale={scale} />
           {hd && <Crosshair x={hd.x} bottom={H - pad} top={pad} pinned={pinned} />}
         </svg>
         {hd && (
@@ -665,41 +769,44 @@ function ModelMixTable({
   }
   const entries = [...periods.entries()].filter(([, m]) => [...m.values()].some((v) => v > 0));
   return (
-    <details className="chart-data">
-      <summary>View Chart Data</summary>
-      <p className="muted spark-cap">
-        {bucketed ? "bucketed by ISO week" : "one row per day"} · {entries.length} periods · dollars
-        per model
-      </p>
-      <div className="tablewrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Period</th>
-              {bands.map((b) => (
-                <th key={b} className="num">
-                  {b}
-                </th>
-              ))}
-              <th className="num">Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map(([key, m]) => (
-              <tr key={key}>
-                <td>{key}</td>
-                {bands.map((b) => (
-                  <td key={b} className="num">
-                    {usd(m.get(b) ?? 0)}
-                  </td>
+    <DataDetails summary="View Chart Data">
+      {() => (
+        <>
+          <p className="muted spark-cap">
+            {bucketed ? "bucketed by ISO week" : "one row per day"} · {entries.length} periods ·
+            dollars per model
+          </p>
+          <div className="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  {bands.map((b) => (
+                    <th key={b} className="num">
+                      {b}
+                    </th>
+                  ))}
+                  <th className="num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map(([key, m]) => (
+                  <tr key={key}>
+                    <td>{key}</td>
+                    {bands.map((b) => (
+                      <td key={b} className="num">
+                        {usd(m.get(b) ?? 0)}
+                      </td>
+                    ))}
+                    <td className="num">{usd(bands.reduce((s, b) => s + (m.get(b) ?? 0), 0))}</td>
+                  </tr>
                 ))}
-                <td className="num">{usd(bands.reduce((s, b) => s + (m.get(b) ?? 0), 0))}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </details>
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </DataDetails>
   );
 }
 
@@ -764,15 +871,15 @@ export const Scatter = memo(function Scatter({
   points: ScatterSession[];
   xAxis: ScatterX;
 }) {
-  const usable = points.filter((p) => p.cost > 0);
+  const usable = useMemo(() => points.filter((p) => p.cost > 0), [points]);
   // Sessions with no recorded cost can't place on a cost axis at all — dropped
   // from the plot AND its table, so the caption below has to say so rather
   // than let the count quietly read as "covered everything".
   const dropped = points.length - usable.length;
   const dotOpacity = scatterDotOpacity(usable.length);
-  const W = 900;
-  const H = 260;
+  const W = CHART_W;
   const pad = 10;
+  const { ref, scale, H } = useChartFrame(260);
   const xv = (p: ScatterSession) => (xAxis === "wall" ? p.durationMs : p.activeMs);
   const maxX = maxOf(usable.map(xv), 1);
   const maxY = maxOf(
@@ -789,11 +896,30 @@ export const Scatter = memo(function Scatter({
   // on a 3.5px dot. Hooks run before the empty-state early return.
   const { hover, bind } = usePointerNearest(usable, x, y, W, H);
   const hp = hover !== null ? usable[hover] : null;
+  // Built once per series, not per hover; the active point is drawn on top.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: x/y are pure functions of these
+  const dots = useMemo(
+    () =>
+      usable.map((p) =>
+        link.sessionRow(p) ? (
+          // Pointer-only: hundreds of unnamed links inside a role="img" would
+          // block the keyboard from everything after the chart. The data table
+          // below lists the same links by title.
+          <a key={p.path} href={link.sessionRow(p)} tabIndex={-1}>
+            <ScatterDot cx={x(p)} cy={y(p)} linked density={dotOpacity} />
+          </a>
+        ) : (
+          <ScatterDot key={p.path} cx={x(p)} cy={y(p)} linked={false} density={dotOpacity} />
+        ),
+      ),
+    [usable, xAxis, H, dotOpacity],
+  );
   if (usable.length === 0) return <EmptyNotice>No timed, costed sessions yet.</EmptyNotice>;
   return (
     <>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="scatter"
           viewBox={`0 0 ${W} ${H}`}
           style={chartBox(W, H)}
@@ -802,24 +928,15 @@ export const Scatter = memo(function Scatter({
           {...bind}
         >
           <title>Session cost vs duration</title>
-          {usable.map((p, i) =>
-            p.sessionId ? (
-              <a key={`${p.sessionId}-${p.durationMs}-${p.cost}`} href={link.session(p.sessionId)}>
-                <ScatterDot cx={x(p)} cy={y(p)} active={i === hover} linked density={dotOpacity} />
-              </a>
-            ) : (
-              <ScatterDot
-                key={`?-${p.durationMs}-${p.cost}`}
-                cx={x(p)}
-                cy={y(p)}
-                active={i === hover}
-                linked={false}
-                density={dotOpacity}
-              />
-            ),
-          )}
+          {/* biome-ignore lint/a11y/noAriaHiddenOnFocusable: the links are tabIndex -1, pointer-only */}
+          <g aria-hidden="true">
+            {dots}
+            {hp && (
+              <ScatterDot cx={x(hp)} cy={y(hp)} active linked={!!link.sessionRow(hp)} density={1} />
+            )}
+          </g>
           {/* After the dots, so a label's backdrop sits on top — see YAxis's doc. */}
-          <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} />
+          <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} scale={scale} />
         </svg>
         {hp && (
           <ChartTip x={x(hp)} width={W}>
@@ -843,39 +960,34 @@ export const Scatter = memo(function Scatter({
           {dropped === 1 ? "is" : "are"} not plotted.
         </p>
       )}
-      <details className="chart-data">
-        <summary>View Session Data</summary>
-        <div className="tablewrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Session</th>
-                <th className="num">Cost</th>
-                <th className="num">Wall</th>
-                <th className="num">Active</th>
-              </tr>
-            </thead>
-            <tbody>
-              {usable.map((point) => (
-                <tr
-                  key={`${point.sessionId ?? point.title ?? "session"}-${point.durationMs}-${point.cost}`}
-                >
-                  <td>
-                    {point.sessionId ? (
-                      <a href={link.session(point.sessionId)}>{point.title ?? point.sessionId}</a>
-                    ) : (
-                      (point.title ?? "(untitled)")
-                    )}
-                  </td>
-                  <td className="num">{usd(point.cost)}</td>
-                  <td className="num">{duration(point.durationMs)}</td>
-                  <td className="num">{duration(point.activeMs)}</td>
+      <DataDetails summary="View Session Data">
+        {() => (
+          <div className="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <th className="num">Cost</th>
+                  <th className="num">Wall</th>
+                  <th className="num">Active</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
+              </thead>
+              <tbody>
+                {usable.map((point) => (
+                  <tr key={point.path}>
+                    <td>
+                      <SessionLink row={point} />
+                    </td>
+                    <td className="num">{usd(point.cost)}</td>
+                    <td className="num">{duration(point.durationMs)}</td>
+                    <td className="num">{duration(point.activeMs)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </DataDetails>
     </>
   );
 });

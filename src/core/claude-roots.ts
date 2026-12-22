@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, normalize, resolve } from "node:path";
 import { getClaudeDirs } from "./prefs.ts";
@@ -74,13 +75,27 @@ export function splitRootList(raw: string): string[] {
     .filter((p) => p.length > 0);
 }
 
+/** The directory a root really is, or its spelling while it cannot be resolved (unmounted). */
+function canonicalRoot(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
 function normalizeRoots(raw: string[], source: ClaudeRootSource): ClaudeRoot[] {
   const seen = new Set<string>();
   const roots: ClaudeRoot[] = [];
   for (const entry of raw) {
     const path = expandPath(entry);
-    if (path.length === 0 || seen.has(path)) continue;
-    seen.add(path);
+    if (path.length === 0) continue;
+    // One directory reached through two spellings (a symlink) is one root, or
+    // every session under it is indexed twice. The first spelling keeps its
+    // path and slug, so ids already stored under it do not change.
+    const canonical = canonicalRoot(path);
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
     // Hash once per root here, not once per project in the discovery loops.
     roots.push({ path, slug: rootSlug(path), source });
   }

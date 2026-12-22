@@ -1,0 +1,629 @@
+import type { Database } from "bun:sqlite";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openDb } from "../../src/core/db.ts";
+import { reindex } from "../../src/core/indexer.ts";
+import { App } from "../../src/tui/App.tsx";
+import { cells } from "../../src/tui/text.ts";
+import { tempClaudeDir } from "../helpers/claude-dir.ts";
+import { samplePricing as pricing } from "../helpers/pricing.ts";
+import { renderTerminal } from "../helpers/terminal.ts";
+import { waitFor, waitForFrame, waitForFrameGone, writeUntil } from "../helpers/tui.ts";
+
+// These drive the whole App on a terminal of a real size. The screen-level suites
+// render SessionDetailScreen on its own, which is how two App-only bugs (a blank
+// screen after closing a session, session keys frozen at the first render) got
+// past them.
+
+const ESC = "\u001b";
+const DOWN = "\u001b[B";
+const RIGHT = "\u001b[C";
+const TURNS = 20;
+
+let claude: ReturnType<typeof tempClaudeDir>;
+let db: Database;
+
+/** A session of `turns` turns, each one prompt, one Read and a closing text. */
+function sessionLines(
+  id: string,
+  title: string,
+  cwd: string,
+  turns: number,
+  start = Date.UTC(2026, 6, 1, 10),
+): string {
+  const at = (min: number, sec: number) => new Date(start + (min * 60 + sec) * 1000).toISOString();
+  const base = { cwd, sessionId: id, version: "2.1.0", isSidechain: false };
+  const usage = {
+    input_tokens: 1000,
+    output_tokens: 200,
+    cache_read_input_tokens: 4000,
+    cache_creation_input_tokens: 500,
+  };
+  const lines: unknown[] = [{ type: "ai-title", sessionId: id, aiTitle: title }];
+  for (let t = 0; t < turns; t++) {
+    const uid = `${id}-${t}`;
+    const assistant = (n: number, content: unknown[]) => ({
+      ...base,
+      type: "assistant",
+      uuid: `${uid}-a${n}`,
+      requestId: `${uid}-r${n}`,
+      timestamp: at(t, n * 2),
+      message: { id: `${uid}-m${n}`, role: "assistant", model: "claude-opus-4-7", content, usage },
+    });
+    lines.push(
+      {
+        ...base,
+        type: "user",
+        uuid: `${uid}-u`,
+        timestamp: at(t, 0),
+        message: { role: "user", content: `prompt number ${t + 1} of ${title}` },
+      },
+      assistant(1, [
+        {
+          type: "tool_use",
+          id: `${uid}-t`,
+          name: "Read",
+          input: { file_path: `${cwd}/file-${t + 1}.ts` },
+        },
+      ]),
+      {
+        ...base,
+        type: "user",
+        uuid: `${uid}-ur`,
+        timestamp: at(t, 3),
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: `${uid}-t`, content: "ok" }],
+        },
+      },
+      assistant(2, [{ type: "text", text: `answer ${t + 1} ${"long words ".repeat(60)}` }]),
+    );
+  }
+  return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+}
+
+beforeAll(async () => {
+  claude = tempClaudeDir("cc-analyzer-app-flows");
+  const write = (project: string, file: string, text: string) => {
+    const path = join(claude.dir, "projects", project, file);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, text);
+  };
+  const projects = ["storefront", "billing", "search"].map((name) => ({
+    id: `-home-dev-company-platform-${name}`,
+    cwd: `/home/dev/company/platform/${name}`,
+  }));
+  for (const p of projects)
+    for (let i = 0; i < 12; i++) {
+      const id = `${p.id.slice(-6)}-${i}`;
+      write(p.id, `${id}.jsonl`, sessionLines(id, `job ${i}`, p.cwd, i === 0 ? TURNS : 1));
+    }
+  // The odd ones: broken lines, no content, a deleted parent, wide characters.
+  // Old enough that the list, which shows the last event, prints a date and not "3h ago".
+  const odd = { id: "-home-dev-odd", cwd: "/home/dev/odd", start: Date.UTC(2025, 10, 15, 12) };
+  write(
+    odd.id,
+    "damaged.jsonl",
+    `${sessionLines("damaged", "damaged one", odd.cwd, 1, odd.start)}not json\n{"a\n`,
+  );
+  write(odd.id, "blank.jsonl", "");
+  write(
+    odd.id,
+    "wide.jsonl",
+    sessionLines("wide", "日本語のとても長いタイトル".repeat(6), odd.cwd, 1, odd.start),
+  );
+  const orphan = sessionLines("orphan", "x", odd.cwd, 1, odd.start)
+    .split("\n")
+    .filter((l) => l.includes('"assistant"'))
+    .map((l) => l.replace('"isSidechain":false', '"isSidechain":true,"agentId":"a1"'))
+    .join("\n");
+  write(odd.id, "orphan/subagents/agent-a1.jsonl", `${orphan}\n`);
+  // A continuation file: its own transcript, under its parent's session id.
+  const cont = { id: "-home-dev-cont", cwd: "/home/dev/cont", start: Date.UTC(2025, 9, 15, 12) };
+  write(cont.id, "cont-a.jsonl", sessionLines("cont-a", "original part", cont.cwd, 2, cont.start));
+  write(
+    cont.id,
+    "cont-b.jsonl",
+    sessionLines("cont-b", "continued part", cont.cwd, 3, cont.start).replaceAll(
+      '"sessionId":"cont-b"',
+      '"sessionId":"cont-a"',
+    ),
+  );
+  db = openDb(":memory:");
+  await reindex(db, { pricing });
+});
+
+afterAll(() => {
+  db.close();
+  claude.cleanup();
+});
+
+type Term = ReturnType<typeof renderTerminal>;
+
+const start = (columns = 80, rows = 24): Term =>
+  renderTerminal(<App db={db} pricing={pricing} />, columns, rows);
+
+/** Let a just-painted screen attach its key handlers; Ink drops earlier input. */
+const settle = () => new Promise((r) => setTimeout(r, 10));
+
+/** Jump to a view through the nav rail, from a list with an empty filter. */
+async function goTo(t: Term, key: string, shows: string): Promise<void> {
+  await writeUntil(t.stdin, ESC, t.lastFrame, "switch view", { retryEvery: 300 });
+  t.stdin.write(key);
+  await waitForFrame(t.lastFrame, shows);
+}
+
+/** Open a session by id through the search box, from anywhere. */
+async function openById(t: Term, id: string): Promise<void> {
+  await writeUntil(t.stdin, "/", t.lastFrame, "Open session by ID", { retryEvery: 300 });
+  t.stdin.write(id);
+  await waitForFrame(t.lastFrame, `❯ ${id}`);
+  t.stdin.write("\r");
+  await waitForFrame(t.lastFrame, "charts  transcript");
+  await settle();
+}
+
+/** Nothing wider or taller than the terminal ever reaches it. */
+function expectFits(t: Term, columns: number, rows: number): void {
+  const lines = t.lastFrame().split("\n");
+  expect(lines.length).toBeLessThanOrEqual(rows);
+  for (const line of lines) expect(cells(Bun.stripANSI(line))).toBeLessThanOrEqual(columns);
+}
+
+const selectedRow = (t: Term): string =>
+  t
+    .lastFrame()
+    .split("\n")
+    .find((l) => l.includes("❯")) ?? "";
+
+describe("App: opening and closing a session", () => {
+  for (const [columns, rows] of [
+    [60, 20],
+    [80, 24],
+    [120, 40],
+  ] as const) {
+    test(`esc returns to the list, and it can be reopened (${columns}x${rows})`, async () => {
+      const t = start(columns, rows);
+      await writeUntil(t.stdin, "\r", t.lastFrame, "projects ▸");
+      for (let round = 0; round < 2; round++) {
+        await writeUntil(t.stdin, "\r", t.lastFrame, "charts  transcript");
+        await waitForFrame(t.lastFrame, "turns ·");
+        expectFits(t, columns, rows);
+        t.stdin.write(ESC);
+        await waitForFrame(t.lastFrame, "type to filter");
+        expect(t.lastFrame()).toContain("projects ▸");
+        expect(selectedRow(t)).not.toBe("");
+        expectFits(t, columns, rows);
+      }
+      t.unmount();
+    });
+  }
+
+  test("the list keeps its cursor, sort and filter", async () => {
+    const t = start();
+    await goTo(t, "3", "sessions");
+    await writeUntil(t.stdin, "job", t.lastFrame, "/ job");
+    t.stdin.write("\t"); // recent -> cost
+    await waitForFrame(t.lastFrame, "cost ↓");
+    t.stdin.write(DOWN);
+    t.stdin.write(DOWN);
+    const row = () =>
+      t
+        .lastFrame()
+        .split("\n")
+        .findIndex((l) => l.includes("❯"));
+    await waitFor(() => row() === 7); // under padding, title, margin, filter, margin and two rows
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "/ job");
+    expect(t.lastFrame()).toContain("cost ↓");
+    expect(row()).toBe(7);
+    t.unmount();
+  });
+
+  test("the help and search overlays do not reset the view under them", async () => {
+    const t = start();
+    await goTo(t, "6", "subagents");
+    t.stdin.write("4");
+    await waitForFrame(t.lastFrame, "parse cover");
+    t.stdin.write("?");
+    await waitForFrame(t.lastFrame, "Keybindings");
+    t.stdin.write("x");
+    await waitForFrame(t.lastFrame, "parse cover");
+    t.stdin.write("/");
+    await waitForFrame(t.lastFrame, "Open session by ID");
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "parse cover");
+    t.unmount();
+  });
+
+  test("backing out of a drilled project returns to its row", async () => {
+    const t = start();
+    await waitForFrame(t.lastFrame, "platform/");
+    const first = selectedRow(t);
+    await writeUntil(t.stdin, DOWN, t.lastFrame, () => selectedRow(t) !== first);
+    const before = selectedRow(t);
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "projects ▸");
+    t.stdin.write(ESC);
+    await waitForFrameGone(t.lastFrame, "projects ▸");
+    expect(selectedRow(t)).toBe(before);
+    t.unmount();
+  });
+
+  test("insights: esc is labeled for where it goes, and keeps the drill level", async () => {
+    const t = start(80, 30);
+    await goTo(t, "4", "un-amortized");
+    await waitForFrame(t.lastFrame, "esc menu");
+    await settle();
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "esc back");
+    await settle();
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "un-amortized");
+    expect(t.lastFrame()).toContain("esc back"); // still inside the project
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "esc menu");
+    t.unmount();
+  });
+});
+
+describe("App: opening the session on the row", () => {
+  test("insights opens a continuation, not the session whose id it repeats", async () => {
+    const t = start(80, 30);
+    await goTo(t, "4", "un-amortized");
+    await waitForFrame(t.lastFrame, "esc menu");
+    await writeUntil(t.stdin, "cont", t.lastFrame, "/ cont");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "original part");
+    await settle();
+    await writeUntil(t.stdin, "continued", t.lastFrame, "/ continued");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    expect(t.lastFrame().split("\n")[1]).toContain("continued part");
+    expect(t.lastFrame()).toContain("3 turns ·");
+    t.unmount();
+  });
+});
+
+describe("App: keys that arrive in one burst all count", () => {
+  const TEN = DOWN.repeat(10);
+
+  test("in the turns list, its steps, the transcript and a scrolled tab", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    await waitForFrame(t.lastFrame, "❯ #1");
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "❯ #11");
+    t.stdin.write("\u001b[A".repeat(3));
+    await waitForFrame(t.lastFrame, "❯ #8");
+    // Down, then read that turn: the transcript opens at the turn just reached.
+    t.stdin.write(`${DOWN}${DOWN}`);
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "── turn #10");
+    await settle();
+    // Four items a turn, so turn 10 starts at item 37.
+    expect(t.lastFrame()).toContain("item 37 / 80");
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "item 47 / 80");
+    t.stdin.write("s");
+    await waitForFrame(t.lastFrame, "1–");
+    await settle();
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "11–");
+    t.unmount();
+  });
+
+  test("in a filterable list, including the enter that follows", async () => {
+    const t = start(80, 40);
+    await goTo(t, "3", "sessions");
+    await writeUntil(t.stdin, "/dev/company/platform/billing", t.lastFrame, "12/42");
+    const rowOf = () =>
+      t
+        .lastFrame()
+        .split("\n")
+        .findIndex((l) => l.includes("❯"));
+    const first = rowOf();
+    t.stdin.write(TEN);
+    await waitFor(() => rowOf() === first + 10);
+    const title = (l: string) => /job \d+/.exec(l)?.[0];
+    const lines = t.lastFrame().split("\n");
+    const below = title(lines[first + 11] ?? "");
+    expect(below).toBeDefined();
+    t.stdin.write(`${DOWN}\r`);
+    await waitForFrame(t.lastFrame, "charts  transcript");
+    expect(title(t.lastFrame().split("\n")[1] ?? "")).toBe(below);
+    t.unmount();
+  });
+
+  test("in the nav rail and the help", async () => {
+    const t = start();
+    await writeUntil(t.stdin, ESC, t.lastFrame, "switch view", { retryEvery: 300 });
+    t.stdin.write(DOWN.repeat(4));
+    await waitFor(() => /trends\s*$/.test(t.lastFrame().split("\n")[1] ?? ""));
+    t.stdin.write("?");
+    await waitForFrame(t.lastFrame, "scroll (1-");
+    await settle();
+    t.stdin.write(TEN);
+    await waitForFrame(t.lastFrame, "scroll (11-");
+    t.unmount();
+  });
+});
+
+describe("App: session keys act on what is on screen", () => {
+  test("esc leaves every tab for the turns list", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    for (const [key, shows] of [
+      ["c", "context window"],
+      ["t", "── turn"],
+      ["s", "session  "],
+      ["e", "press w to write"],
+      ["a", "press r to run"],
+    ] as const) {
+      t.stdin.write(key);
+      await waitForFrame(t.lastFrame, shows);
+      t.stdin.write(ESC);
+      await waitForFrame(t.lastFrame, `turns · ${TURNS}`);
+    }
+    t.unmount();
+  });
+
+  test("t opens the selected turn, and the turn is still selected afterwards", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    for (const n of [2, 3, 4]) {
+      t.stdin.write(DOWN);
+      await waitForFrame(t.lastFrame, `❯ #${n}`);
+    }
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "── turn #4");
+    expect(t.lastFrame()).not.toContain("── turn #3");
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "❯ #4");
+    t.unmount();
+  });
+
+  test("t on the export tab toggles the transcript instead of leaving", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    t.stdin.write("e");
+    await waitForFrame(t.lastFrame, "transcript omitted");
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "transcript included");
+    t.unmount();
+  });
+
+  test("rail keys do nothing under a session opened while the rail had focus", async () => {
+    const t = start();
+    await writeUntil(t.stdin, ESC, t.lastFrame, "switch view", { retryEvery: 300 });
+    await openById(t, "efront-0");
+    t.stdin.write("2"); // the charts tab, not the projects view
+    await waitForFrame(t.lastFrame, "context window");
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, `turns · ${TURNS}`);
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "type to filter");
+    expect(t.lastFrame().split("\n")[1]).toContain("portfolio");
+    t.unmount();
+  });
+});
+
+describe("App: 80x24 and smaller", () => {
+  test("the turns tab shows one pane at a time", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    await waitForFrame(t.lastFrame, "❯ #1");
+    const list = t.lastFrame();
+    for (let n = 1; n <= 10; n++) expect(list).toContain(`#${n} `);
+    expect(list).not.toContain("of session");
+    t.stdin.write(RIGHT);
+    await waitForFrame(t.lastFrame, "turn #1 ·");
+    expect(t.lastFrame()).toContain("Read");
+    expect(t.lastFrame()).not.toContain("turns · 20");
+    t.stdin.write("\t");
+    await waitForFrame(t.lastFrame, "turns · 20");
+    t.unmount();
+  });
+
+  test("project names use the full width and keep the part that differs", async () => {
+    const t = start(60, 24);
+    await waitForFrame(t.lastFrame, "platform/storefront");
+    expect(t.lastFrame()).toContain("platform/billing");
+    expect(t.lastFrame()).toContain("platform/search");
+    t.unmount();
+  });
+
+  test("the summary scrolls to its last line, with no row printed over another", async () => {
+    const t = start();
+    await openById(t, "efront-0");
+    t.stdin.write("s");
+    await waitForFrame(t.lastFrame, "↑↓ scroll");
+    await waitForFrame(t.lastFrame, "1–");
+    await settle();
+    const top = t.lastFrame().split("\n");
+    const labels = ["session", "project", "cost", "  input", "  output", "  cache write"];
+    const from = top.findIndex((l) => l.trim().startsWith("session  "));
+    labels.forEach((label, i) => {
+      expect(top[from + i]?.slice(1)).toMatch(new RegExp(`^${label}  +\\S`));
+    });
+    t.stdin.write("G");
+    await waitForFrame(t.lastFrame, "not a bill.");
+    expectFits(t, 80, 24);
+    t.unmount();
+  });
+
+  test("the selected row stays visible when the terminal shrinks", async () => {
+    const t = start(120, 40);
+    await goTo(t, "3", "sessions");
+    await waitForFrame(t.lastFrame, "job");
+    const rowOf = () =>
+      t
+        .lastFrame()
+        .split("\n")
+        .findIndex((l) => l.includes("❯"));
+    await settle();
+    const first = rowOf();
+    for (let i = 1; i <= 25; i++) {
+      t.stdin.write(DOWN);
+      await waitFor(() => rowOf() === first + i);
+    }
+    const chosen = selectedRow(t).slice(0, 40);
+    t.resize(120, 16);
+    await waitFor(() => t.lastFrame().split("\n").length <= 16);
+    await settle();
+    expect(selectedRow(t).slice(0, 40)).toBe(chosen);
+    expectFits(t, 120, 16);
+    t.resize(60, 20);
+    await waitFor(() =>
+      t
+        .lastFrame()
+        .split("\n")
+        .every((l) => cells(Bun.stripANSI(l)) <= 60),
+    );
+    expect(selectedRow(t)).not.toBe("");
+    t.unmount();
+  });
+
+  test("the transcript cursor stays visible past turn dividers and open bodies", async () => {
+    const t = start(80, 20);
+    await openById(t, "efront-0");
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "── turn #1");
+    await settle();
+    t.stdin.write("G");
+    await waitForFrame(t.lastFrame, "item 80 / 80");
+    expect(t.lastFrame()).toContain("answer 20");
+    // The last answer wraps to more lines than the pane has; they are all reachable.
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "▾ Assistant");
+    expect(t.lastFrame()).toContain("answer 20");
+    for (let i = 0; i < 12; i++) {
+      t.stdin.write(DOWN);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await waitForFrameGone(t.lastFrame, "▾ Assistant");
+    expect(t.lastFrame()).toContain("item 80 / 80");
+    expect(t.lastFrame()).toContain("long words");
+    t.unmount();
+  });
+
+  test("wide characters and old dates keep every list row on one line", async () => {
+    for (const columns of [60, 80, 110]) {
+      const t = start(columns, 24);
+      await goTo(t, "3", "sessions");
+      await writeUntil(t.stdin, "odd", t.lastFrame, "/ odd");
+      await waitForFrame(t.lastFrame, "日本語");
+      expectFits(t, columns, 24);
+      const lines = t.lastFrame().split("\n");
+      const rows = lines.flatMap((l, i) => (/\$\d.* 2025-11-15 \S/.test(l) ? [i] : []));
+      const top = rows[0] ?? 0;
+      expect(rows).toEqual([top, top + 1, top + 2]);
+      expect(lines.slice(top, top + 3).join("\n")).toContain("日本語");
+      t.unmount();
+    }
+  });
+});
+
+describe("App: 62x15", () => {
+  test("the heatmap and the calendar scroll to every weekday and the legend", async () => {
+    const t = start(62, 15);
+    await goTo(t, "5", "burn ·");
+    for (const [key, shows] of [
+      ["2", "heatmap ·"],
+      ["3", "calendar ·"],
+    ] as const) {
+      await writeUntil(t.stdin, key, t.lastFrame, shows);
+      await waitForFrame(t.lastFrame, "1–6 / 11");
+      await settle();
+      const top = t.lastFrame();
+      for (const day of ["Mon", "Tue", "Wed", "Thu"])
+        expect(top).toMatch(new RegExp(`^ ${day}\\b`, "m"));
+      expectFits(t, 62, 15);
+      t.stdin.write("G");
+      await waitForFrame(t.lastFrame, "6–11 / 11");
+      for (const seen of [" Fri", " Sat", " Sun", "busiest", "cc-analyzer v", "? help"])
+        expect(t.lastFrame()).toContain(seen);
+      expectFits(t, 62, 15);
+    }
+    t.unmount();
+  });
+
+  test("the export tab scrolls instead of printing rows over each other", async () => {
+    const t = start(62, 15);
+    await openById(t, "efront-0");
+    t.stdin.write("e");
+    await waitForFrame(t.lastFrame, "1–5 / 10");
+    expect(t.lastFrame()).toContain("Export session");
+    await settle();
+    t.stdin.write("G");
+    await waitForFrame(t.lastFrame, "press w to write");
+    expectFits(t, 62, 15);
+    t.unmount();
+  });
+});
+
+describe("App: sessions with nothing usual to show", () => {
+  test("a damaged session says lines were skipped", async () => {
+    const t = start();
+    await openById(t, "damaged");
+    await waitForFrame(t.lastFrame, "2 unreadable lines skipped");
+    expect(t.lastFrame()).toContain("1 turn ·");
+    expectFits(t, 80, 24);
+    t.unmount();
+  });
+
+  test("an empty session says so on the turns and transcript tabs", async () => {
+    const t = start();
+    await openById(t, "blank");
+    await waitForFrame(t.lastFrame, "holds no prompts");
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "transcript is empty");
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "holds no prompts");
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "type to filter");
+    t.unmount();
+  });
+
+  test("an orphan explains its cost, and its transcript claims no turn", async () => {
+    const t = start();
+    await goTo(t, "3", "sessions");
+    await writeUntil(t.stdin, "orphan", t.lastFrame, "1/42");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "no longer exists");
+    await settle();
+    expect(t.lastFrame()).toContain("2 calls");
+    t.stdin.write("t");
+    await waitForFrame(t.lastFrame, "not part of any turn");
+    expect(t.lastFrame()).not.toContain("turn #1");
+    t.unmount();
+  });
+
+  test("? is an ordinary character in the search box", async () => {
+    const t = start();
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open session by ID", { retryEvery: 300 });
+    t.stdin.write("a");
+    await waitForFrame(t.lastFrame, "❯ a█");
+    t.stdin.write("?");
+    await waitForFrame(t.lastFrame, "❯ a?█");
+    expect(t.lastFrame()).not.toContain("Keybindings");
+    t.unmount();
+  });
+
+  test("an empty index names the scanned directory and q quits", async () => {
+    const empty = openDb(":memory:");
+    const t = renderTerminal(<App db={empty} pricing={pricing} />, 200, 24);
+    await waitForFrame(t.lastFrame, "The index is empty");
+    expect(t.lastFrame()).toContain(claude.dir);
+    expect(t.lastFrame()).toContain("CLAUDE_CONFIG_DIR");
+    await new Promise((r) => setTimeout(r, 0)); // let the key handler attach
+    t.stdin.write("q");
+    await t.waitUntilExit();
+    empty.close();
+  });
+});

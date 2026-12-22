@@ -74,6 +74,19 @@ export function projectDisplayName(
   return projectAlias ?? projectPath ?? decodeProjectLabel(projectId);
 }
 
+/**
+ * Claude Code's encoding of a working directory into a project directory name.
+ * Lossy, so it only ever runs in this direction (see `decodeProjectLabel`).
+ */
+export function encodeProjectPath(path: string): string {
+  return path.replace(/[^a-zA-Z0-9]/g, "-");
+}
+
+/** Whether a project reference was typed as a filesystem path, not an id. */
+export function isPathRef(ref: string): boolean {
+  return /[\\/]/.test(ref) || ref === "." || ref === ".." || ref === "~";
+}
+
 /** What a user-supplied project reference resolved to. */
 export type ProjectRefMatch =
   | { status: "found"; id: string }
@@ -89,13 +102,32 @@ export type ProjectRefMatch =
  * rather than silently picking one — which is the whole reason storage identity
  * stopped being positional. Ids are compared case-sensitively; they come from
  * the filesystem.
+ *
+ * Project lists show paths, so an absolute path is accepted too: it is encoded
+ * the way Claude Code encodes it, which names the same directory. `knownPaths`
+ * (recorded working directory or shared alias → id) is the fallback for ids
+ * whose name encodes neither: an alias group's is a hash.
  */
-export function resolveProjectRef(ref: string, knownIds: readonly string[]): ProjectRefMatch {
+export function resolveProjectRef(
+  ref: string,
+  knownIds: readonly string[],
+  knownPaths: readonly { id: string; path: string }[] = [],
+): ProjectRefMatch {
   if (knownIds.includes(ref)) return { status: "found", id: ref };
-  const { slug, dirName } = projectIdParts(ref);
+  // The path form names the same directory once encoded.
+  const { slug, dirName } = projectIdParts(isPathRef(ref) ? encodeProjectPath(ref) : ref);
   // A qualified ref that missed the exact check names a root we don't have.
   if (slug !== null) return { status: "unknown" };
-  const candidates = knownIds.filter((id) => projectIdParts(id).dirName === dirName);
+  let candidates = knownIds.filter((id) => projectIdParts(id).dirName === dirName);
+  if (candidates.length === 0) {
+    candidates = [
+      ...new Set(
+        knownPaths
+          .filter((k) => k.path === ref || encodeProjectPath(k.path) === dirName)
+          .map((k) => k.id),
+      ),
+    ];
+  }
   if (candidates.length === 1) return { status: "found", id: candidates[0] as string };
   if (candidates.length > 1) return { status: "ambiguous", candidates };
   return { status: "unknown" };

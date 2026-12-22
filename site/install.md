@@ -15,7 +15,7 @@ lives under `$CC_ANALYZER_STATE_DIR`, then `$XDG_CONFIG_HOME/cc-analyzer`, then
 
 The installer detects your OS and architecture, downloads the matching binary
 from the [latest release](https://github.com/yorch/cc-analyzer/releases/latest),
-checks its checksum when the release publishes a manifest, and installs it.
+verifies its checksum, and installs it.
 
 ::: code-group
 
@@ -100,7 +100,7 @@ xattr -d com.apple.quarantine /usr/local/bin/cc-analyzer
 
 ### Verify the checksum
 
-The one-line installer checks automatically when `SHA256SUMS` is available. For a manual download, compare the
+The one-line installer checks this for you and installs nothing if it cannot. For a manual download, compare the
 binary's hash against the release `SHA256SUMS`:
 
 ```sh
@@ -224,7 +224,7 @@ cc-analyzer index                             # after any change
 
 ```sh
 cc-analyzer --claude-dir=/mnt/backup/.claude projects
-cc-analyzer --claude-dir=/mnt/backup/.claude sessions <projectId>
+cc-analyzer --claude-dir=/mnt/backup/.claude sessions <project>
 cc-analyzer --claude-dir=/mnt/backup/.claude analyze <session-id>
 cc-analyzer --claude-dir=/mnt/backup/.claude doctor <session-id>
 ```
@@ -339,8 +339,13 @@ Remove the binary and, optionally, cc-analyzer's local state:
 
 ```sh
 rm "$(command -v cc-analyzer)"
-rm -rf ~/.config/cc-analyzer   # pricing cache + session index (safe to delete)
+rm -rf ~/.config/cc-analyzer   # all cc-analyzer state (see below)
 ```
+
+That directory (or `CC_ANALYZER_STATE_DIR`) holds the pricing cache and session
+index, which are rebuilt on demand, and also your preferences (`prefs.json`) and
+this computer's archive identity (`archive-machine-id`). If you use the
+[session archive](/guide/archive) and plan to reinstall, keep those two files.
 
 Your Claude Code data in `~/.claude` — or any other directory you pointed
 cc-analyzer at — is never touched.

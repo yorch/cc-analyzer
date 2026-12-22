@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
-  ApiError,
   api,
   buildDigestMarkdown,
   CORRECTION_CAVEAT,
@@ -9,6 +8,8 @@ import {
   type CostDistribution,
   costFramingNote,
   costNoun,
+  errorText,
+  fillMonthGaps,
   formatDigestDelta,
   formatUSD,
   INDEXED_COST_CAVEAT,
@@ -16,9 +17,11 @@ import {
   type ModelRow,
   type MonthRow,
   type ProjectRow,
+  pctEstimated,
   type SessionRankRow,
-  type SessionWithProject,
+  type SessionSearchResult,
   type StatsResponse,
+  unpricedNote,
   type WeeklyDigest,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
@@ -31,22 +34,26 @@ import {
   usePointerIndex,
 } from "../chart-hover.tsx";
 import { copyText } from "../clipboard.ts";
-import { ExportPanel } from "../ExportPanel.tsx";
+import { ExportMenu } from "../ExportMenu.tsx";
 import { maxOf } from "../extent.ts";
-import { count, date, duration, tokens, usd } from "../format.ts";
+import { count, date, duration, plural, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
 import { MiniBar } from "../MiniBar.tsx";
+import { PathText } from "../PathText.tsx";
 import {
   digestKnownLabels,
   projectMatches,
   rootLabeller,
+  sessionProjectRow,
   shortRootLabeller,
 } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { Seg } from "../Seg.tsx";
+import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
-import { CHART_PAD, CHART_W, chartBox, YAxis } from "../trend-charts.tsx";
+import { sessionRefFromInput } from "../session-ref.ts";
+import { CHART_PAD, CHART_W, chartBox, useChartFrame, YAxis } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
@@ -99,7 +106,7 @@ export function Dashboard() {
     api
       .setCostBasis(next)
       .then(() => retry())
-      .catch((err) => setBasisError(String(err)))
+      .catch((err) => setBasisError(errorText(err)))
       .finally(() => setBasisPending(false));
   };
   const byMonth = data?.byMonth ?? [];
@@ -130,25 +137,37 @@ export function Dashboard() {
   const maxMonth = Math.max(1, ...byMonth.map((m) => m.cost));
   const totalIo = summary.inputTokens + summary.outputTokens;
   const totalCache = summary.cacheWriteTokens + summary.cacheReadTokens;
-  const pct = (summary.estimatedShare * 100).toFixed(0);
+  const share = summary.estimatedShare;
   const range =
     summary.firstDay && summary.lastDay ? `${summary.firstDay} → ${summary.lastDay}` : "—";
   const projectRows = pq ? projectSort.sorted : projectSort.sorted.slice(0, 15);
   const framingNote = costFramingNote(data.costBasis);
+  const unpriced = unpricedNote(summary.unpriced);
 
   return (
     <>
+      <h1 className="sr-only">Dashboard</h1>
+      <div className="page-actions">
+        <ExportMenu />
+      </div>
       <section className="hero">
         <div className="hero-main">
           {/* The basis never changes the number — only the noun for it. */}
           <div className="hero-label">Est. {costNoun(data.costBasis)} (API rates)</div>
           <div className="hero-figure">{usd(summary.cost)}</div>
           <div className="hero-sub">
-            <span className="est">{pct}% estimated</span> · {tokens(totalIo, totalCache)} tokens
+            <span className={share > 0 ? "est" : undefined}>{pctEstimated(share)} estimated</span> ·{" "}
+            {tokens(totalIo, totalCache)} tokens
           </div>
           <div className="hero-sub">
-            {range} · {count(summary.sessions)} sessions
+            {range} · {plural(summary.sessions, "session")}
           </div>
+          {unpriced && (
+            <div className="hero-sub">
+              <span className="est">{unpriced}</span> Run <code>cc-analyzer pricing update</code>,
+              then <code>cc-analyzer index</code>.
+            </div>
+          )}
           {framingNote && <div className="hero-sub">{framingNote}</div>}
           <div className="hero-sub">{INDEXED_COST_CAVEAT}</div>
           <div className="hero-sub cost-basis-control">
@@ -190,8 +209,6 @@ export function Dashboard() {
       <GlobalSearch />
 
       <WeeklyDigestCard costBasis={data.costBasis} />
-
-      <ExportPanel />
 
       <StatCards data={data} />
 
@@ -251,21 +268,23 @@ export function Dashboard() {
           <table>
             <thead>
               <tr>
+                <SortTh label="Project" col="project" sort={projectSort} />
                 <SortTh label="Cost" col="cost" sort={projectSort} className="num" />
                 <SortTh label="Tokens" col="tokens" sort={projectSort} className="num" />
                 <SortTh label="Sessions" col="sessions" sort={projectSort} className="num" />
-                <SortTh label="Project" col="project" sort={projectSort} />
               </tr>
             </thead>
             <tbody>
               {projectRows.map((p) => (
                 <tr key={p.projectId}>
+                  <td className="ident">
+                    <a href={link.project(p.projectId)}>
+                      <PathText path={projectLabel(p)} />
+                    </a>
+                  </td>
                   <td className="num">{usd(p.cost)}</td>
                   <td className="num">{tokens(p.ioTokens, p.cacheTokens)}</td>
                   <td className="num">{p.sessions}</td>
-                  <td>
-                    <a href={link.project(p.projectId)}>{projectLabel(p)}</a>
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -312,25 +331,21 @@ export function Dashboard() {
           <table>
             <thead>
               <tr>
+                <SortTh label="Title" col="title" sort={topSort} />
                 <SortTh label="Cost" col="cost" sort={topSort} className="num" />
                 <SortTh label="Tokens" col="tokens" sort={topSort} className="num" />
                 <SortTh label="Date" col="date" sort={topSort} />
-                <SortTh label="Title" col="title" sort={topSort} />
               </tr>
             </thead>
             <tbody>
               {topSort.sorted.map((t) => (
-                <tr key={`${t.sessionId}-${t.startTime}`}>
+                <tr key={`${link.sessionRow(t)}-${t.startTime}`}>
+                  <td className="ident">
+                    <SessionLink row={t} />
+                  </td>
                   <td className="num">{usd(t.cost)}</td>
                   <td className="num">{tokens(t.ioTokens, t.cacheTokens)}</td>
                   <td className="muted">{t.startTime ? date(t.startTime) : "—"}</td>
-                  <td>
-                    {t.sessionId ? (
-                      <a href={link.session(t.sessionId)}>{t.title ?? t.sessionId}</a>
-                    ) : (
-                      (t.title ?? "?")
-                    )}
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -342,28 +357,30 @@ export function Dashboard() {
         <section>
           <h2>Heuristically priced spend</h2>
           <p className="muted">
-            Projects whose totals lean on family-heuristic pricing (unknown model ids) — treat these
-            numbers as soft.
+            Projects with calls priced at a related model’s rate, because their own model’s price
+            isn’t known yet. Treat these numbers as soft.
           </p>
           <div className="tablewrap">
             <table>
               <thead>
                 <tr>
+                  <th>Project</th>
                   <th className="num">Estimated $</th>
                   <th className="num">Share</th>
                   <th className="num">Total $</th>
-                  <th>Project</th>
                 </tr>
               </thead>
               <tbody>
                 {data.estimatedByProject.map((r) => (
                   <tr key={r.projectId}>
+                    <td className="ident">
+                      <a href={link.project(r.projectId)}>
+                        <PathText path={estimatedLabel(r)} />
+                      </a>
+                    </td>
                     <td className="num">{usd(r.estimatedCost)}</td>
                     <td className="num">{(r.share * 100).toFixed(0)}%</td>
                     <td className="num">{usd(r.cost)}</td>
-                    <td>
-                      <a href={link.project(r.projectId)}>{estimatedLabel(r)}</a>
-                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -379,13 +396,15 @@ export function Dashboard() {
  * Monthly spend as bars. `rows` arrives in ascending `month` order (the
  * `spendByMonth` query's `ORDER BY month`) — the ramp this chart exists to
  * show only reads correctly chronologically, never re-sorted by the table
- * below. A discrete per-month total is a bar-chart quantity, not a line: with
+ * below. Months without sessions are drawn as empty slots, so the bars stay
+ * evenly spaced in time. A discrete per-month total is a bar-chart quantity, not a line: with
  * ~14 points a bar per month stays individually readable, which is why this
  * doesn't reuse the continuous `LineChart`.
  */
-function MonthBarChart({ rows }: { rows: MonthRow[] }) {
+function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
+  const rows = useMemo(() => fillMonthGaps(monthsWithSessions), [monthsWithSessions]);
   const n = rows.length;
-  const H = 160;
+  const { ref, scale, H } = useChartFrame(160);
   const max = maxOf(
     rows.map((r) => r.cost),
     1e-9,
@@ -403,6 +422,7 @@ function MonthBarChart({ rows }: { rows: MonthRow[] }) {
     <>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -411,7 +431,7 @@ function MonthBarChart({ rows }: { rows: MonthRow[] }) {
           {...bind}
         >
           <title>Spend by month</title>
-          <YAxis max={max} y={y} format={usd} />
+          <YAxis max={max} y={y} format={usd} scale={scale} />
           {rows.map((r, i) => {
             const h = r.cost > 0 ? Math.max((r.cost / max) * (H - CHART_PAD * 2), 1.5) : 0;
             const bx = CHART_PAD + i * slot + gap / 2;
@@ -543,13 +563,14 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
           />
           <Card
             label="Top project"
+            text
             value={topProject ? digestLabel(topProject) : "—"}
             sub={topProject ? usd(topProject.cost) : undefined}
           />
           <Card
             label="Corrections"
             value={`${(r.correctionShare * 100).toFixed(0)}%`}
-            sub={`${count(r.correctionTurns)} of ${count(r.turns)} turns`}
+            sub={`${count(r.correctionTurns)} of ${plural(r.turns, "turn")}`}
           />
         </div>
       )}
@@ -606,7 +627,9 @@ function StatCards({ data }: { data: StatsResponse }) {
         label="Subagent spend"
         value={usd(sc.cost)}
         sub={
-          sc.cost > 0 ? `${(sc.share * 100).toFixed(0)}% of total · ${count(sc.calls)} calls` : "—"
+          sc.cost > 0
+            ? `${(sc.share * 100).toFixed(0)}% of total · ${plural(sc.calls, "call")}`
+            : "—"
         }
       />
     </div>
@@ -618,7 +641,7 @@ function Distribution({ dist }: { dist: CostDistribution }) {
   return (
     <>
       <p className="muted">
-        {count(dist.sessions)} costed sessions · mean {usd(dist.mean)}
+        {plural(dist.sessions, "costed session")} · mean {usd(dist.mean)}
         {dist.topDecileShare !== null && (
           <>
             {" "}
@@ -634,44 +657,21 @@ function Distribution({ dist }: { dist: CostDistribution }) {
 
 function SessionIdSearch() {
   const [input, setInput] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const navigate = () => {
-    const trimmed = input.trim();
-    if (!trimmed) return;
-    setLoading(true);
-    setError(null);
-    // The server resolves both a session id and a .jsonl path on this route.
-    api
-      .session(trimmed)
-      .then((session) => {
-        const targetId = session.sessionId ?? trimmed;
-        window.location.hash = link.session(targetId);
-      })
-      .catch((err) => {
-        if (err instanceof ApiError && err.status === 404) {
-          setError(`Session not found: ${trimmed}`);
-        } else {
-          setError(
-            `Failed to resolve session: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      })
-      .finally(() => setLoading(false));
-  };
+  const ref = sessionRefFromInput(input);
 
   return (
     <section aria-labelledby="session-id-search-title">
       <h2 id="session-id-search-title">Open session by ID or path</h2>
       <p className="muted">
-        Enter a session UUID or a .jsonl file path to jump directly to that session.
+        Paste a session UUID, or the path of its .jsonl file, to go straight to that session.
       </p>
       <form
         className="session-id-form"
         onSubmit={(event) => {
           event.preventDefault();
-          navigate();
+          // Straight to the session page: it loads the session once, and says so
+          // when the id is unknown. Looking it up here first parsed it twice.
+          if (ref) window.location.hash = link.session(ref);
         }}
       >
         <SearchField
@@ -680,28 +680,39 @@ function SessionIdSearch() {
           value={input}
           onChange={setInput}
         />
-        <button type="submit" disabled={loading || !input.trim()}>
-          {loading ? "Resolving…" : "Open"}
+        <button type="submit" disabled={!ref}>
+          Open
         </button>
       </form>
-      {error && (
-        <p className="notice error-notice" role="alert">
-          {error}
-        </p>
-      )}
     </section>
   );
 }
 
+const NO_RESULTS: SessionSearchResult = { rows: [], total: 0 };
+
+/** How many sessions matched, and whether the list below is all of them. */
+function searchSummary({ rows, total }: SessionSearchResult): string {
+  if (total === rows.length) {
+    return `${plural(total, "session")} ${total === 1 ? "matches" : "match"} this search.`;
+  }
+  return total === undefined
+    ? `Showing the ${rows.length} most recent matches; there may be more. Add words to narrow it.`
+    : `Showing the ${rows.length} most recent of ${count(total)} matches. Add words to narrow it.`;
+}
+
 function GlobalSearch() {
   const [q, setQ] = useHashParam<string>("search", "");
-  const [results, setResults] = useState<SessionWithProject[]>([]);
+  const [found, setFound] = useState<SessionSearchResult>(NO_RESULTS);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [error, setError] = useState("");
+  const results = found.rows;
+  // Same labelling rule as the project tables: two roots can hold the same path.
+  const projectLabel = shortRootLabeller(results.map(sessionProjectRow), useProjects().data);
   const query = q.trim();
 
   useEffect(() => {
     if (query.length < 2) {
-      setResults([]);
+      setFound(NO_RESULTS);
       setStatus("idle");
       return;
     }
@@ -712,13 +723,14 @@ function GlobalSearch() {
         .searchSessions(query)
         .then((r) => {
           if (!cancelled) {
-            setResults(r);
+            setFound(r);
             setStatus("ready");
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (!cancelled) {
-            setResults([]);
+            setFound(NO_RESULTS);
+            setError(errorText(err));
             setStatus("error");
           }
         });
@@ -734,52 +746,54 @@ function GlobalSearch() {
       <h2>Search sessions</h2>
       <SearchField
         label="Search Sessions"
+        hideLabel
         placeholder="Search all sessions by title, id, or project…"
         value={q}
         onChange={setQ}
         describedBy="session-search-status"
       />
+      <div id="session-search-status" aria-live="polite">
+        {status === "loading" && <p className="muted">Searching…</p>}
+        {status === "ready" && results.length > 0 && (
+          <p className="muted">{searchSummary(found)}</p>
+        )}
+        {status === "ready" && results.length === 0 && (
+          <EmptyNotice>No sessions match this search.</EmptyNotice>
+        )}
+        {status === "error" && (
+          <p className="notice error-notice">
+            Search failed ({error}). Check that cc-analyzer serve is still running, then try again.
+          </p>
+        )}
+      </div>
       {results.length > 0 && (
         <div className="tablewrap">
           <table>
             <thead>
               <tr>
+                <th>Title</th>
+                <th>Project</th>
                 <th className="num">Cost</th>
                 <th className="num">Tokens</th>
-                <th>Project</th>
-                <th>Title</th>
               </tr>
             </thead>
             <tbody>
               {results.map((s) => (
                 <tr key={s.path}>
+                  <td className="ident">
+                    <SessionLink row={s} />
+                  </td>
+                  <td className="muted">
+                    {s.projectPath ? projectLabel(sessionProjectRow(s)) : "—"}
+                  </td>
                   <td className="num">{usd(s.cost)}</td>
                   <td className="num">{tokens(s.ioTokens, s.cacheTokens)}</td>
-                  <td className="muted">{s.projectPath ?? "—"}</td>
-                  <td>
-                    {s.sessionId ? (
-                      <a href={link.session(s.sessionId)}>{s.title ?? s.sessionId}</a>
-                    ) : (
-                      (s.title ?? "(untitled)")
-                    )}
-                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <div id="session-search-status" aria-live="polite">
-        {status === "loading" && <p className="muted">Searching…</p>}
-        {status === "ready" && results.length === 0 && (
-          <EmptyNotice>No sessions match this search.</EmptyNotice>
-        )}
-        {status === "error" && (
-          <p className="notice error-notice">
-            Search failed. Check the local server and try again.
-          </p>
-        )}
-      </div>
     </section>
   );
 }

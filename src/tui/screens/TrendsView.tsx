@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite";
-import { Box, Text, useInput } from "ink";
+import { Box, useInput } from "ink";
 import { useMemo, useState } from "react";
-import { formatCount, formatUSD, truncate } from "../../cli/format.ts";
+import { formatCount, formatUSD } from "../../cli/format.ts";
 import { activityHeatmap, type ModelDayRow, modelMixByDay, spendByDay } from "../../core/stats.ts";
 import {
   type DayRange,
+  fillDailyGaps,
   fitGranularity,
   INDEXED_COST_CAVEAT,
   weeklySeries,
@@ -21,6 +22,10 @@ import {
   sparkline,
   WEEKDAY_LABELS,
 } from "../charts.ts";
+import { ScrollView } from "../components/ScrollView.tsx";
+import { Text } from "../components/Text.tsx";
+import { shellBodyRows } from "../shell/AppShell.tsx";
+import { padCells, truncate } from "../text.ts";
 import { palette, role, selection } from "../theme.ts";
 
 type Panel = "burn" | "heatmap" | "calendar" | "models";
@@ -81,10 +86,11 @@ interface Props {
 const fmt = (metric: BurnMetric | HeatMetric, v: number): string =>
   metric === "cost" ? formatUSD(v) : formatCount(Math.round(v));
 
-/** Trends: a three-panel dashboard of time-series charts (burn, activity
- * heatmap, and contribution calendar). */
+/** Trends: a four-panel dashboard of time-series charts (burn, activity
+ * heatmap, contribution calendar, and per-model spend). */
 export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
-  const daily = useMemo(() => spendByDay(db), [db]);
+  // Quiet days included, so the density fit below counts what the chart draws.
+  const daily = useMemo(() => fillDailyGaps(spendByDay(db)), [db]);
   const heat = useMemo(() => activityHeatmap(db), [db]);
   const modelMix = useMemo(() => modelMixByDay(db), [db]);
 
@@ -136,7 +142,7 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
 
   return (
     <Box flexDirection="column">
-      <Box>
+      <Text wrap="truncate-end">
         {PANELS.map((p) => (
           <Text key={p} {...(p === panel ? selection(true) : { color: role.muted })}>
             {" "}
@@ -144,7 +150,7 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
           </Text>
         ))}
         <Text color={role.muted}> tab · 1/2/3/4 · esc menu</Text>
-      </Box>
+      </Text>
       <Box marginTop={1} flexDirection="column">
         {panel === "burn" ? (
           <BurnPanel
@@ -154,12 +160,18 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
             columns={columns}
             rows={rows}
           />
-        ) : panel === "heatmap" ? (
-          <HeatPanel cells={heat} metric={heatMetric} />
-        ) : panel === "calendar" ? (
-          <CalendarPanel daily={daily} metric={calMetric} columns={columns} />
         ) : (
-          <ModelsPanel mix={modelMix} columns={columns} />
+          // The burn chart shrinks to the terminal. These do not (seven weekdays,
+          // a caveat that wraps), so a short terminal scrolls them.
+          <ScrollView key={panel} height={shellBodyRows(rows) - 2} isActive={isActive}>
+            {panel === "heatmap" ? (
+              <HeatPanel cells={heat} metric={heatMetric} />
+            ) : panel === "calendar" ? (
+              <CalendarPanel daily={daily} metric={calMetric} columns={columns} />
+            ) : (
+              <ModelsPanel mix={modelMix} columns={columns} />
+            )}
+          </ScrollView>
         )}
       </Box>
     </Box>
@@ -226,7 +238,7 @@ function ModelsPanel({ mix, columns }: { mix: ModelDayRow[]; columns: number }) 
       <Box marginTop={1} flexDirection="column">
         {rows.map((m) => (
           <Text key={m.model}>
-            <Text color={role.body}>{truncate(m.model, nameW).padEnd(nameW)} </Text>
+            <Text color={role.body}>{padCells(truncate(m.model, nameW), nameW)} </Text>
             <Text color={palette.amber}>{sparkline(m.weekly, sparkW, ceiling).padEnd(sparkW)}</Text>
             <Text color={role.cost}>{formatUSD(m.total).padStart(10)}</Text>
             <Text color={role.muted}>

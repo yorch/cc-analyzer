@@ -1,10 +1,14 @@
 import {
   type ContentBlock,
+  contentBlocks,
   isRealPrompt,
   isUsableAssistant,
   isUsableUser,
+  machineRecordLabel,
   type SessionEvent,
+  textOf,
 } from "./events.ts";
+import { resultToText } from "./steps.ts";
 
 export type TranscriptRole = "user" | "assistant" | "system";
 export type TranscriptKind = "prompt" | "text" | "thinking" | "tool_use" | "tool_result";
@@ -25,24 +29,6 @@ export interface TranscriptItem {
 const isAssistant = isUsableAssistant;
 const isUser = isUsableUser;
 
-/** Normalize a tool_result `content` (string | blocks) into readable text. */
-function contentToText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((b) => {
-        if (typeof b === "string") return b;
-        const block = b as { type?: string; text?: string };
-        if (block.type === "text") return block.text ?? "";
-        if (block.type === "image") return "[image]";
-        return block.text ?? "";
-      })
-      .join("\n");
-  }
-  if (content && typeof content === "object") return JSON.stringify(content);
-  return "";
-}
-
 /**
  * Flatten a session's events into a linear, human-readable transcript. Shared by
  * the TUI and web transcript readers. Turn numbering follows genuine prompts.
@@ -61,12 +47,19 @@ export function buildTranscript(events: SessionEvent[]): TranscriptItem[] {
       const content = event.message.content;
       // Post-compaction summaries are machine-written, not prompts (see
       // isRealPrompt) — keep them readable but clearly labeled as system.
-      if (event.isCompactSummary === true) {
+      // Same for local commands, their output, and task notifications.
+      const machineLabel =
+        event.isCompactSummary === true
+          ? "Compaction summary"
+          : event.isMeta === true || event.isSidechain === true
+            ? undefined
+            : machineRecordLabel(event);
+      if (machineLabel !== undefined) {
         push({
           role: "system",
           kind: "text",
-          label: "Compaction summary",
-          body: typeof content === "string" ? content : contentToText(content),
+          label: machineLabel,
+          body: resultToText(content),
           timestamp: event.timestamp,
         });
         continue;
@@ -77,41 +70,34 @@ export function buildTranscript(events: SessionEvent[]): TranscriptItem[] {
           role: "user",
           kind: "prompt",
           label: "You",
-          body: typeof content === "string" ? content : contentToText(content),
+          body: resultToText(content),
           timestamp: event.timestamp,
         });
         continue;
       }
       // tool_result carrier
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          const b = block as ContentBlock & {
-            tool_use_id?: string;
-            content?: unknown;
-            is_error?: boolean;
-          };
-          if (b.type === "tool_result") {
-            push({
-              role: "user",
-              kind: "tool_result",
-              label: b.is_error ? "result (error)" : "result",
-              body: contentToText(b.content),
-              isError: b.is_error === true,
-              timestamp: event.timestamp,
-            });
-          }
-        }
+      for (const block of contentBlocks(content)) {
+        const b = block as ContentBlock & { content?: unknown; is_error?: boolean };
+        if (b.type !== "tool_result") continue;
+        push({
+          role: "user",
+          kind: "tool_result",
+          label: b.is_error ? "result (error)" : "result",
+          body: resultToText(b.content),
+          isError: b.is_error === true,
+          timestamp: event.timestamp,
+        });
       }
       continue;
     }
 
     if (isAssistant(event)) {
-      const blocks = Array.isArray(event.message.content) ? event.message.content : [];
-      for (const block of blocks) {
-        const b = block as ContentBlock & {
-          text?: string;
-          thinking?: string;
-          name?: string;
+      for (const block of contentBlocks(event.message.content)) {
+        const b = block as {
+          type: string;
+          text?: unknown;
+          thinking?: unknown;
+          name?: unknown;
           input?: unknown;
         };
         if (b.type === "text") {
@@ -119,7 +105,7 @@ export function buildTranscript(events: SessionEvent[]): TranscriptItem[] {
             role: "assistant",
             kind: "text",
             label: "Assistant",
-            body: b.text ?? "",
+            body: textOf(b.text),
             timestamp: event.timestamp,
           });
         } else if (b.type === "thinking") {
@@ -127,15 +113,15 @@ export function buildTranscript(events: SessionEvent[]): TranscriptItem[] {
             role: "assistant",
             kind: "thinking",
             label: "thinking",
-            body: b.thinking ?? "",
+            body: textOf(b.thinking),
             timestamp: event.timestamp,
           });
         } else if (b.type === "tool_use") {
           push({
             role: "assistant",
             kind: "tool_use",
-            label: b.name ?? "tool",
-            body: typeof b.input === "string" ? b.input : JSON.stringify(b.input, null, 2),
+            label: textOf(b.name) || "tool",
+            body: typeof b.input === "string" ? b.input : JSON.stringify(b.input ?? null, null, 2),
             timestamp: event.timestamp,
           });
         }

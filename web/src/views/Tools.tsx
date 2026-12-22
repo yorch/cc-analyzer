@@ -31,7 +31,7 @@ import {
 } from "../chart-hover.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { maxOf, minOf } from "../extent.ts";
-import { count, shortPath, usd } from "../format.ts";
+import { count, distinctTails, plural, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
 import { projectMatches, shortRootLabeller } from "../project-label.ts";
 import { useHashParam } from "../router.ts";
@@ -156,10 +156,10 @@ function SkillDetail({ skill }: { skill: SkillUsageRow }) {
   );
 }
 
-function SkillsTable({ skills }: { skills: SkillUsageRow[] }) {
+function SkillsTable({ skills, empty }: { skills: SkillUsageRow[]; empty: string }) {
   const sort = useSort(skills, SKILL_SORT, "invocations");
   const [selected, setSelected] = useHashParam<string>("skill", "");
-  if (skills.length === 0) return <EmptyNotice>No skills match this filter.</EmptyNotice>;
+  if (skills.length === 0) return <EmptyNotice>{empty}</EmptyNotice>;
   const sel = skills.find((s) => s.name === selected) ?? sort.sorted[0];
   return (
     <>
@@ -208,9 +208,9 @@ function SkillsTable({ skills }: { skills: SkillUsageRow[] }) {
   );
 }
 
-function ToolsTable({ tools }: { tools: ToolUsageRow[] }) {
+function ToolsTable({ tools, empty }: { tools: ToolUsageRow[]; empty: string }) {
   const sort = useSort(tools, TOOL_SORT, "uses");
-  if (tools.length === 0) return <EmptyNotice>No tools match this filter.</EmptyNotice>;
+  if (tools.length === 0) return <EmptyNotice>{empty}</EmptyNotice>;
   return (
     <div className="tablewrap">
       <table>
@@ -241,9 +241,9 @@ function ToolsTable({ tools }: { tools: ToolUsageRow[] }) {
   );
 }
 
-function NameTable({ label, rows }: { label: string; rows: NameUsageRow[] }) {
+function NameTable({ label, rows, empty }: { label: string; rows: NameUsageRow[]; empty: string }) {
   const sort = useSort(rows, NAME_SORT, "sessions");
-  if (rows.length === 0) return <EmptyNotice>No subagents match this filter.</EmptyNotice>;
+  if (rows.length === 0) return <EmptyNotice>{empty}</EmptyNotice>;
   return (
     <div className="tablewrap">
       <table>
@@ -274,9 +274,9 @@ const BASH_SORT: Accessors<BashCommandRow> = {
   sessions: (b) => b.sessions,
 };
 
-function BashTable({ rows }: { rows: BashCommandRow[] }) {
+function BashTable({ rows, empty }: { rows: BashCommandRow[]; empty: string }) {
   const sort = useSort(rows, BASH_SORT, "uses");
-  if (rows.length === 0) return <EmptyNotice>No shell commands match this filter.</EmptyNotice>;
+  if (rows.length === 0) return <EmptyNotice>{empty}</EmptyNotice>;
   return (
     <div className="tablewrap">
       <table>
@@ -314,7 +314,7 @@ function DepthPanel({ depth }: { depth: TurnDepthStats }) {
   return (
     <>
       <p className="muted">
-        {count(depth.turns)} turns · avg {depth.avgDepth.toFixed(1)} API calls/turn · deepest{" "}
+        {plural(depth.turns, "turn")} · avg {depth.avgDepth.toFixed(1)} API calls/turn · deepest{" "}
         {depth.maxDepth}
         {trend.length >= 2 &&
           ` · ${trend[0]?.avgDepth.toFixed(1)} → ${trend[trend.length - 1]?.avgDepth.toFixed(1)} avg over ${trend.length} months`}
@@ -324,8 +324,27 @@ function DepthPanel({ depth }: { depth: TurnDepthStats }) {
   );
 }
 
-/** Two-column facts table for small rollups (modes, stop reasons, versions…). */
-function FactsTable({ head, rows }: { head: string[]; rows: (string | number)[][] }) {
+/** The first cell of a facts row, when its text is abbreviated: `title` carries
+ *  the full value and keys the row. */
+interface AbbreviatedCell {
+  text: string;
+  title: string;
+}
+type FactsCell = string | number | AbbreviatedCell;
+const cellTitle = (c: FactsCell | undefined) => (typeof c === "object" ? c.title : undefined);
+
+/** Facts table for small rollups (modes, stop reasons, versions…). With `empty`,
+ *  no rows shows that sentence instead of a bare header. */
+function FactsTable({
+  head,
+  rows,
+  empty,
+}: {
+  head: string[];
+  rows: FactsCell[][];
+  empty?: string;
+}) {
+  if (rows.length === 0 && empty) return <EmptyNotice>{empty}</EmptyNotice>;
   return (
     <div className="tablewrap">
       <table>
@@ -340,11 +359,11 @@ function FactsTable({ head, rows }: { head: string[]; rows: (string | number)[][
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={String(r[0])}>
+            <tr key={cellTitle(r[0]) ?? String(r[0])}>
               {r.map((c, i) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: fixed small column count
-                <td key={i} className={i === 0 ? undefined : "num"}>
-                  {c}
+                <td key={i} className={i === 0 ? "ident" : "num"} title={cellTitle(c)}>
+                  {typeof c === "object" ? c.text : c}
                 </td>
               ))}
             </tr>
@@ -441,7 +460,7 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
     <>
       <p className="muted">
         <strong>{share(1 - s.unparsedShare)}</strong> of {count(s.lines)} indexed lines fully parsed
-        across {count(s.sessions)} sessions · {count(s.parseErrors)} unreadable ·{" "}
+        across {plural(s.sessions, "session")} · {count(s.parseErrors)} unreadable ·{" "}
         {count(s.unknownEvents)} kept as unknown events
       </p>
       {rows.length > 0 && (
@@ -509,7 +528,10 @@ function PluginsTable({ rows }: { rows: PluginUsageRow[] }) {
           <tbody>
             {sort.sorted.map((p) => (
               <tr key={p.plugin}>
-                <td>{p.plugin}</td>
+                <td>
+                  {p.plugin}
+                  {p.disabled && <span className="muted"> (disabled)</span>}
+                </td>
                 <td className="num">
                   {p.skillsUsed}/{p.skillsShipped}
                 </td>
@@ -595,9 +617,11 @@ function SetupAuditBody({ audit, query }: { audit: SetupAudit; query: string }) 
       <PluginsTable rows={audit.plugins} />
       {findings.length === 0 ? (
         <EmptyNotice>
-          {audit.findings.length === 0
-            ? "Everything installed is in use, and nothing crossed a threshold."
-            : "No findings match this filter."}
+          {audit.findings.length > 0
+            ? "No findings match this filter."
+            : c.skills + c.agents + c.plugins + c.mcpServers === 0
+              ? "No skills, subagents, plugins or MCP servers are installed, so there is nothing to check."
+              : "Everything installed is in use, and nothing crossed a threshold."}
         </EmptyNotice>
       ) : (
         <DiagnosticList items={findings} keyOf={(f) => `${f.code}:${f.subject}`} />
@@ -619,13 +643,14 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
   const rereadRows = q
     ? th.topRereadFiles.filter((row) => row.file.toLowerCase().includes(q))
     : th.topRereadFiles;
+  const rereadNames = distinctTails(rereadRows.map((row) => row.file));
   return (
     <>
       <p className="muted">
         Test runs:{" "}
         {t.runs > 0 ? (
           <>
-            <strong>{count(t.runs)}</strong> across {count(t.sessions)} sessions ·{" "}
+            <strong>{count(t.runs)}</strong> across {plural(t.sessions, "session")} ·{" "}
             {(t.failureRate * 100).toFixed(0)}% failed
           </>
         ) : (
@@ -634,8 +659,8 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         {" · "}Tool-call churn:{" "}
         {r.total > 0 ? (
           <>
-            <strong>{count(r.total)}</strong> repeated identical calls in {count(r.sessions)}{" "}
-            sessions
+            <strong>{count(r.total)}</strong> repeated identical {r.total === 1 ? "call" : "calls"}{" "}
+            in {plural(r.sessions, "session")}
           </>
         ) : (
           "none"
@@ -663,7 +688,8 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         Edit-test loops:{" "}
         {th.testThrashSessions > 0 ? (
           <>
-            <strong>{count(th.testThrashSessions)}</strong> sessions hit 3+ consecutive failing test
+            <strong>{count(th.testThrashSessions)}</strong>{" "}
+            {th.testThrashSessions === 1 ? "session" : "sessions"} hit 3+ consecutive failing test
             runs (worst streak: {count(th.worstTestFailStreak)})
           </>
         ) : (
@@ -672,8 +698,8 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         {" · "}Redundant reads (3rd+ read of a file on one chain):{" "}
         {th.redundantReads > 0 ? (
           <>
-            <strong>{count(th.redundantReads)}</strong> across {count(th.rereadSessions)} sessions
-            with 4 or more
+            <strong>{count(th.redundantReads)}</strong> across{" "}
+            {plural(th.rereadSessions, "session")} with 4 or more
           </>
         ) : (
           "none"
@@ -683,7 +709,10 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         <>
           <FactsTable
             head={["Most re-read file", "Sessions"]}
-            rows={rereadRows.map((row) => [shortPath(row.file), count(row.sessions)])}
+            rows={rereadRows.map((row, i) => [
+              { text: rereadNames[i] ?? row.file, title: row.file },
+              count(row.sessions),
+            ])}
           />
           <p className="muted">
             Every re-read pays the whole file into context again — hot reference files belong in a
@@ -696,8 +725,8 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         Correction turns:{" "}
         {co.correctionTurns > 0 ? (
           <>
-            <strong>{count(co.correctionTurns)}</strong> of {count(co.turns)} turns (
-            {(co.correctionShare * 100).toFixed(0)}%) across {count(co.sessions)} sessions
+            <strong>{count(co.correctionTurns)}</strong> of {plural(co.turns, "turn")} (
+            {(co.correctionShare * 100).toFixed(0)}%) across {plural(co.sessions, "session")}
           </>
         ) : (
           "none detected"
@@ -747,6 +776,8 @@ export function Tools() {
         .toLowerCase()
         .includes(q),
     );
+  const empty = (what: string) =>
+    q ? `No ${what} match this filter.` : `No ${what} recorded in the indexed sessions.`;
   // Filtered before the row cap, so "showing 15 of N" counts what the filter
   // actually matched rather than the whole table.
   const scLabel = shortRootLabeller(sc.byProject, known);
@@ -776,9 +807,15 @@ export function Tools() {
       {view === "tools" && (
         <ViewPanel id="analytics" view={view}>
           <h2 className="section-h">Tools · by invocations, with error rate</h2>
-          <ToolsTable tools={data.tools.filter((row) => matches(row.tool))} />
+          <ToolsTable
+            tools={data.tools.filter((row) => matches(row.tool))}
+            empty={empty("tools")}
+          />
           <h2 className="section-h">Shell commands · what Bash actually runs</h2>
-          <BashTable rows={data.bash.filter((row) => matches(row.command))} />
+          <BashTable
+            rows={data.bash.filter((row) => matches(row.command))}
+            empty={empty("shell commands")}
+          />
         </ViewPanel>
       )}
 
@@ -801,14 +838,21 @@ export function Tools() {
       {view === "skills" && (
         <ViewPanel id="analytics" view={view}>
           <h2 className="section-h">Skills · invocations, reach, reliability &amp; cost</h2>
-          <SkillsTable skills={data.skills.filter((row) => matches(row.name))} />
+          <SkillsTable
+            skills={data.skills.filter((row) => matches(row.name))}
+            empty={empty("skills")}
+          />
         </ViewPanel>
       )}
 
       {view === "agents" && (
         <ViewPanel id="analytics" view={view}>
           <h2 className="section-h">Subagents · by sessions</h2>
-          <NameTable label="Subagent" rows={data.subagents.filter((row) => matches(row.name))} />
+          <NameTable
+            label="Subagent"
+            rows={data.subagents.filter((row) => matches(row.name))}
+            empty={empty("subagents")}
+          />
           {sc.summary.cost > 0 && (
             <>
               <p className="muted">
@@ -818,6 +862,7 @@ export function Tools() {
               </p>
               <FactsTable
                 head={["Project", "Subagent $", "Share", "Total $"]}
+                empty={empty("projects")}
                 rows={sc.byProject
                   .filter((row) => projectMatches(q, row, scLabel(row)))
                   .map((p) => [
@@ -835,11 +880,13 @@ export function Tools() {
           ) : (
             <>
               <p className="muted">
-                {count(wt.summary.searches)} searches · {count(wt.summary.fetches)} fetches ·{" "}
-                {count(wt.summary.sessions)} sessions
+                {plural(wt.summary.searches, "search", "searches")} ·{" "}
+                {plural(wt.summary.fetches, "fetch", "fetches")} ·{" "}
+                {plural(wt.summary.sessions, "session")}
               </p>
               <FactsTable
                 head={["Project", "Searches", "Fetches"]}
+                empty={empty("projects")}
                 rows={wt.byProject
                   .filter((row) => projectMatches(q, row, wtLabel(row)))
                   .map((p) => [wtLabel(p), count(p.searches), count(p.fetches)])}
@@ -860,6 +907,7 @@ export function Tools() {
           <h2 className="section-h">Permission modes · how turns run</h2>
           <FactsTable
             head={["Mode", "Turns", "Sessions", "Avg $/session"]}
+            empty={empty("permission modes")}
             rows={data.permissionModes
               .filter((row) => matches(row.mode))
               .map((m) => [m.mode, count(m.turns), count(m.sessions), usd(m.avgCostPerSession)])}
@@ -871,6 +919,7 @@ export function Tools() {
           <h2 className="section-h">Stop reasons · how API calls end</h2>
           <FactsTable
             head={["Reason", "Calls", "Sessions"]}
+            empty={empty("stop reasons")}
             rows={data.stopReasons
               .filter((row) => matches(row.reason))
               .map((r) => [r.reason, count(r.count), count(r.sessions)])}
@@ -878,6 +927,7 @@ export function Tools() {
           <h2 className="section-h">Claude Code versions</h2>
           <FactsTable
             head={["Version", "Sessions", "First seen", "Last seen"]}
+            empty={empty("versions")}
             rows={versionRows
               .slice(0, VERSION_ROW_LIMIT)
               .map((v) => [v.version, count(v.sessions), v.firstDay ?? "—", v.lastDay ?? "—"])}
@@ -892,6 +942,7 @@ export function Tools() {
           <h2 className="section-h">Git branches · by sessions</h2>
           <FactsTable
             head={["Branch", "Sessions", "Session $"]}
+            empty={empty("branches")}
             rows={branchRows
               .slice(0, BRANCH_ROW_LIMIT)
               .map((b) => [b.branch, count(b.sessions), usd(b.cost)])}

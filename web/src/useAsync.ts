@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { errorText } from "./api-error.ts";
 import { cachedFetch, invalidate, peek } from "./cache.ts";
 
 export interface AsyncState<T> {
@@ -54,7 +55,7 @@ export function useAsync<T>(
       },
       (err) => {
         if (controller.signal.aborted) return;
-        setState({ data: null, error: String(err), errorCause: err, refreshing: false });
+        setState({ data: null, error: errorText(err), errorCause: err, refreshing: false });
       },
     );
     return () => controller.abort();

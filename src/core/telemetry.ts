@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { indexDbPath, telemetryConfigPath } from "./paths.ts";
 import { isCompiledBinary } from "./runtime.ts";
+import { writeStateFile } from "./state-files.ts";
 import { VERSION } from "./version.ts";
 
 /**
@@ -31,20 +31,27 @@ interface TelemetryConfig {
   noticeShown?: boolean;
 }
 
-function readConfig(): TelemetryConfig {
+/** The persisted config; `null` when the file exists but cannot be understood. */
+function readConfig(): TelemetryConfig | null {
   try {
-    return JSON.parse(readFileSync(telemetryConfigPath(), "utf8")) as TelemetryConfig;
-  } catch {
-    return {};
+    const parsed: unknown = JSON.parse(readFileSync(telemetryConfigPath(), "utf8"));
+    return typeof parsed === "object" && parsed !== null ? (parsed as TelemetryConfig) : null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : null;
   }
 }
 
 function writeConfig(cfg: TelemetryConfig): void {
+  writeStateFile(telemetryConfigPath(), JSON.stringify(cfg, null, 2));
+}
+
+/** Best-effort variant for the first-run notice: a read-only state dir just means it shows again. */
+function rememberConfig(cfg: TelemetryConfig): boolean {
   try {
-    mkdirSync(dirname(telemetryConfigPath()), { recursive: true });
-    writeFileSync(telemetryConfigPath(), JSON.stringify(cfg, null, 2));
+    writeConfig(cfg);
+    return true;
   } catch {
-    // Best-effort: a read-only state dir just means the setting isn't persisted.
+    return false;
   }
 }
 
@@ -71,7 +78,15 @@ export function telemetryStatus(): { enabled: boolean; reason: string } {
   if (process.env.CI) {
     return { enabled: false, reason: "disabled in CI" };
   }
-  if (readConfig().enabled === false) {
+  const cfg = readConfig();
+  if (cfg === null) {
+    // The file may have held an opt-out we can no longer read: do not send.
+    return {
+      enabled: false,
+      reason: `disabled because ${telemetryConfigPath()} is damaged (run \`cc-analyzer telemetry on|off\`)`,
+    };
+  }
+  if (cfg.enabled === false) {
     return { enabled: false, reason: "disabled via `cc-analyzer telemetry off`" };
   }
   return { enabled: true, reason: "enabled (opt-out; disable with CC_ANALYZER_TELEMETRY=0)" };
@@ -81,7 +96,7 @@ export function isTelemetryEnabled(): boolean {
   return telemetryStatus().enabled;
 }
 
-/** Persist the on/off setting (used by the `telemetry on|off` subcommand). */
+/** Persist the on/off setting (used by the `telemetry on|off` subcommand). Throws when it cannot be saved. */
 export function setTelemetryEnabled(enabled: boolean): void {
   writeConfig({ ...readConfig(), enabled });
 }
@@ -114,7 +129,7 @@ export async function readPromptAnswer(
  *  telemetry for this and future runs; any other answer keeps it enabled. */
 export async function maybeShowFirstRunNotice(opts?: { json?: boolean }): Promise<void> {
   if (!isTelemetryEnabled()) return;
-  const cfg = readConfig();
+  const cfg = readConfig() ?? {};
   if (cfg.noticeShown) return;
   const isInteractive =
     process.stdin.isTTY === true &&
@@ -123,7 +138,7 @@ export async function maybeShowFirstRunNotice(opts?: { json?: boolean }): Promis
     opts?.json !== true;
   if (!isInteractive) {
     process.stderr.write(NOTICE);
-    writeConfig({ ...cfg, noticeShown: true });
+    rememberConfig({ ...cfg, noticeShown: true });
     return;
   }
   process.stderr.write(NOTICE);
@@ -131,11 +146,14 @@ export async function maybeShowFirstRunNotice(opts?: { json?: boolean }): Promis
   const normalized = (answer ?? "").trim().toLowerCase();
   const wantsOff = normalized === "y" || normalized === "yes";
   if (wantsOff) {
-    writeConfig({ ...cfg, enabled: false, noticeShown: true });
-    process.stderr.write("Telemetry disabled. Enable anytime with: cc-analyzer telemetry on\n");
+    process.stderr.write(
+      rememberConfig({ ...cfg, enabled: false, noticeShown: true })
+        ? "Telemetry disabled. Enable anytime with: cc-analyzer telemetry on\n"
+        : "Could not save the setting; set CC_ANALYZER_TELEMETRY=0 to keep telemetry off.\n",
+    );
   } else {
     if (answer === null) process.stderr.write("\n");
-    writeConfig({ ...cfg, noticeShown: true });
+    rememberConfig({ ...cfg, noticeShown: true });
     process.stderr.write(
       "Telemetry remains enabled. Disable anytime with: CC_ANALYZER_TELEMETRY=0 or cc-analyzer telemetry off\n",
     );

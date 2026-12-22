@@ -31,6 +31,7 @@ describe("inspectSessionHealth", () => {
       events: 2,
       parseErrors: 0,
       unknownEvents: 0,
+      bookkeepingEvents: 0,
       findings: [],
     });
   });
@@ -54,7 +55,7 @@ describe("inspectSessionHealth", () => {
     const report = inspectSessionHealth(
       [user("u1", null), assistant("a1", "u1"), { type: "future-event" }],
       [],
-      { lines: 3, parseErrors: 0, unknownEvents: 1 },
+      { lines: 3, parseErrors: 0, unknownEvents: 1, bookkeepingEvents: 0 },
     );
     expect(report.status).toBe("warning");
     expect(report.unknownEvents).toBe(1);
@@ -122,4 +123,26 @@ describe("inspectSessionHealth", () => {
     expect(report.status).toBe("damaged");
     expect(report.findings.map((finding) => finding.code)).toEqual(["empty-session"]);
   });
+});
+
+test("bookkeeping records and a trailing /exit leave a session healthy", () => {
+  const events = [
+    user("u1", null),
+    assistant("a1", "u1"),
+    {
+      type: "user",
+      uuid: "u2",
+      parentUuid: "a1",
+      sessionId: "s",
+      message: { role: "user", content: "<command-name>/exit</command-name>" },
+    } as unknown as SessionEvent,
+  ];
+  const report = inspectSessionHealth(events, [], {
+    lines: 9,
+    parseErrors: 0,
+    unknownEvents: 0,
+    bookkeepingEvents: 6,
+  });
+  expect(report.status).toBe("healthy");
+  expect(report.bookkeepingEvents).toBe(6);
 });

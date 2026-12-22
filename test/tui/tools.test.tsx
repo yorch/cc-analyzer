@@ -2,9 +2,13 @@ import type { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { render } from "ink-testing-library";
 import { openDb } from "../../src/core/db.ts";
+import { SKILL_COST_CAVEAT } from "../../src/core/stats-types.ts";
+import { App } from "../../src/tui/App.tsx";
 import { ToolsView } from "../../src/tui/screens/ToolsView.tsx";
+import { samplePricing as pricing } from "../helpers/pricing.ts";
 import { insertSession } from "../helpers/sessions.ts";
-import { waitForFrame } from "../helpers/tui.ts";
+import { renderTerminal } from "../helpers/terminal.ts";
+import { waitForFrame, writeUntil } from "../helpers/tui.ts";
 
 function insert(
   db: Database,
@@ -60,7 +64,7 @@ describe("ToolsView", () => {
 
   test("s cycles the sort; 2/3 switch to skills/subagents", async () => {
     const { stdin, lastFrame, unmount } = render(
-      <ToolsView db={db} columns={120} rows={30} isActive onBack={noop} />,
+      <ToolsView db={db} columns={100} rows={30} isActive onBack={noop} />,
     );
     expect(lastFrame() ?? "").toContain("sort: uses");
     stdin.write("s"); // uses → errors
@@ -86,6 +90,37 @@ describe("ToolsView", () => {
     expect(frame).toContain("SUBAGENT");
     expect(frame).toContain("general-purpose");
     unmount();
+  });
+
+  test("on a short terminal the skill caveat scrolls into view below the skills", async () => {
+    const t = renderTerminal(<App db={db} pricing={pricing} />, 62, 15);
+    await writeUntil(t.stdin, "\u001b", t.lastFrame, "switch view", { retryEvery: 300 });
+    t.stdin.write("6");
+    await waitForFrame(t.lastFrame, "TOOL");
+    await writeUntil(t.stdin, "2", t.lastFrame, "TURN $");
+    await waitForFrame(t.lastFrame, "what the $ columns mean");
+    expect(t.lastFrame()).toContain("› brainstor…");
+    const seen: string[] = [];
+    const collect = () => {
+      const lines = t.lastFrame().split("\n");
+      expect(lines.length).toBeLessThanOrEqual(15);
+      expect(t.lastFrame()).toContain("SKILL"); // the titles stay put
+      expect(t.lastFrame()).toContain("? help");
+      for (const l of lines.map((line) => line.trim())) if (!seen.includes(l)) seen.push(l);
+    };
+    collect();
+    for (let i = 0; i < 6; i++) {
+      t.stdin.write("j");
+      await new Promise((r) => setTimeout(r, 20));
+      collect();
+    }
+    expect(seen.join(" ").replace(/ +/g, " ")).toContain(SKILL_COST_CAVEAT.split(". ")[1] ?? "?");
+    for (const word of SKILL_COST_CAVEAT.split(" ")) expect(seen.join(" ")).toContain(word);
+    t.stdin.write("g");
+    await waitForFrame(t.lastFrame, "› brainstor…");
+    t.stdin.write("G");
+    await waitForFrame(t.lastFrame, "Turn-scoped cost is");
+    t.unmount();
   });
 
   test("4 opens the reliability panel: churn, thrash, corrections, parse coverage", async () => {

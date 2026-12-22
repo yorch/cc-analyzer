@@ -1,43 +1,32 @@
 // Typed client for the cc-analyzer JSON API. Row, summary, and session shapes
 // come straight from core via bun-free type-only imports (erased at build
-// time), so server and client cannot drift. Only the response envelopes and
-// the indexed listing shapes (whose core home, queries.ts, is bun-typed) live
-// here.
+// time), so server and client cannot drift. The response envelopes and listing
+// shapes live in core's `api-types.ts`, which the server routes check against.
 
 import type { SessionAnalysis } from "../../src/core/analyze.ts";
+import type {
+  AnalyticsResponse,
+  IndexedProject,
+  IndexedSession as IndexedSessionRow,
+  InsightsResponse,
+  PrefsResponse,
+  SessionInsightsPayload,
+  SessionWithProject as SessionWithProjectRow,
+  StatsResponse,
+  TrendsResponse,
+} from "../../src/core/api-types.ts";
 import type { CostBasis } from "../../src/core/cost-framing.ts";
 import type { WeeklyDigest } from "../../src/core/digest.ts";
 import type { IndexStatus } from "../../src/core/index-status-types.ts";
-import type { PortfolioDiagnostic } from "../../src/core/portfolio-diagnostics.ts";
 import type { SetupAudit } from "../../src/core/setup-audit.ts";
 import type {
-  AnalyticsRollup,
   CacheSummary,
-  CacheTtlSplit,
-  CompactionUsage,
-  ConcurrencySummary,
-  ContextTax,
-  DayRow,
-  ErrorWeekRow,
-  HeatCell,
   HotFileRow,
-  IdleCacheBucket,
-  ModelDayRow,
-  ParseCoverageStats,
-  PortfolioStats,
-  ProjectCacheRow,
   ProjectTrends,
-  ScatterSession,
   SessionCacheRow,
-  SessionCostRank,
-  SidechainDayRow,
-  SidechainProjectRow,
-  SidechainSummary,
-  WebToolsProjectRow,
-  WebToolsSummary,
-  WhatIfRepricing,
 } from "../../src/core/stats-types.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
+import { ApiError } from "./api-error.ts";
 
 export type {
   ApiCall,
@@ -47,6 +36,16 @@ export type {
   SidechainBurst,
   Turn,
 } from "../../src/core/analyze.ts";
+export type {
+  AnalyticsResponse,
+  IndexedProject,
+  InsightsResponse,
+  PrefsResponse,
+  SessionInsightsPayload,
+  StatsResponse,
+  TokenSplit,
+  TrendsResponse,
+} from "../../src/core/api-types.ts";
 // Runtime chart and diagnostic builders are bun-free core code, so the SPA
 // computes the same numbers and recommendations as the CLI and TUI.
 export * from "../../src/core/chart-series.ts";
@@ -84,83 +83,20 @@ export * from "../../src/core/setup-audit.ts";
 export * from "../../src/core/stats-types.ts";
 export type { StepKind, TurnStep } from "../../src/core/steps.ts";
 export type { TranscriptItem } from "../../src/core/transcript.ts";
+export { ApiError, errorText } from "./api-error.ts";
+
+/** Listing rows as the API sends them: each carries its link-safe `ref`. */
+export type IndexedSession = IndexedSessionRow & { ref?: string };
+export type SessionWithProject = SessionWithProjectRow & { ref?: string };
 
 /** Back-compat alias: the insights views call the cache summary a "row". */
 export type CacheSummaryRow = CacheSummary;
 
-export interface TokenSplit {
-  ioTokens: number;
-  cacheTokens: number;
-}
-/** `/api/stats` returns the core-built portfolio shape plus the cost-basis
- *  display preference, read fresh per request at the route level (not part of
- *  `PortfolioStats` — that stays a pure, core-only shape). */
-export type StatsResponse = PortfolioStats & { costBasis: CostBasis };
-
-export interface IndexedProject extends TokenSplit {
-  projectId: string;
-  projectAlias: string | null;
-  projectPath: string | null;
-  /** The Claude data dir this project lives under (several can be configured). */
-  claudeDir: string;
-  sessions: number;
-  cost: number;
-  lastActivityMs: number;
-  /** Own main-chain compactions across the project's sessions. */
-  compactions: number;
-}
-export interface IndexedSession extends TokenSplit {
-  sessionId: string | null;
-  path: string;
-  title: string | null;
-  cost: number;
-  costEstimated: boolean;
-  startTime: string | null;
-  turns: number;
-  apiCalls: number;
-  toolCalls: number;
-  mtimeMs: number;
-}
-
-export interface SessionWithProject extends IndexedSession {
-  projectPath: string | null;
-}
-
-export interface InsightsResponse {
-  summary: CacheSummaryRow;
-  projects: ProjectCacheRow[];
-  ttl: CacheTtlSplit;
-  idleBuckets: IdleCacheBucket[];
-  /** Ranked portfolio findings from the bun-free rules engine, warnings first. */
-  diagnostics: PortfolioDiagnostic[];
-}
-export interface TrendsResponse {
-  daily: DayRow[];
-  heatmap: HeatCell[];
-  modelMix: ModelDayRow[];
-  concurrency: ConcurrencySummary;
-  errorWeekly: ErrorWeekRow[];
-  sidechainDaily: SidechainDayRow[];
-  scatter: ScatterSession[];
-}
-
-/** `/api/analytics` is the single-scan rollup plus the web-tool, sidechain,
- * compaction, and cost-optimization aggregates. */
-export interface AnalyticsResponse extends AnalyticsRollup {
-  webTools: { summary: WebToolsSummary; byProject: WebToolsProjectRow[] };
-  sidechain: { summary: SidechainSummary; byProject: SidechainProjectRow[] };
-  compactions: CompactionUsage;
-  contextTax: ContextTax;
-  whatIf: WhatIfRepricing;
-  /** How much of the indexed JSONL this build of the parser understood. */
-  parseCoverage: ParseCoverageStats;
-}
-
-/** `/api/prefs` response shape — same for GET and the PUT echo. */
-export interface PrefsResponse {
-  costBasis: CostBasis;
-  /** Persisted default model for "Analyze with Claude Code". */
-  analysisModel: string;
+/** One page of search hits plus how many sessions matched in all. `total` is
+ *  undefined when the server doesn't say and the page came back full. */
+export interface SessionSearchResult {
+  rows: SessionWithProject[];
+  total: number | undefined;
 }
 
 /** One streamed event from `POST /api/sessions/:id/analyze`. Mirrors
@@ -171,46 +107,17 @@ export type AnalysisEvent =
   | { type: "result"; text: string; costUsd?: number; model: string }
   | { type: "error"; message: string };
 
-/** Server-computed session insights riding on `/api/sessions/:id`: the
- * what-if needs the pricing table and the rank needs the index, so neither
- * can be derived client-side (unlike `sessionOutcomes`, which can). */
-export interface SessionInsightsPayload {
-  whatIf: WhatIfRepricing;
-  /** Null when the session isn't in the index (analyzed by bare path). */
-  rank: SessionCostRank | null;
-}
-
 /** The session payload: the full analysis plus the insights sibling.
  * `insights` stays optional so a cached/older server response still renders. */
 export type SessionResponse = SessionAnalysis & {
   /** The session's project, by globally unique id. `projectPath` alone is
    *  ambiguous when two Claude roots hold a project for the same directory. */
   projectId?: string;
+  /** The session's own transcript file is gone and only its subagents' are
+   *  left, which is why it has a cost but no turns. */
+  parentMissing?: boolean;
   insights?: SessionInsightsPayload;
 };
-
-/** Thrown by `get`/`putJson` on a non-2xx response. Carries the parsed JSON
- *  error body (when there is one) alongside the status, so a call site that
- *  cares about a *specific* error shape — e.g. the ambiguous-project-id `409`
- *  built by `projectParam` in `src/web/api.ts` — can inspect it instead of
- *  pattern-matching `error.message`. `message` stays `"<status> <url>"` and
- *  `name` deliberately stays the inherited `"Error"` (not `"ApiError"`) —
- *  every pre-existing `useAsync` caller renders `String(err)` verbatim via
- *  `Error.prototype.toString`, which prefixes the *name*; overriding it would
- *  have silently changed "Error: 404 …" to "ApiError: 404 …" everywhere a
- *  failed fetch is shown, not just the two call sites that read `.body`. */
-export class ApiError extends Error {
-  readonly status: number;
-  readonly url: string;
-  readonly body: unknown;
-
-  constructor(status: number, url: string, body: unknown) {
-    super(`${status} ${url}`);
-    this.status = status;
-    this.url = url;
-    this.body = body;
-  }
-}
 
 async function errorBody(res: Response): Promise<unknown> {
   try {
@@ -295,6 +202,9 @@ export function ambiguousProjectCandidates(err: unknown): string[] | null {
   return Array.isArray(body?.candidates) ? body.candidates : null;
 }
 
+/** Rows the dashboard search asks for; past it, the page says so. */
+const SEARCH_LIMIT = 100;
+
 export const api = {
   indexStatus: (signal?: AbortSignal) => get<IndexStatus>("/api/index-status", signal),
   stats: (signal?: AbortSignal) => get<StatsResponse>("/api/stats", signal),
@@ -327,8 +237,16 @@ export const api = {
     get<SessionResponse>(`/api/sessions/${encodeURIComponent(id)}`, signal),
   transcript: (id: string, signal?: AbortSignal) =>
     get<TranscriptItem[]>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal),
-  searchSessions: (q: string) =>
-    get<SessionWithProject[]>(`/api/sessions/search?q=${encodeURIComponent(q)}`),
+  searchSessions: async (q: string): Promise<SessionSearchResult> => {
+    const url = `/api/sessions/search?q=${encodeURIComponent(q)}&limit=${SEARCH_LIMIT}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
+    const rows = (await res.json()) as SessionWithProject[];
+    const header = res.headers.get("x-total-count");
+    const total = header === null ? undefined : Number(header);
+    if (total !== undefined && Number.isInteger(total)) return { rows, total };
+    return { rows, total: rows.length < SEARCH_LIMIT ? rows.length : undefined };
+  },
   insights: (signal?: AbortSignal) => get<InsightsResponse>("/api/insights", signal),
   insightsSessions: (projectId: string, signal?: AbortSignal) =>
     get<SessionCacheRow[]>(`/api/insights/${encodeURIComponent(projectId)}/sessions`, signal),
@@ -349,8 +267,8 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then((r) => {
-          if (!r.ok) throw new ApiError(r.status, url, undefined);
+        fetch(url).then(async (r) => {
+          if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
           return r.blob();
         }),
     };
@@ -360,12 +278,11 @@ export const api = {
     const params = new URLSearchParams({ format: "md" });
     if (opts.redact) params.set("redact", "1");
     if (opts.transcript) params.set("transcript", "1");
-    return fetch(`/api/sessions/${encodeURIComponent(id)}/report?${params.toString()}`).then(
-      (r) => {
-        if (!r.ok) throw new ApiError(r.status, `/api/sessions/${id}/report`, undefined);
-        return r.text();
-      },
-    );
+    const url = `/api/sessions/${encodeURIComponent(id)}/report?${params.toString()}`;
+    return fetch(url).then(async (r) => {
+      if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
+      return r.text();
+    });
   },
   /** Bulk export: portfolio / project / session × json / csv / md / html (mixable), with redact/split privacy.
    *  Mirrors the CLI `export` — always streams a zip.
@@ -392,8 +309,8 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then((r) => {
-          if (!r.ok) throw new ApiError(r.status, url, undefined);
+        fetch(url).then(async (r) => {
+          if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
           return r.blob();
         }),
     };

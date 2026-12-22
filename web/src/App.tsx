@@ -56,9 +56,14 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 
 function NotFound({ path }: { path: string }) {
   return (
-    <div className="notice empty-notice" role="status">
-      <strong>Nothing lives at {path}.</strong> <a href={link.dashboard()}>Back to dashboard</a>
-    </div>
+    <>
+      <header className="top">
+        <h1>Page not found</h1>
+      </header>
+      <div className="notice empty-notice" role="status">
+        <strong>Nothing lives at {path}.</strong> <a href={link.dashboard()}>Back to dashboard</a>
+      </div>
+    </>
   );
 }
 
@@ -75,8 +80,9 @@ export function App() {
     main?.scrollIntoView?.({ block: "start" });
   };
   // Per-route document title, and — after the first paint — move focus to the
-  // main landmark and scroll to the top so keyboard and screen-reader users
-  // land on the new view rather than on the link they just activated.
+  // main landmark so keyboard and screen-reader users land on the new view
+  // rather than on the link they just activated. The scroll position is the
+  // router's: the top for a new page, the old spot for Back and Forward.
   // biome-ignore lint/correctness/useExhaustiveDependencies: routeKey (name + id) is the navigation trigger
   useEffect(() => {
     document.title = `${ROUTE_TITLES[route.name] ?? "cc-analyzer"} · cc-analyzer`;
@@ -84,7 +90,6 @@ export function App() {
       firstRoute.current = false;
       return;
     }
-    window.scrollTo(0, 0);
     document.getElementById("main-content")?.focus({ preventScroll: true });
   }, [route.name, routeKey]);
   const indexStatus = useAsync(api.indexStatus, []);

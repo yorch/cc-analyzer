@@ -1,5 +1,5 @@
 import { readdir, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { type ClaudeRoot, claudeRoots, projectsDirOf, qualifyProjectId } from "./claude-roots.ts";
 import type { AgentMeta } from "./events.ts";
 import type { SessionTree } from "./parser.ts";
@@ -108,10 +108,14 @@ function agentIdOf(file: string): string {
  */
 async function readSubagents(
   sessionDir: string,
+  onUnreadable?: () => void,
 ): Promise<{ paths: string[]; meta: Map<string, AgentMeta>; sizeBytes: number; mtimeMs: number }> {
   const empty = { paths: [], meta: new Map<string, AgentMeta>(), sizeBytes: 0, mtimeMs: 0 };
   const dir = join(sessionDir, "subagents");
-  const files = await readdir(dir).catch(() => null);
+  const files = await readdir(dir).catch((error) => {
+    if (!isAbsent(error)) onUnreadable?.();
+    return null;
+  });
   if (!files) return empty;
 
   const paths: string[] = [];
@@ -142,10 +146,23 @@ async function readSubagents(
   return { paths, meta, sizeBytes, mtimeMs };
 }
 
-async function isDir(path: string): Promise<boolean> {
+/** Whether a filesystem error means "nothing is there", as opposed to "cannot look". */
+const isAbsent = (error: unknown): boolean =>
+  ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+
+/**
+ * Collects what a listing could not look at (lost permissions, an I/O error on
+ * a network or synced folder): a session path, or a directory path ending in a
+ * separator. Listing still degrades to "not there"; the indexer uses this to
+ * keep the rows it would otherwise delete.
+ */
+export type OnUnreadable = (path: string) => void;
+
+async function isDir(path: string, onUnreadable?: () => void): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
-  } catch {
+  } catch (error) {
+    if (!isAbsent(error)) onUnreadable?.();
     return false;
   }
 }
@@ -188,21 +205,32 @@ export async function scanRoots(roots: ClaudeRoot[] = claudeRoots()): Promise<Ro
   );
 }
 
+/** Decides whether an indexed row outlives a scan that did not see its file. */
+export type RetainRow = (path: string, claudeDir: string) => boolean;
+
 /**
  * The rule deciding whether an indexed row survives a scan that no longer sees
  * its file, shared so `reindex()` and `inspectIndexStatus()` cannot disagree
  * about what `index --check` is counting.
  *
- * A row is retained when its root is configured but was unreadable this scan;
- * anything else (file deleted, or the root de-configured) is a real deletion.
+ * A row is retained when its root is configured but was unreadable this scan,
+ * or when it was read from an archive repository that is unavailable right now
+ * (`archiveMachinesDir`, see `unavailableArchive`); `planSessions` adds the
+ * project directories and files it could not look at. Anything else (file
+ * deleted, or the root de-configured) is a real deletion.
  */
-export function retainsMissingRows(scans: RootScan[]): (claudeDir: string) => boolean {
+export function retainsMissingRows(scans: RootScan[], archiveMachinesDir?: string): RetainRow {
   const unreadable = new Set(scans.filter((s) => !s.readable).map((s) => s.root.path));
-  return (claudeDir) => unreadable.has(claudeDir);
+  const archived = archiveMachinesDir === undefined ? undefined : archiveMachinesDir + sep;
+  return (path, claudeDir) =>
+    unreadable.has(claudeDir) || (archived !== undefined && path.startsWith(archived));
 }
 
 /** Projects under one root's `projects/` directory. */
-async function listProjectsIn(root: ClaudeRoot): Promise<ProjectInfo[]> {
+async function listProjectsIn(
+  root: ClaudeRoot,
+  onUnreadable?: OnUnreadable,
+): Promise<ProjectInfo[]> {
   const dirPath = projectsDirOf(root.path);
   let entries: string[];
   try {
@@ -214,7 +242,8 @@ async function listProjectsIn(root: ClaudeRoot): Promise<ProjectInfo[]> {
   const projects: ProjectInfo[] = [];
   for (const name of entries) {
     const dir = join(dirPath, name);
-    if (!(await isDir(dir))) continue;
+    if (!(await isDir(dir, () => onUnreadable?.(dir + sep)))) continue;
+    // An unlistable directory is reported by `listSessionsIn`, which lists it too.
     const files = await readdir(dir).catch(() => [] as string[]);
     const sessionCount = files.filter((f) => f.endsWith(".jsonl")).length;
     projects.push({
@@ -229,8 +258,11 @@ async function listProjectsIn(root: ClaudeRoot): Promise<ProjectInfo[]> {
 }
 
 /** Projects of every root, undeduplicated (one entry per root's directory). */
-async function listProjectsRaw(roots: ClaudeRoot[]): Promise<ProjectInfo[]> {
-  const perRoot = await Promise.all(roots.map(listProjectsIn));
+async function listProjectsRaw(
+  roots: ClaudeRoot[],
+  onUnreadable?: OnUnreadable,
+): Promise<ProjectInfo[]> {
+  const perRoot = await Promise.all(roots.map((root) => listProjectsIn(root, onUnreadable)));
   return perRoot.flat();
 }
 
@@ -268,15 +300,15 @@ export async function listProjects(roots: ClaudeRoot[] = claudeRoots()): Promise
 }
 
 /** Session files in an already-located project directory. */
-export async function listSessionsIn(project: {
-  id: string;
-  dir: string;
-  root: string;
-}): Promise<SessionInfo[]> {
+export async function listSessionsIn(
+  project: { id: string; dir: string; root: string },
+  onUnreadable?: OnUnreadable,
+): Promise<SessionInfo[]> {
   let files: string[];
   try {
     files = await readdir(project.dir);
-  } catch {
+  } catch (error) {
+    if (!isAbsent(error)) onUnreadable?.(project.dir + sep);
     return [];
   }
 
@@ -285,9 +317,16 @@ export async function listSessionsIn(project: {
   for (const file of files) {
     if (!file.endsWith(".jsonl")) continue;
     const path = join(project.dir, file);
-    const s = await stat(path).catch(() => null);
-    if (!s) continue;
     const id = basename(file, ".jsonl");
+    const s = await stat(path).catch((error) => {
+      if (!isAbsent(error)) {
+        onUnreadable?.(path);
+        // The parent is there, just not readable: its subagents are no orphan.
+        seen.add(id);
+      }
+      return null;
+    });
+    if (!s) continue;
     seen.add(id);
     const sub = await readSubagents(join(project.dir, id));
     sessions.push({
@@ -310,8 +349,9 @@ export async function listSessionsIn(project: {
   for (const name of files) {
     if (seen.has(name)) continue;
     const dir = join(project.dir, name);
-    if (!(await isDir(dir))) continue;
-    const sub = await readSubagents(dir);
+    const unreadable = () => onUnreadable?.(join(project.dir, `${name}.jsonl`));
+    if (!(await isDir(dir, unreadable))) continue;
+    const sub = await readSubagents(dir, unreadable);
     if (sub.paths.length === 0) continue;
     sessions.push({
       id: name,
@@ -569,7 +609,8 @@ export interface SessionPlan extends DedupedSessions {
   /**
    * Surviving files that must be re-analyzed even though their (size, mtime)
    * are unchanged: a row about to be pruned shares their session key, or their
-   * key is owed from an earlier run (`debtKeys`, the `reanalyze_keys` table). The
+   * key is owed from an earlier run (`debtKeys`, the `reanalyze_keys` table) and
+   * this file has not been re-analyzed for it since (`debtDone`). The
    * cross-file usage ledger may have handed that row the calls both copies
    * carry, so the survivor's unchanged row holds fewer calls than it should
    * (or $0) and nothing else would ever revisit it. This covers a shadowed copy
@@ -579,12 +620,18 @@ export interface SessionPlan extends DedupedSessions {
   reingest: Set<string>;
   /** Indexed paths this run deletes (absent from the scan and not retained). */
   pruned: Set<string>;
+  /** Session files and directories (trailing separator) the scan could not look at. */
+  unreadable: string[];
 }
 
 /**
  * The one planning seam `reindex()` and `inspectIndexStatus()` share, so
  * `index --check` predicts exactly what `index` does. `existing` maps indexed
  * path → row; `retained` is `retainsMissingRows`' predicate.
+ *
+ * A row under a project directory or file the scan could not look at (anything
+ * but "not there") is retained as well, by the same reasoning as a whole
+ * unreadable root: an I/O error is not a deletion.
  *
  * Rows retained because their (non-archive) root is unreadable count as live
  * copies when deduping, so an unmounted or unlistable live root does not make
@@ -593,42 +640,48 @@ export interface SessionPlan extends DedupedSessions {
 export async function planSessions(
   roots: ClaudeRoot[],
   existing: Map<string, IndexedSessionRef>,
-  retained: (claudeDir: string) => boolean,
+  retainsRow: RetainRow,
   debtKeys: ReadonlySet<string> = new Set(),
+  /** Rows that already paid their share of a debt (the `reanalyze_done` table). */
+  debtDone: ReadonlySet<string> = new Set(),
 ): Promise<SessionPlan> {
+  const unreadable: string[] = [];
+  const onUnreadable = (path: string) => unreadable.push(path);
+  const projects = await listProjectsRaw(roots, onUnreadable);
+  const found = await Promise.all(projects.map((p) => listSessionsIn(p, onUnreadable)));
+  const retained: RetainRow = (path, claudeDir) =>
+    retainsRow(path, claudeDir) ||
+    unreadable.some((u) => (u.endsWith(sep) ? path.startsWith(u) : path === u));
   const archiveRoots = new Set(roots.filter((r) => r.source === "archive").map((r) => r.path));
+  const seen = new Set(found.flat().map((s) => s.path));
   const retainedLive = new Set<string>();
   for (const [path, row] of existing) {
-    if (retained(row.claude_dir) && !archiveRoots.has(row.claude_dir)) {
+    if (!seen.has(path) && !archiveRoots.has(row.claude_dir) && retained(path, row.claude_dir)) {
       retainedLive.add(sessionRowKey(path));
     }
   }
-  const deduped = await sessionsOf(await listProjectsRaw(roots), roots, retainedLive);
+  const deduped = await dedupeSessions(found.flat(), roots, retainedLive);
   const current = new Set(deduped.sessions.map((s) => s.path));
   const pruned = new Set<string>();
   const prunedKeys = new Set<string>();
   for (const [path, row] of existing) {
-    if (current.has(path) || retained(row.claude_dir)) continue;
+    if (current.has(path) || retained(path, row.claude_dir)) continue;
     pruned.add(path);
     prunedKeys.add(sessionRowKey(path));
   }
   const reingest = new Set<string>();
   for (const s of deduped.sessions) {
     const key = sessionKey(s);
-    if (prunedKeys.has(key) || debtKeys.has(key)) reingest.add(s.path);
+    if (prunedKeys.has(key) || (debtKeys.has(key) && !debtDone.has(s.path))) reingest.add(s.path);
   }
-  return { ...deduped, reingest, pruned };
+  return { ...deduped, reingest, pruned, unreadable };
 }
 
-async function sessionsOf(
-  projects: ProjectInfo[],
-  roots: ClaudeRoot[],
-  retainedLive?: ReadonlySet<string>,
-): Promise<DedupedSessions> {
+async function sessionsOf(projects: ProjectInfo[], roots: ClaudeRoot[]): Promise<DedupedSessions> {
   // Each project is an independent directory walk; the id-based `listSessions`
   // would re-resolve the root per project, so go straight to the located dir.
-  const perProject = await Promise.all(projects.map(listSessionsIn));
-  return await dedupeSessions(perProject.flat(), roots, retainedLive);
+  const perProject = await Promise.all(projects.map((p) => listSessionsIn(p)));
+  return await dedupeSessions(perProject.flat(), roots);
 }
 
 /**

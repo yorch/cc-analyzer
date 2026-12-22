@@ -1,5 +1,5 @@
 import { projectDisplayName } from "../../src/core/project-labels.ts";
-import { ambiguousProjectCandidates, type IndexedProject } from "./api.ts";
+import { ApiError, ambiguousProjectCandidates, type IndexedProject } from "./api.ts";
 import { link } from "./router.ts";
 
 export function LoadingNotice({ children }: { children: string }) {
@@ -10,15 +10,33 @@ export function LoadingNotice({ children }: { children: string }) {
   );
 }
 
+/** `cause` is the rejection as caught (`AsyncState.errorCause`). Pass it on any
+ *  page opened by id: a `404` then offers a way out instead of a "Try Again"
+ *  that can only fail again. */
 export function ErrorNotice({
   error,
   retry,
   label = "Couldn’t load this view.",
+  cause,
 }: {
   error: string;
   retry: () => void;
   label?: string;
+  cause?: unknown;
 }) {
+  if (cause instanceof ApiError && cause.status === 404) {
+    return (
+      <div className="notice error-notice" role="alert">
+        <strong>{label}</strong>
+        <span>{error}</span>
+        <p className="muted notice-help">
+          Check the link. If this is recent work, run <code>cc-analyzer index</code> and reload. You
+          can also <a href={link.dashboard()}>search from the dashboard</a> or{" "}
+          <a href={link.projects()}>browse all projects</a>.
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="notice error-notice" role="alert">
       <strong>{label}</strong>
@@ -107,5 +125,5 @@ export function ProjectFetchErrorNotice({
       <AmbiguousProjectNotice attempted={attempted} candidates={candidates} projects={projects} />
     );
   }
-  return <ErrorNotice error={error} retry={retry} label={label} />;
+  return <ErrorNotice error={error} retry={retry} label={label} cause={errorCause} />;
 }

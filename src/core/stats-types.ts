@@ -8,6 +8,18 @@
  * One canonical implementation of each date rule; the indexer, stats layer,
  * TUI, and web all bucket days/weeks through these so they cannot drift. */
 
+/** No session predates this or, for any index in use, follows it. */
+const MIN_PLAUSIBLE_MS = Date.UTC(2020, 0, 1);
+const MAX_PLAUSIBLE_MS = Date.UTC(2100, 0, 1);
+
+/**
+ * Could a session have happened at this instant? A corrupt timestamp (year 1,
+ * year 9999, epoch zero) must be treated as missing: its day string breaks the
+ * `YYYY-MM-DD` math every weekly series runs on, for the whole portfolio.
+ */
+export const isPlausibleMs = (ms: number): boolean =>
+  ms >= MIN_PLAUSIBLE_MS && ms < MAX_PLAUSIBLE_MS;
+
 /** Local-time YYYY-MM-DD of an epoch ms (the rule behind the `day` column). */
 export function localDayOfMs(ms: number): string {
   const d = new Date(ms);
@@ -64,14 +76,55 @@ export interface SeriesPoint {
   cacheTokens: number;
 }
 
+/** Every YYYY-MM-DD from `from` to `to` inclusive, `step` days apart (7 walks
+ *  the Mondays `weekOf` returns). Empty when `from` is after `to`. */
+export function calendarDays(from: string, to: string, step = 1): string[] {
+  const out: string[] = [];
+  for (let day = from; day <= to; day = shiftDay(day, step)) out.push(day);
+  return out;
+}
+
+/**
+ * The daily series with every quiet day between its first and last row present
+ * as a zero. `spendByDay` only returns days that had sessions; charted as is, a
+ * two-week break takes the width of one day, and an average over the rows is
+ * per *active* day while reading as per day. Its length is also the number to
+ * hand to `fitGranularity`. Quantities only: a day with no calls has no error
+ * *rate*, so rates must leave a gap instead of a 0%.
+ */
+export function fillDailyGaps(daily: DayRow[]): DayRow[] {
+  const first = daily[0]?.day;
+  const last = daily[daily.length - 1]?.day;
+  if (first === undefined || last === undefined) return [];
+  const byDay = new Map(daily.map((d) => [d.day, d]));
+  return calendarDays(first, last).map(
+    (day) => byDay.get(day) ?? { day, cost: 0, sessions: 0, ioTokens: 0, cacheTokens: 0 },
+  );
+}
+
+/** `fillDailyGaps` for monthly rows (`spendByMonth`, ascending `YYYY-MM`). */
+export function fillMonthGaps(rows: MonthRow[]): MonthRow[] {
+  const byMonth = new Map(rows.map((r) => [r.month, r]));
+  const last = rows[rows.length - 1]?.month ?? "";
+  const out: MonthRow[] = [];
+  for (let month = rows[0]?.month; month !== undefined && month <= last; ) {
+    out.push(byMonth.get(month) ?? { month, cost: 0, sessions: 0, ioTokens: 0, cacheTokens: 0 });
+    // 31 days after the 1st is always in the next month.
+    month = shiftDay(`${month}-01`, 31).slice(0, 7);
+  }
+  return out;
+}
+
 /**
  * Regroup the daily series into day / week / month buckets, summing each metric.
- * Relies on `daily` being sorted ascending (as `spendByDay` returns it) so equal
- * bucket keys are contiguous.
+ * Quiet periods are kept as zero buckets (`fillDailyGaps`), so the points are
+ * evenly spaced in time and their mean is a calendar average. Relies on `daily`
+ * being sorted ascending (as `spendByDay` returns it).
  */
 export function bucketSeries(daily: DayRow[], granularity: Granularity): SeriesPoint[] {
+  const filled = fillDailyGaps(daily);
   if (granularity === "day") {
-    return daily.map((d) => ({
+    return filled.map((d) => ({
       label: d.day,
       cost: d.cost,
       sessions: d.sessions,
@@ -81,7 +134,7 @@ export function bucketSeries(daily: DayRow[], granularity: Granularity): SeriesP
   }
   const out: SeriesPoint[] = [];
   let curKey = "";
-  for (const d of daily) {
+  for (const d of filled) {
     const key = granularity === "month" ? d.day.slice(0, 7) : weekOf(d.day);
     let p = out[out.length - 1];
     if (!p || key !== curKey) {
@@ -216,11 +269,21 @@ export function calendarWeeks(daily: { day: string; v: number }[], weeks: number
   return { weeks: grid, max, firstDay, lastDay: last };
 }
 
+export interface UnpricedModel {
+  model: string;
+  tokens: number;
+}
+
 export interface PortfolioSummary {
   sessions: number;
   projects: number;
   cost: number;
+  /** Share of `cost` priced from a borrowed or incomplete rate. */
   estimatedShare: number;
+  /** Models with no known price: their tokens count as $0 in `cost`, so
+   * `estimatedShare` cannot show them. Most tokens first; print with
+   * `unpricedNote` wherever `cost` is the headline. */
+  unpriced: UnpricedModel[];
   inputTokens: number;
   outputTokens: number;
   cacheWriteTokens: number;
@@ -272,6 +335,10 @@ export interface ProjectRow {
 
 export interface SessionRankRow {
   sessionId: string | null;
+  /** The transcript file. `sessionId` can repeat across rows; this cannot. */
+  path: string;
+  /** Set by the web API: what `/api/sessions/:ref` and `#/session/:ref` take. */
+  ref?: string;
   projectPath: string | null;
   title: string | null;
   cost: number;
@@ -316,6 +383,10 @@ export interface ProjectCacheRow extends CacheMetrics {
 
 export interface SessionCacheRow extends CacheMetrics {
   sessionId: string | null;
+  /** The transcript file. `sessionId` can repeat across rows; this cannot. */
+  path: string;
+  /** Set by the web API: what `/api/sessions/:ref` and `#/session/:ref` take. */
+  ref?: string;
   title: string | null;
   startTime: string | null;
   projectPath: string | null;
@@ -351,6 +422,11 @@ export interface ToolUsageRow {
 export interface NameUsageRow {
   name: string;
   sessions: number;
+}
+
+/** A prompt-type slash command users typed, and when it last ran. */
+export interface SlashCommandRow extends NameUsageRow {
+  lastUsed: string | null;
 }
 
 /** A day and how many times a skill was invoked on it (adoption sparkline). */
@@ -429,6 +505,10 @@ export interface DurationSummary {
 /** One session as a scatter point (cost vs duration/activity/prompt length). */
 export interface ScatterSession {
   sessionId: string | null;
+  /** The transcript file. `sessionId` can repeat across rows; this cannot. */
+  path: string;
+  /** Set by the web API: what `/api/sessions/:ref` and `#/session/:ref` take. */
+  ref?: string;
   title: string | null;
   projectPath: string | null;
   cost: number;
@@ -718,6 +798,9 @@ export interface PortfolioStats {
 export interface AnalyticsRollup {
   tools: ToolUsageRow[];
   skills: SkillUsageRow[];
+  /** `/name` runs, most used first: evidence a skill is in use (see the setup
+   * audit), never counted into `skills`. */
+  slashCommands: SlashCommandRow[];
   subagents: NameUsageRow[];
   bash: BashCommandRow[];
   tests: TestRunSummary;
@@ -989,3 +1072,7 @@ export interface ErrorWeekRow {
  * pattern). Shared so `compactionUsage()` ranks by share only among projects
  * the rule can actually judge. */
 export const COMPACTION_MIN_SESSIONS = 5;
+
+/** Sessions a project needs before `context-tax-heavy` judges its median; five
+ * so a single continuation file can't set it by itself. */
+export const CONTEXT_TAX_MIN_SESSIONS = 5;

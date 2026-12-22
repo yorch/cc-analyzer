@@ -151,6 +151,7 @@ function signals(over: Overrides = {}): PortfolioSignals {
         projects: 2,
         cost: 100,
         estimatedShare: 0,
+        unpriced: [],
         inputTokens: 1_000_000,
         outputTokens: 200_000,
         cacheWriteTokens: 1_000_000,
@@ -205,6 +206,7 @@ function signals(over: Overrides = {}): PortfolioSignals {
     rollup: {
       tools: [],
       skills: [],
+      slashCommands: [],
       subagents: [],
       bash: [],
       tests: { runs: 0, failures: 0, sessions: 0, failureRate: 0, ...over.tests },
@@ -288,7 +290,7 @@ describe("baseline", () => {
   });
 
   test("the exported code list covers every implemented rule", () => {
-    expect(PORTFOLIO_DIAGNOSTIC_CODES).toHaveLength(16);
+    expect(PORTFOLIO_DIAGNOSTIC_CODES).toHaveLength(17);
   });
 });
 
@@ -536,6 +538,12 @@ describe("error-rate-rising", () => {
     expect(f?.severity).toBe("warning");
     expect(f?.evidence).toContain("(1,500 calls)");
   });
+  test("a week that sorts wrongly cannot make the gap fill run forever", () => {
+    const rows = [flatWeeks(1, 500, 5)[0], { ...flatWeeks(1, 500, 5)[0], week: "9999-12-27" }];
+    expect(codes(signals({ errorWeekly: rows as ReturnType<typeof flatWeeks> }))).not.toContain(
+      "error-rate-rising",
+    );
+  });
   test("stays quiet with fewer than 8 full weeks of history", () => {
     const short = [...flatWeeks(3, 500, 5), ...flatWeeks(5, 500, 15, 3)];
     expect(codes(signals({ errorWeekly: short }))).not.toContain("error-rate-rising");
@@ -561,6 +569,22 @@ describe("spend-concentration", () => {
     expect(codes(signals({ distribution: { topDecileShare: 0.7, sessions: 19 } }))).not.toContain(
       "spend-concentration",
     );
+  });
+});
+
+describe("unpriced-model", () => {
+  test("names the model and the tokens that count as $0", () => {
+    const f = buildPortfolioDiagnostics(
+      signals({ summary: { unpriced: [{ model: "claude-new-6", tokens: 1_000_000 }] } }),
+    ).find((d) => d.code === "unpriced-model");
+    expect(f?.severity).toBe("warning");
+    expect(f?.evidence).toContain("1.0M tokens on claude-new-6");
+    expect(f?.action).toContain("cc-analyzer index");
+  });
+  test("stays quiet for a stray call", () => {
+    expect(
+      codes(signals({ summary: { unpriced: [{ model: "claude-new-6", tokens: 99_999 }] } })),
+    ).not.toContain("unpriced-model");
   });
 });
 
@@ -861,5 +885,21 @@ describe("ranking", () => {
     expect(outCodes.indexOf("model-downshift-opportunity")).toBeLessThan(
       outCodes.indexOf("spend-concentration"),
     );
+  });
+});
+
+describe("cache-leaky cache lifetime", () => {
+  const action = (write5mTokens: number, write1hTokens: number) => {
+    const s = signals({
+      summary: { cacheWriteTokens: 1_000_000, cacheReadTokens: 500_000 },
+      cacheSummary: { writeCost: 20, waste: 5 },
+    });
+    s.cache.ttl = { write5mTokens, write1hTokens, writeCost: 20 };
+    return buildPortfolioDiagnostics(s).find((d) => d.code === "cache-leaky")?.action;
+  };
+  test("follows the TTLs the portfolio actually wrote with", () => {
+    expect(action(1, 0)).toContain("expires after 5 minutes.");
+    expect(action(0, 1)).toContain("expires after 1 hour.");
+    expect(action(1, 1)).toContain("5 minutes (1 hour for 1-hour writes)");
   });
 });

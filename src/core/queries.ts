@@ -1,11 +1,20 @@
 import type { Database } from "bun:sqlite";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
+import type { IndexedProject, IndexedSession, SessionWithProject } from "./api-types.ts";
 import { type ProjectRefMatch, resolveProjectRef } from "./project-labels.ts";
 
 /** SQL fragments summing the two token buckets shown next to cost. */
 const IO_TOKENS = "input_tokens + output_tokens";
 const CACHE_TOKENS = "cache_write_5m + cache_write_1h + cache_read";
+
+/**
+ * SQL expression for when a session was last active, in epoch ms: its last
+ * event, falling back to the file's mtime. The mtime alone is when the file was
+ * *written*, which for an archived or freshly cloned copy is the copy time.
+ */
+export const LAST_ACTIVITY_MS =
+  "COALESCE(CAST(ROUND((julianday(end_time) - 2440587.5) * 86400000) AS INTEGER), mtime_ms)";
 
 /**
  * SQL expression for a `GROUP BY project_id` query's Claude root. Unaliased
@@ -16,22 +25,7 @@ const CACHE_TOKENS = "cache_write_5m + cache_write_1h + cache_read";
 export const GROUP_CLAUDE_DIR =
   "CASE WHEN COUNT(DISTINCT claude_dir) = 1 THEN MAX(claude_dir) ELSE '' END";
 
-export interface IndexedProject {
-  projectId: string;
-  projectAlias?: string | null;
-  projectPath: string | null;
-  /** The Claude data dir this project lives under — what tells two same-named
-   *  projects from different roots apart in a list. '' = an alias group that
-   *  spans several roots. */
-  claudeDir: string;
-  sessions: number;
-  cost: number;
-  ioTokens: number;
-  cacheTokens: number;
-  lastActivityMs: number;
-  /** Own main-chain compactions across the project's sessions (schema v7). */
-  compactions: number;
-}
+export type { IndexedProject, IndexedSession, SessionWithProject };
 
 export interface IndexedProjectMatch {
   projectId: string;
@@ -44,26 +38,6 @@ function canonicalPath(path: string): string {
   } catch {
     return resolve(path);
   }
-}
-
-export interface IndexedSession {
-  sessionId: string | null;
-  path: string;
-  title: string | null;
-  cost: number;
-  costEstimated: boolean;
-  ioTokens: number;
-  cacheTokens: number;
-  startTime: string | null;
-  turns: number;
-  apiCalls: number;
-  toolCalls: number;
-  mtimeMs: number;
-}
-
-/** A session row that also carries its project path, for cross-project listings. */
-export interface SessionWithProject extends IndexedSession {
-  projectPath: string | null;
 }
 
 /** Session columns shared by the cross-project queries below. */
@@ -79,7 +53,7 @@ const SESSION_COLUMNS = `session_id AS sessionId,
   turns,
   api_calls AS apiCalls,
   tool_calls AS toolCalls,
-  mtime_ms AS mtimeMs`;
+  ${LAST_ACTIVITY_MS} AS mtimeMs`;
 
 type RawSessionWithProject = Omit<SessionWithProject, "costEstimated"> & { costEstimated: number };
 const toSessionWithProject = (r: RawSessionWithProject): SessionWithProject => ({
@@ -99,7 +73,7 @@ export function listIndexedProjects(db: Database): IndexedProject[] {
         SUM(cost_total) AS cost,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens,
-        MAX(mtime_ms) AS lastActivityMs,
+        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs,
         COALESCE(SUM(compactions), 0) AS compactions
       FROM sessions
       GROUP BY project_id
@@ -186,7 +160,13 @@ export function resolveIndexedProject(db: Database, ref: string): ProjectRefMatc
     .query("SELECT DISTINCT project_id AS id FROM sessions WHERE project_alias = ?")
     .get(ref) as { id: string } | undefined;
   if (alias) return { status: "found", id: alias.id };
-  return resolveProjectRef(ref, ids);
+  const paths = db
+    .query(
+      `SELECT DISTINCT project_id AS id, project_path AS path FROM sessions
+      WHERE project_path IS NOT NULL`,
+    )
+    .all() as { id: string; path: string }[];
+  return resolveProjectRef(ref, ids, paths);
 }
 
 /** Sessions within a project, most recent first. */
@@ -204,45 +184,27 @@ export function listIndexedSessions(db: Database, projectId: string): IndexedSes
         turns,
         api_calls AS apiCalls,
         tool_calls AS toolCalls,
-        mtime_ms AS mtimeMs
+        ${LAST_ACTIVITY_MS} AS mtimeMs
       FROM sessions
       WHERE project_id = ?
-      ORDER BY mtime_ms DESC`,
+      ORDER BY mtimeMs DESC`,
     )
     .all(projectId) as (Omit<IndexedSession, "costEstimated"> & { costEstimated: number })[];
   return rows.map((r) => ({ ...r, costEstimated: r.costEstimated === 1 }));
 }
 
-/** A single indexed session by its session id (for direct drill-in from the dashboard). */
-export function indexedSessionById(db: Database, id: string): IndexedSession | undefined {
+/** A single indexed session by reference (see `sessionRowById` for the forms). */
+export function indexedSessionById(db: Database, id: string): SessionWithProject | undefined {
   const row = db
-    .query(
-      `SELECT session_id AS sessionId,
-        path,
-        title,
-        cost_total AS cost,
-        cost_estimated AS costEstimated,
-        (${IO_TOKENS}) AS ioTokens,
-        (${CACHE_TOKENS}) AS cacheTokens,
-        start_time AS startTime,
-        turns,
-        api_calls AS apiCalls,
-        tool_calls AS toolCalls,
-        mtime_ms AS mtimeMs
-      FROM sessions
-      WHERE path = ?
-      LIMIT 1`,
-    )
-    .get(sessionRowById(db, id)?.path ?? "") as
-    | (Omit<IndexedSession, "costEstimated"> & { costEstimated: number })
-    | undefined;
-  return row ? { ...row, costEstimated: row.costEstimated === 1 } : undefined;
+    .query(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE path = ? LIMIT 1`)
+    .get(sessionRowById(db, id)?.path ?? "") as RawSessionWithProject | undefined;
+  return row ? toSessionWithProject(row) : undefined;
 }
 
 /** Every session across all projects, most recent first (for TUI global search). */
 export function listAllSessions(db: Database): SessionWithProject[] {
   const rows = db
-    .query(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY mtime_ms DESC`)
+    .query(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY mtimeMs DESC`)
     .all() as RawSessionWithProject[];
   return rows.map(toSessionWithProject);
 }
@@ -250,14 +212,27 @@ export function listAllSessions(db: Database): SessionWithProject[] {
 /** Escape LIKE wildcards so user input matches literally (used with ESCAPE '\'). */
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
+const SEARCH_WHERE =
+  "(title LIKE ? ESCAPE '\\' OR session_id LIKE ? ESCAPE '\\' OR project_path LIKE ? ESCAPE '\\')";
+
+/** How many sessions `searchSessions` would match without its limit, so a
+ *  capped result list can say so. `exceptPath` leaves one row out. */
+export function countSearchSessions(db: Database, q: string, exceptPath = ""): number {
+  const like = `%${escapeLike(q)}%`;
+  const row = db
+    .query(`SELECT COUNT(*) AS n FROM sessions WHERE ${SEARCH_WHERE} AND path <> ?`)
+    .get(like, like, like, exceptPath) as { n: number };
+  return row.n;
+}
+
 /** Sessions across all projects matching a query on title / session id / project path. */
 export function searchSessions(db: Database, q: string, limit = 100): SessionWithProject[] {
   const like = `%${escapeLike(q)}%`;
   const rows = db
     .query(
       `SELECT ${SESSION_COLUMNS} FROM sessions
-      WHERE title LIKE ? ESCAPE '\\' OR session_id LIKE ? ESCAPE '\\' OR project_path LIKE ? ESCAPE '\\'
-      ORDER BY mtime_ms DESC LIMIT ?`,
+      WHERE ${SEARCH_WHERE}
+      ORDER BY mtimeMs DESC LIMIT ?`,
     )
     .all(like, like, like, limit) as RawSessionWithProject[];
   return rows.map(toSessionWithProject);
@@ -276,16 +251,47 @@ export interface SessionRefRow {
   cost: number;
 }
 
+/** The session file's name without its directory or `.jsonl`. Handles both
+ *  separators, whatever platform wrote the path. */
+export const sessionBasename = (path: string): string =>
+  (path.split(/[\\/]/).pop() ?? path).replace(/\.jsonl$/i, "");
+
+const pathTag = (path: string): string =>
+  new Bun.CryptoHasher("sha256").update(path).digest("hex").slice(0, 8);
+
 /**
- * Resolve an id-shaped session reference to its indexed row — the ONE
- * resolution rule (exact `session_id`, then path-basename LIKE) shared by
- * `sessionPathById` and `sessionCostRank`, so the session route and its rank
- * can never resolve two different rows for one id. The exact match runs
- * alone first: it is indexed, while the OR'd LIKE forced a full scan.
+ * Build the path → reference function for every indexed session. `session_id`
+ * cannot address a row: a continuation file repeats its parent's id, so several
+ * rows can share one. The file's basename can, except when copies of one session
+ * live in several places (a diverged archive copy beside the live one); only
+ * those get a `~<path hash>` suffix. `sessionRowById` accepts both forms.
+ */
+export function sessionRefs(db: Database): (path: string) => string {
+  const rows = db.query("SELECT path FROM sessions").all() as { path: string }[];
+  const seen = new Map<string, number>();
+  for (const { path } of rows) {
+    const key = sessionBasename(path).toLowerCase();
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  return (path) => {
+    const base = sessionBasename(path);
+    return (seen.get(base.toLowerCase()) ?? 0) > 1 ? `${base}~${pathTag(path)}` : base;
+  };
+}
+
+/**
+ * Resolve a session reference to its indexed row. This is the ONE resolution
+ * rule, shared by the web session routes, `indexedSessionById` and `sessionCostRank`,
+ * so the session route and its rank can never resolve two different rows for one
+ * reference. In order: an exact indexed path, a disambiguated `<basename>~<tag>`
+ * from `sessionRefs`, a file basename, a `session_id`. An unindexed path is NOT
+ * matched by its basename here: the TUI opens such a file itself.
  */
 export function sessionRowById(db: Database, id: string): SessionRefRow | undefined {
   const select =
     "SELECT path, project_id AS projectId, COALESCE(cost_total, 0) AS cost FROM sessions";
+  const byPath = db.query(`${select} WHERE path = ?`).get(id) as SessionRefRow | null;
+  if (byPath) return byPath;
   // Deterministic when several rows qualify (a live copy beside archive copies,
   // or a continuation file whose basename matches another row's session_id):
   // exact basename match first, live root before archive root, newest first,
@@ -299,16 +305,23 @@ export function sessionRowById(db: Database, id: string): SessionRefRow | undefi
       mtime_ms DESC,
       path
     LIMIT 1`;
+  const tagged = id.match(/^(.+)~([0-9a-f]{8})$/);
+  if (tagged) {
+    const base = escapeLike(tagged[1] as string);
+    const copies = db
+      .query(`${select} WHERE path LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\'`)
+      .all(`%/${base}.jsonl`, `%\\\\${base}.jsonl`) as SessionRefRow[];
+    const copy = copies.find((r) => pathTag(r.path) === tagged[2]);
+    if (copy) return copy;
+  }
+  // The indexed `session_id` match runs first and alone; the basename LIKE scans
+  // the table, so it only runs when that match is not already the named file.
   const exact = db.query(`${select} WHERE session_id = ? ${order}`).get(id, baseA, baseB) as
     | SessionRefRow
     | undefined;
-  if (exact) return exact;
-  return db
+  if (exact && sessionBasename(exact.path).toLowerCase() === id.toLowerCase()) return exact;
+  const named = db
     .query(`${select} WHERE path LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' ${order}`)
     .get(baseA, baseB, baseA, baseB) as SessionRefRow | undefined;
-}
-
-/** Look up a session's file path from the index by session id. */
-export function sessionPathById(db: Database, id: string): string | undefined {
-  return sessionRowById(db, id)?.path;
+  return named ?? exact ?? undefined;
 }

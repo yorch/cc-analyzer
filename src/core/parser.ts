@@ -29,16 +29,18 @@ export interface ParseResult {
 interface LineOutcome {
   event?: SessionEvent;
   error?: ParseError;
-  /** True when the line was kept only as a tolerant "unknown" event — either a
-   * known type whose schema drifted, or a type this parser doesn't know. */
+  /** True when the line was kept only as a tolerant "unknown" event that may
+   * hold data the metrics need (see `ParseCoverage.unknownEvents`). */
   unknown?: boolean;
+  /** True for an unrecognized type that carries no message or usage. */
+  bookkeeping?: boolean;
   /** False only for blank lines, which are not content. */
   counted?: boolean;
 }
 
 /** A zeroed coverage accumulator; `countLine` folds each outcome into it. */
 function newCoverage(): ParseCoverage {
-  return { lines: 0, parseErrors: 0, unknownEvents: 0 };
+  return { lines: 0, parseErrors: 0, unknownEvents: 0, bookkeepingEvents: 0 };
 }
 
 /**
@@ -50,7 +52,8 @@ function newCoverage(): ParseCoverage {
 function countLine(coverage: ParseCoverage, outcome: LineOutcome): void {
   if (!outcome.counted) return;
   coverage.lines += 1;
-  if (outcome.unknown) coverage.unknownEvents += 1;
+  if (outcome.bookkeeping) coverage.bookkeepingEvents += 1;
+  else if (outcome.unknown) coverage.unknownEvents += 1;
   else if (outcome.error) coverage.parseErrors += 1;
 }
 
@@ -101,7 +104,12 @@ function parseLineOutcome(raw: string, line: number): LineOutcome {
 
   const fallback = unknownEventSchema.safeParse(json);
   if (fallback.success) {
-    return { counted: true, unknown: true, event: fallback.data as SessionEvent };
+    const carriesData = "message" in fallback.data || "usage" in fallback.data;
+    return {
+      counted: true,
+      ...(carriesData ? { unknown: true } : { bookkeeping: true }),
+      event: fallback.data as SessionEvent,
+    };
   }
   // Valid JSON but not an object (`null`, a number, a string…): downstream
   // consumers assume property access is safe, so record it as an error.
@@ -226,9 +234,40 @@ function stampPath(path: string, onError?: (error: ParseError) => void) {
   return onError ? (error: ParseError) => onError({ ...error, path }) : undefined;
 }
 
+/**
+ * Above this many subagent transcripts the merge opens each file only when its
+ * first event is due, instead of all at once: a session with a thousand agents
+ * would otherwise exceed the process's open-file limit and silently lose the
+ * files past it. Below it, the extra read per file buys nothing.
+ */
+const LAZY_OPEN_FILES = 64;
+/** How much of a file `firstTimestamp` reads. */
+const PEEK_BYTES = 64 * 1024;
+
+/**
+ * The first timestamp in the head of a JSONL file, or undefined when there is
+ * none there. Such a file is opened up front like any small session's, which is
+ * also how an unreadable one gets its error recorded.
+ */
+async function firstTimestamp(path: string): Promise<string | undefined> {
+  try {
+    const head = await Bun.file(path).slice(0, PEEK_BYTES).text();
+    for (const line of head.split("\n")) {
+      const event = parseLineOutcome(line, 0).event;
+      const ts = event && timestampOf(event);
+      if (ts !== undefined) return ts;
+    }
+  } catch {
+    // Unreadable: leave it to `advance`, which records the failure.
+  }
+  return undefined;
+}
+
 /** One file's cursor in the k-way merge. */
 interface Cursor {
   path: string;
+  /** Not opened yet: `key` is the file's first timestamp, `event` is unset. */
+  unopened?: boolean;
   onError?: (error: ParseError) => void;
   /** Whether an unreadable file degrades (subagents) or throws (the parent). */
   tolerant: boolean;
@@ -259,6 +298,7 @@ interface Cursor {
  * were simply uneventful.
  */
 async function advance(cursor: Cursor): Promise<void> {
+  cursor.unopened = false;
   let next: IteratorResult<SessionEvent, ParseCoverage>;
   try {
     next = await cursor.iter.next();
@@ -270,6 +310,7 @@ async function advance(cursor: Cursor): Promise<void> {
       lines: cursor.partial.lines + 1,
       parseErrors: cursor.partial.parseErrors + 1,
       unknownEvents: cursor.partial.unknownEvents,
+      bookkeepingEvents: cursor.partial.bookkeepingEvents,
     };
     cursor.onError?.({
       line: 0,
@@ -304,7 +345,8 @@ async function advance(cursor: Cursor): Promise<void> {
  * `turnDepths`, and `skillTurnCosts`.
  *
  * Memory stays O(files) — one buffered event each — so the indexer's
- * constant-memory path survives. Events keep their within-file order regardless
+ * constant-memory path survives. Past `LAZY_OPEN_FILES` subagents, open files
+ * are bounded by how many agents overlap in time rather than by their number. Events keep their within-file order regardless
  * of whether a file's own timestamps are monotonic. Coverage is summed across
  * every file and returned the same way `streamSessionEvents` returns it.
  *
@@ -323,7 +365,7 @@ export async function* streamSessionTree(
     // one file whose unreadability is worth failing over.
     ...(tree.parent === undefined ? [] : [{ path: tree.parent, tolerant: false }]),
     ...tree.subagents.map((path) => ({ path, tolerant: true })),
-  ].map(({ path, tolerant }) => {
+  ].map(({ path, tolerant }): Cursor => {
     const partial = newCoverage();
     return {
       path,
@@ -346,7 +388,20 @@ export async function* streamSessionTree(
   // descriptor open across this, so it is a correctness/hygiene fix rather than
   // a fix for an observed leak.
   try {
-    await Promise.all(cursors.map(advance));
+    if (tree.subagents.length > LAZY_OPEN_FILES) {
+      for (let i = 0; i < cursors.length; i += LAZY_OPEN_FILES) {
+        await Promise.all(
+          cursors.slice(i, i + LAZY_OPEN_FILES).map(async (cursor) => {
+            const first = cursor.tolerant ? await firstTimestamp(cursor.path) : undefined;
+            if (first === undefined) return advance(cursor);
+            cursor.key = first;
+            cursor.unopened = true;
+          }),
+        );
+      }
+    } else {
+      await Promise.all(cursors.map(advance));
+    }
 
     for (;;) {
       // Linear scan rather than a heap: a session has a handful of subagent
@@ -354,10 +409,15 @@ export async function* streamSessionTree(
       // earliest path, which puts the parent's events first.
       let pick: Cursor | undefined;
       for (const cursor of cursors) {
-        if (!cursor.event) continue;
+        if (!cursor.event && !cursor.unopened) continue;
         if (!pick || cursor.key < pick.key) pick = cursor;
       }
-      if (!pick?.event) break;
+      if (!pick) break;
+      if (pick.unopened) {
+        await advance(pick);
+        continue;
+      }
+      if (!pick.event) break;
       const event = pick.event;
       await advance(pick);
       yield event;
@@ -371,6 +431,7 @@ export async function* streamSessionTree(
     coverage.lines += cursor.coverage.lines;
     coverage.parseErrors += cursor.coverage.parseErrors;
     coverage.unknownEvents += cursor.coverage.unknownEvents;
+    coverage.bookkeepingEvents += cursor.coverage.bookkeepingEvents;
   }
   return coverage;
 }

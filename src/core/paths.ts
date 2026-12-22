@@ -21,6 +21,8 @@ export function stateDir(): string {
 
 export const indexDbPath = (): string => join(stateDir(), "index.db");
 export const pricingCachePath = (): string => join(stateDir(), "pricing.json");
+/** Epoch ms of the last failed pricing refresh; see `loadPricing`. */
+export const pricingFailurePath = (): string => join(stateDir(), "pricing-retry");
 export const updateCachePath = (): string => join(stateDir(), "update-check.json");
 export const telemetryConfigPath = (): string => join(stateDir(), "telemetry.json");
 export const prefsConfigPath = (): string => join(stateDir(), "prefs.json");

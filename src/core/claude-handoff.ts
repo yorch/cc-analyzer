@@ -16,7 +16,7 @@ import type { WhatIfRepricing } from "./stats-types.ts";
  * it is careful about the read-only invariant over `~/.claude`:
  *   - It NEVER uses `--resume`, which would append new turns to the user's real
  *     session file. The session `.jsonl` is treated as an inert file that Claude
- *     *reads* (`--allowedTools Read`, scoped with `--add-dir <session dir>`).
+ *     *reads* (`--tools Read`, scoped with `--add-dir <session dir>`).
  *   - It does NOT pass `--bare`. Bare mode ignores OAuth/keychain and demands
  *     `ANTHROPIC_API_KEY`; plain `claude -p` uses the user's normal login, which
  *     is what flat-plan (Pro/Max) users have. The cost is that the run loads the
@@ -59,6 +59,24 @@ export function resolveClaudeBinary(
   return existsSync(local) ? local : undefined;
 }
 
+/** Transcript-authored text flattened to one line that cannot open or close the
+ *  prompt's fence tags. */
+function oneLine(v: string): string {
+  return v
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
+    .replace(/[<>]/g, "")
+    .slice(0, 300);
+}
+
+/** Model ids come from the transcript too, but print among the trusted metrics,
+ *  so only id-shaped characters survive: no spaces, no sentences. */
+function modelLabel(id: string): string {
+  return id
+    .replace(/[<>]/g, "")
+    .replace(/[^\w.:/@[\]-]+/g, "_")
+    .slice(0, 80);
+}
+
 /** One line of a session's grounding digest, or a section skipped when empty. */
 function metricLines(a: SessionAnalysis, whatIf?: WhatIfRepricing): string[] {
   const t = a.totals;
@@ -92,13 +110,13 @@ function metricLines(a: SessionAnalysis, whatIf?: WhatIfRepricing): string[] {
   const models = Object.entries(a.models);
   if (models.length > 0) {
     const mix = models
-      .map(([m, u]) => `${m} (${u.apiCalls} calls, ${formatUSD(u.cost.total)})`)
+      .map(([m, u]) => `${modelLabel(m)} (${u.apiCalls} calls, ${formatUSD(u.cost.total)})`)
       .join(", ");
     lines.push(`- Model mix: ${mix}`);
   }
   if (whatIf?.summary.bestModel && whatIf.summary.bestDelta < 0) {
     lines.push(
-      `- What-if: routing this mix through ${whatIf.summary.bestModel} would reprice to ` +
+      `- What-if: routing this mix through ${modelLabel(whatIf.summary.bestModel)} would reprice to ` +
         `${formatUSD(whatIf.summary.bestCost)} (${formatUSD(whatIf.summary.bestDelta)}); a ` +
         `rate comparison only, tokens and quality would differ.`,
     );
@@ -120,7 +138,6 @@ export function buildAnalysisPrompt(
   const title = analysis.title ?? analysis.sessionId ?? "(untitled)";
   // Title and project path come from the transcript (model/user authored), so
   // they are untrusted data: fenced, single-line, and explicitly not instructions.
-  const oneLine = (v: string): string => v.replace(/[\r\n\u2028\u2029]+/g, " ").slice(0, 300);
   return [
     "You are reviewing a past Claude Code session to help the user run similar work more effectively.",
     "",
@@ -191,8 +208,9 @@ export interface RunAnalysisOptions {
   signal?: AbortSignal;
 }
 
-/** Tools denied on top of the `Read`-only allowlist. `mcp__*` is the wildcard
- *  rule form for every MCP server's tools. */
+/** Tools denied on top of `--tools Read`. The allowlist already leaves the child
+ *  with `Read` alone; this is the backstop, and the part that covers MCP tools
+ *  (`--tools` names built-ins only). `mcp__*` is the wildcard rule form. */
 export const DISALLOWED_TOOLS = [
   "Bash",
   "Edit",
@@ -211,6 +229,11 @@ export function analysisArgv(opts: RunAnalysisOptions): string[] {
     buildAnalysisPrompt(opts.analysis, opts.sessionPath, { whatIf: opts.whatIf }),
     "--add-dir",
     dirname(opts.sessionPath),
+    // `--tools` decides which built-ins exist at all; `--allowedTools` only
+    // pre-approves one, and would leave subagents, workflows etc. reachable.
+    "--tools",
+    "Read",
+    "--strict-mcp-config",
     "--allowedTools",
     "Read",
     "--disallowedTools",
@@ -327,11 +350,17 @@ export async function* runClaudeAnalysis(
     yield {
       type: "error",
       message:
-        stderr.trim() ||
+        (/unknown option/i.test(stderr) ? CLAUDE_TOO_OLD_MESSAGE : stderr.trim()) ||
         (code === 0 ? "Claude Code produced no result." : `Claude Code exited with code ${code}.`),
     };
   }
 }
+
+/** Shown when the installed `claude` rejects a flag this module relies on. The
+ *  run is refused rather than retried without the tool restriction. */
+export const CLAUDE_TOO_OLD_MESSAGE =
+  "The installed Claude Code is too old to be limited to reading files, so the analysis was not run. " +
+  "Update it with `claude update`, then try again.";
 
 /** The message every surface shows when `claude` isn't installed. */
 export const CLAUDE_NOT_FOUND_MESSAGE =

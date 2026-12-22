@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CACHE_FORMAT_VERSION } from "../../src/core/pricing-source.ts";
 import { VERSION } from "../../src/core/version.ts";
+import { damageTable } from "../helpers/damage.ts";
 import { samplePricing } from "../helpers/pricing.ts";
 
 // Every test here spawns a real `bun` subprocess. This is headroom, not a fix for
@@ -92,7 +93,7 @@ describe("CLI dispatch & exit codes", () => {
   test("sessions without a projectId exits 2", async () => {
     const r = await run(["sessions"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("missing <projectId>");
+    expect(r.stderr).toContain("missing <project>");
   });
 
   test("launching the TUI without a TTY exits non-zero with a hint", async () => {
@@ -105,6 +106,15 @@ describe("CLI dispatch & exit codes", () => {
     const r = await run(["serve", "--port=abc"]);
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("invalid --port");
+  });
+
+  test("serve checks every --allow-host value before starting", async () => {
+    const missing = await run(["serve", "--allow-host=ok.example", "--allow-host"]);
+    expect(missing.code).toBe(2);
+    expect(missing.stderr).toContain("--allow-host needs a value");
+    const invalid = await run(["serve", "--allow-host", "ok.example", "--allow-host=http://a/b"]);
+    expect(invalid.code).toBe(2);
+    expect(invalid.stderr).toContain("invalid --allow-host 'http://a/b'");
   });
 
   test("analyze --json emits clean JSON on stdout", async () => {
@@ -141,9 +151,19 @@ describe("CLI dispatch & exit codes", () => {
       "--json",
     ]);
     const parsed = JSON.parse(r.stdout) as {
-      parseCoverage: { lines: number; parseErrors: number; unknownEvents: number };
+      parseCoverage: {
+        lines: number;
+        parseErrors: number;
+        unknownEvents: number;
+        bookkeepingEvents: number;
+      };
     };
-    expect(parsed.parseCoverage).toEqual({ lines: 10, parseErrors: 0, unknownEvents: 1 });
+    expect(parsed.parseCoverage).toEqual({
+      lines: 10,
+      parseErrors: 0,
+      unknownEvents: 1,
+      bookkeepingEvents: 0,
+    });
   });
 
   test("analyze with a missing session exits 1", async () => {
@@ -560,7 +580,7 @@ describe("CLI dispatch & exit codes", () => {
     const r = await run(["index", "--check"]);
     expect(r.code).toBe(0);
     // Two fixture sessions × 10 lines, one unknown event type each.
-    expect(r.stdout).toContain("Parse coverage: 90.0% of 20 indexed lines fully parsed");
+    expect(r.stdout).toContain("Parse coverage: 90.00% of 20 indexed lines fully parsed");
     expect(r.stdout).toContain("(0 unreadable, 2 unknown events)");
   });
 
@@ -601,7 +621,7 @@ describe("Claude data directories", () => {
     // the project id, so this would fail on a missing operand instead.
     const r = await run([`--claude-dir=${second}`, "sessions"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("missing <projectId>");
+    expect(r.stderr).toContain("missing <project>");
   });
 
   test("the space-separated form is rejected rather than silently ignored", async () => {
@@ -774,7 +794,7 @@ describe("Claude data directories", () => {
     // Stored ids are root-qualified; nobody should have to type a hash.
     const r = await run(["sessions", "proj-a"]);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("sessions");
+    expect(r.stdout).toContain("sess-1");
   });
 
   test("`sessions` accepts the full stored id too", async () => {
@@ -928,5 +948,101 @@ describe("argument handling", () => {
   test("claude-dir set rejects extra paths", async () => {
     const r = await run(["claude-dir", "set", "/a", "/b"]);
     expect(r.code).toBe(2);
+  });
+});
+
+describe("setup mistakes are explained", () => {
+  const scratch = (name: string) => {
+    const dir = join(tmpDir, name);
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(
+      join(dir, "state", "pricing.json"),
+      readFileSync(join(tmpDir, "state", "pricing.json")),
+    );
+    return { dir, env: { CC_ANALYZER_STATE_DIR: join(dir, "state") } };
+  };
+
+  test("a data directory without sessions never sends the user in a circle", async () => {
+    const { dir, env } = scratch("empty-root");
+    const wrong = { ...env, CC_ANALYZER_CLAUDE_DIR: join(dir, "nowhere") };
+    // Never indexed: `index` is the right next step.
+    expect((await run(["stats"], wrong)).stderr).toContain("Run `cc-analyzer index` first");
+    const index = await run(["index"], wrong);
+    expect(index.code).toBe(0);
+    expect(index.stderr).toContain(join(dir, "nowhere"));
+    expect(index.stderr).toContain("claude-dir set");
+    for (const cmd of [["stats"], ["audit"], ["insights"], ["report"], ["index", "--check"]]) {
+      const r = await run(cmd, wrong);
+      expect(r.stderr, cmd.join(" ")).toContain(join(dir, "nowhere"));
+      expect(r.stderr, cmd.join(" ")).not.toContain("index` first");
+    }
+  });
+
+  test("claude-dir set warns about a directory without projects/ and suggests the parent", async () => {
+    const { env } = scratch("projects-dir");
+    const inner = join(tmpDir, "claude", "projects");
+    const r = await run(["claude-dir", "set", inner], env);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain("no projects/ directory");
+    expect(r.stderr).toContain(`Did you mean '${join(tmpDir, "claude")}'?`);
+  });
+
+  test("an unavailable archive does not break reads, and unset forgets it", async () => {
+    const { dir, env } = scratch("archive-gone");
+    const repo = join(dir, "not-there");
+    expect((await run(["archive", "set", repo], env)).code).toBe(0);
+    for (const cmd of [["index"], ["stats"], ["projects"], ["index", "--check"]]) {
+      const r = await run(cmd, env);
+      expect(r.code, cmd.join(" ")).toBe(0);
+      expect(r.stderr, cmd.join(" ")).toContain("archive unset");
+    }
+    const unset = await run(["archive", "unset"], env);
+    expect(unset.code).toBe(0);
+    expect(unset.stdout).toContain(repo);
+    expect((await run(["archive", "show"], env)).stdout).toContain("(not configured)");
+    expect((await run(["stats"], env)).stderr).toBe("");
+  });
+
+  test("a damaged index is named by reports and replaced by index", async () => {
+    const { dir, env } = scratch("damaged");
+    const index = join(dir, "state", "index.db");
+    const corrupt = `${index}.corrupt`;
+    expect((await run(["index"], env)).code).toBe(0);
+    const good = (await run(["stats"], env)).stdout;
+
+    damageTable(index, "sessions");
+    for (const cmd of [["stats"], ["index", "--check"]]) {
+      const r = await run(cmd, env);
+      expect(r.code, cmd.join(" ")).toBe(1);
+      expect(r.stderr, cmd.join(" ")).toContain(index);
+      expect(r.stderr, cmd.join(" ")).toContain("index --rebuild");
+      expect(existsSync(corrupt)).toBe(false);
+    }
+    const repaired = await run(["index"], env);
+    expect(repaired.code).toBe(0);
+    expect(repaired.stderr).toContain(corrupt);
+    expect((await run(["stats"], env)).stdout).toBe(good);
+
+    // An incremental run does not read this table; a rebuild checks everything.
+    rmSync(corrupt);
+    damageTable(index, "usage_keys");
+    const rebuilt = await run(["index", "--rebuild"], env);
+    expect(rebuilt.code).toBe(0);
+    expect(rebuilt.stderr).toContain(corrupt);
+    expect((await run(["index", "--rebuild"], env)).stderr).not.toContain("damaged");
+  });
+
+  test("a setting that cannot be saved is an error", async () => {
+    const { dir, env } = scratch("unsaved");
+    mkdirSync(join(dir, "state", "prefs.json"));
+    for (const cmd of [
+      ["cost-basis", "subscription"],
+      ["archive", "index", "on"],
+    ]) {
+      const r = await run(cmd, env);
+      expect(r.code, cmd.join(" ")).toBe(1);
+      expect(r.stderr, cmd.join(" ")).toContain("Could not save the setting");
+      expect(r.stdout, cmd.join(" ")).toBe("");
+    }
   });
 });

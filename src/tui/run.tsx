@@ -1,9 +1,13 @@
 import { render } from "ink";
-import { openDb } from "../core/db.ts";
-import { archiveSkippedWarning, refreshIndexIfNeeded } from "../core/index-refresh.ts";
+import { indexErrorMessage, openDb } from "../core/db.ts";
+import {
+  INDEX_WAIT_MESSAGE,
+  refreshIndexIfNeeded,
+  reindexWarnings,
+} from "../core/index-refresh.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
 import type { ReindexResult } from "../core/indexer.ts";
-import { loadPricing } from "../core/pricing-source.ts";
+import { loadIndexPricing } from "../core/repricing.ts";
 import { App } from "./App.tsx";
 
 /** Print the outcome of the startup index refresh (stderr, before the TUI takes the screen). */
@@ -13,8 +17,7 @@ export function reportRefresh(
 ): void {
   if (!refreshed) return;
   log(`Indexed ${refreshed.indexed} Claude Code sessions.`);
-  const warning = archiveSkippedWarning(refreshed);
-  if (warning) log(warning);
+  for (const line of reindexWarnings(refreshed)) log(line);
 }
 
 /** Launch the interactive terminal UI. Returns the process exit code. */
@@ -28,12 +31,13 @@ export async function runTui(): Promise<number> {
   }
   const db = openDb();
   try {
-    const { table } = await loadPricing();
+    const { table } = await loadIndexPricing(db);
     const refreshed = await refreshIndexIfNeeded(db, {
       pricing: table,
       onProgress: (done, total) => {
         process.stderr.write(`\rBuilding initial index ${done}/${total}...`);
       },
+      onWait: () => console.error(INDEX_WAIT_MESSAGE),
     });
     if (refreshed && refreshed.total > 0) process.stderr.write("\n");
     reportRefresh(refreshed);
@@ -44,7 +48,7 @@ export async function runTui(): Promise<number> {
     await app.waitUntilExit();
     return 0;
   } catch (error) {
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`error: ${indexErrorMessage(error)}`);
     return 1;
   } finally {
     db.close();

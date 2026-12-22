@@ -274,3 +274,30 @@ describe("scanInventory", () => {
     expect(scanInventory(join(dir, "nope")).present).toBe(false);
   });
 });
+
+describe("scanInventory: subagent names and disabled plugins", () => {
+  test("uses the front-matter name and reads subfolders", () => {
+    const dir = fakeClaudeDir();
+    write(join(dir, "agents", "reviewer.md"), "---\nname: code-reviewer\n---\nbody\n");
+    write(join(dir, "agents", "team", "helper.md"), '---\r\nname: "quoted"\r\n---\r\n');
+    write(join(dir, "agents", "team", "plain.md"), "name: not-front-matter\n");
+    expect(scanInventory().agents.map((a) => a.name)).toEqual(["code-reviewer", "plain", "quoted"]);
+  });
+
+  test("marks plugins switched off in enabledPlugins", () => {
+    const dir = fakeClaudeDir();
+    write(
+      join(dir, "settings.json"),
+      JSON.stringify({ enabledPlugins: { "off@market": false, "on@market": true } }),
+    );
+    write(
+      join(dir, "plugins", "installed_plugins.json"),
+      JSON.stringify({ plugins: { "off@market": [], "on@market": [], "other@market": [] } }),
+    );
+    expect(scanInventory().plugins.map((p) => [p.name, p.disabled ?? false])).toEqual([
+      ["off", true],
+      ["on", false],
+      ["other", false],
+    ]);
+  });
+});

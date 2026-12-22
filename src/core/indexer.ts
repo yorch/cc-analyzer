@@ -1,28 +1,35 @@
 import type { Database } from "bun:sqlite";
 import type { SessionAnalysis } from "./analyze.ts";
 import { analyzeSessionStream } from "./analyze.ts";
-import { ArchiveIdentityError, archiveSessions, listArchiveRoots } from "./archive.ts";
+import {
+  archiveIncompleteLines,
+  archiveSessions,
+  unavailableArchive,
+  unavailableArchiveWarning,
+} from "./archive.ts";
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
+import { bumpGeneration, readGeneration, readSchemaVersion, SCHEMA_VERSION } from "./db.ts";
+import { type SessionInfo, sessionRowKey, sessionTree } from "./discover.ts";
 import {
-  planSessions,
-  retainsMissingRows,
-  type SessionInfo,
-  scanRoots,
-  sessionRowKey,
-  sessionTree,
-} from "./discover.ts";
-import { LAST_SCAN_KEY, readReanalyzeKeys } from "./index-status.ts";
+  holdsArchiveRows,
+  LAST_SCAN_KEY,
+  planScan,
+  readReanalyzeDone,
+  readReanalyzeKeys,
+} from "./index-status.ts";
 import { streamSessionTree } from "./parser.ts";
-import { getArchiveDuringIndex } from "./prefs.ts";
-import type { PricingTable } from "./pricing.ts";
-import { loadPricing } from "./pricing-source.ts";
 import {
-  aliasesForProjectPath,
-  aliasNeedsReindex,
-  projectAliasId,
-  readProjectAliases,
-} from "./project-aliases.ts";
-import { localDayOfMs } from "./stats-types.ts";
+  getArchiveDuringIndex,
+  getArchivePath,
+  getWrittenArchivePath,
+  prefsProblem,
+  readStoredArchiveMachineId,
+} from "./prefs.ts";
+import type { PricingTable } from "./pricing.ts";
+import { aliasesForProjectPath, projectAliasId } from "./project-aliases.ts";
+import { loadIndexPricing } from "./repricing.ts";
+import { acquireLock } from "./state-files.ts";
+import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
 
 export interface SessionRow {
   path: string;
@@ -51,6 +58,8 @@ export interface SessionRow {
   cost_cache_read: number;
   cost_total: number;
   cost_estimated: number;
+  /** Dollars priced from a borrowed or incomplete rate. */
+  estimated_cost: number;
   web_searches: number;
   web_fetches: number;
   active_ms: number;
@@ -69,11 +78,13 @@ export interface SessionRow {
   interruption_turns: number;
   reread_files_json: string;
   models_json: string;
+  pricing_gaps_json: string;
   tools_json: string;
   tool_errors_json: string;
   skills_json: string;
   skill_errors_json: string;
   skill_turn_costs_json: string;
+  slash_commands_json: string;
   subagents_json: string;
   turn_depths_json: string;
   permission_modes_json: string;
@@ -96,7 +107,7 @@ export interface SessionRow {
  */
 function localDay(iso: string): string | null {
   const ms = new Date(iso).getTime();
-  if (Number.isNaN(ms)) return null;
+  if (!isPlausibleMs(ms)) return null;
   return localDayOfMs(ms);
 }
 
@@ -138,6 +149,7 @@ export function toSessionRow(
     cost_cache_read: c.cacheRead,
     cost_total: c.total,
     cost_estimated: c.estimated ? 1 : 0,
+    estimated_cost: analysis.pricingGaps.reduce((sum, g) => sum + g.cost, 0),
     web_searches: analysis.totals.webSearches,
     web_fetches: analysis.totals.webFetches,
     active_ms: analysis.totals.activeMs,
@@ -161,11 +173,13 @@ export function toSessionRow(
     interruption_turns: analysis.interruptionTurns,
     reread_files_json: JSON.stringify(analysis.rereadFiles),
     models_json: JSON.stringify(analysis.models),
+    pricing_gaps_json: JSON.stringify(analysis.pricingGaps),
     tools_json: JSON.stringify(analysis.tools),
     tool_errors_json: JSON.stringify(analysis.toolErrors),
     skills_json: JSON.stringify(analysis.skills),
     skill_errors_json: JSON.stringify(analysis.skillErrors),
     skill_turn_costs_json: JSON.stringify(analysis.skillTurnCosts),
+    slash_commands_json: JSON.stringify(analysis.slashCommands),
     subagents_json: JSON.stringify(analysis.subagents),
     turn_depths_json: JSON.stringify(analysis.turnDepths),
     permission_modes_json: JSON.stringify(analysis.permissionModes),
@@ -210,6 +224,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "cost_cache_read",
   "cost_total",
   "cost_estimated",
+  "estimated_cost",
   "web_searches",
   "web_fetches",
   "active_ms",
@@ -228,11 +243,13 @@ const COLUMNS: (keyof SessionRow)[] = [
   "interruption_turns",
   "reread_files_json",
   "models_json",
+  "pricing_gaps_json",
   "tools_json",
   "tool_errors_json",
   "skills_json",
   "skill_errors_json",
   "skill_turn_costs_json",
+  "slash_commands_json",
   "subagents_json",
   "turn_depths_json",
   "permission_modes_json",
@@ -281,10 +298,20 @@ export interface ReindexResult {
   deleted: number;
   /**
    * Why archive-during-index did not copy sessions this run (an unresolved
-   * archive identity); absent when it ran or was not requested. Indexing is
-   * unaffected: it only reads the archive.
+   * archive identity, a failed commit); absent when it ran or was not
+   * requested. Indexing is unaffected: it only reads the archive.
    */
   archiveSkipped?: string;
+  /** What an archive step that did run left out (see `archiveIncompleteLines`). */
+  archiveIncomplete?: string[];
+  /** The archive repository, when it could not be read and its rows were kept as they were. */
+  archiveUnavailable?: string;
+  /** With `archiveUnavailable`: whether there were any such rows to keep. */
+  archiveRowsKept?: boolean;
+  /** Sessions whose analysis failed; each keeps its previous row, if it had one. */
+  failed: { path: string; message: string }[];
+  /** Session files and directories that could not be looked at; their rows were kept. */
+  unreadable: string[];
 }
 
 export interface ReindexOptions {
@@ -298,96 +325,120 @@ export interface ReindexOptions {
   roots?: ClaudeRoot[];
   /** Archive current source sessions before indexing when enabled. */
   archive?: boolean;
+  /** Called once when another process is indexing or archiving and this one has to wait. */
+  onWait?: () => void;
+  /** How long to wait for another indexing process before proceeding anyway. */
+  lockWaitMs?: number;
 }
+
+const INDEX_LOCK_WAIT_MS = 10 * 60 * 1000;
+
+/** How often a scan is redone because another process changed the index under it. */
+const MAX_ATTEMPTS = 5;
+
+/** Raised inside the write transaction when the index changed since the scan was planned. */
+class IndexChangedError extends Error {}
 
 /**
  * Incrementally (re)build the session index. Files whose size and mtime are
  * unchanged since the last index are skipped; deleted files are pruned.
+ *
+ * Two processes must never both write from a plan made before the other's
+ * write: the second would replace usage claims it never saw, and calls would
+ * be counted twice for good. The guarantee is the generation check inside the
+ * write transaction (`scanOnce`); the lock only spares the loser a wasted
+ * analysis, so a holder that is suspended or stuck delays another run by
+ * `lockWaitMs`, never blocks it. Read commands take no lock.
  */
 export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<ReindexResult> {
-  const concurrency = opts.concurrency ?? 16;
-  const pricing = opts.pricing ?? (await loadPricing()).table;
-  const now = Date.now();
-  const aliases = await readProjectAliases();
-
+  const problem = opts.roots ? undefined : prefsProblem();
+  if (problem !== undefined) {
+    throw new Error(
+      `Refusing to index: the settings in prefs.json cannot be used (${problem}), so the ` +
+        "configured Claude directories and archive are unknown and their sessions would be " +
+        "dropped from the index. Fix the file, or start over with `cc-analyzer claude-dir reset`.",
+    );
+  }
+  const pricing = opts.pricing ?? (await loadIndexPricing(db)).table;
   // Resolve the configured roots once and pass them down: resolution reads the
   // filesystem, and the discovery helpers would otherwise repeat it per project.
   const sourceRoots = opts.roots ?? claudeRoots();
-  let archiveSkipped: string | undefined;
-  if (opts.archive ?? getArchiveDuringIndex()) {
-    try {
-      await archiveSessions(sourceRoots);
-    } catch (error) {
-      // Unresolved identity: indexing only reads the archive, so proceed, but
-      // report that the backup did not run (`archive run` is the refusal).
-      if (!(error instanceof ArchiveIdentityError)) throw error;
-      archiveSkipped = error.message;
+  const onDisk = db.filename !== "" && db.filename !== ":memory:";
+  const release = onDisk
+    ? await acquireLock(`${db.filename}.lock`, opts.lockWaitMs ?? INDEX_LOCK_WAIT_MS, opts.onWait)
+    : undefined;
+  try {
+    const archived =
+      (opts.archive ?? getArchiveDuringIndex())
+        ? await archiveBeforeScan(db, sourceRoots, opts)
+        : {};
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return { ...(await scanOnce(db, sourceRoots, pricing, opts)), ...archived };
+      } catch (error) {
+        if (!(error instanceof IndexChangedError) || attempt === MAX_ATTEMPTS) throw error;
+      }
     }
+  } finally {
+    release?.();
   }
-  const roots = [...sourceRoots, ...(await listArchiveRoots())];
-  // A configured-but-unreadable root (unmounted volume, a synced folder
-  // mid-setup) must not have its rows pruned — only a root the user actually
-  // de-configured should lose its data.
-  const retained = retainsMissingRows(await scanRoots(roots));
+}
 
-  const existing = new Map<
-    string,
-    {
-      mtime_ms: number;
-      size_bytes: number;
-      claude_dir: string;
-      project_path: string | null;
-      project_alias: string | null;
+/** Archive-during-index. Indexing only reads the archive, so no failure here stops it. */
+async function archiveBeforeScan(
+  db: Database,
+  sourceRoots: ClaudeRoot[],
+  opts: ReindexOptions,
+): Promise<Pick<ReindexResult, "archiveSkipped" | "archiveIncomplete">> {
+  try {
+    // An archive written before has gone away (an unplugged drive, an empty
+    // mount point): archiving would start a second repository in its place.
+    // `archive run` still can, when that is really wanted.
+    // Versions that did not record the written path left only the machine id.
+    const repo = getArchivePath();
+    const written = getWrittenArchivePath();
+    const usedBefore =
+      written === undefined ? readStoredArchiveMachineId() !== undefined : written === repo;
+    if (repo && usedBefore && (await unavailableArchive(repo))) {
+      const why = unavailableArchiveWarning(repo, holdsArchiveRows(db, repo));
+      return { archiveSkipped: `sessions were not archived: ${why}` };
     }
-  >();
-  {
-    const rows = db
-      .query(
-        "SELECT path, mtime_ms, size_bytes, claude_dir, project_path, project_alias FROM sessions",
-      )
-      .all() as {
-      path: string;
-      mtime_ms: number;
-      size_bytes: number;
-      claude_dir: string;
-      project_path: string | null;
-      project_alias: string | null;
-    }[];
-    for (const r of rows) {
-      existing.set(r.path, {
-        mtime_ms: r.mtime_ms,
-        size_bytes: r.size_bytes,
-        claude_dir: r.claude_dir,
-        project_path: r.project_path,
-        project_alias: r.project_alias,
-      });
-    }
+    const lines = archiveIncompleteLines(
+      await archiveSessions(sourceRoots, { onWait: opts.onWait }),
+    );
+    return lines.length > 0 ? { archiveIncomplete: lines } : {};
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { archiveSkipped: `sessions were not archived. ${reason}` };
   }
+}
+
+/** One plan → analyze → write pass. Throws `IndexChangedError` when it must be redone. */
+async function scanOnce(
+  db: Database,
+  sourceRoots: ClaudeRoot[],
+  pricing: PricingTable,
+  opts: ReindexOptions,
+): Promise<ReindexResult> {
+  const concurrency = opts.concurrency ?? 16;
+  const now = Date.now();
+  // Read before anything the plan depends on; compared again when writing.
+  const generation = readGeneration(db);
 
   // One plan shared with `inspectIndexStatus`: the deduped files, the rows this
   // run deletes (`pruned` — their usage claims must not block this run's
   // analyses, or a session taking over from a pruned copy indexes at $0), and
   // the survivors that must be re-analyzed because a pruned row shares their key.
-  const {
-    sessions: files,
-    reingest,
-    pruned,
-  } = await planSessions(roots, existing, retained, readReanalyzeKeys(db));
+  const { archiveUnavailable, existing, aliases, plan, isStale } = await planScan(
+    db,
+    sourceRoots,
+    pricing,
+  );
+  const { sessions: files, pruned, unreadable } = plan;
   const currentPaths = new Set(files.map((f) => f.path));
 
   // On rebuild, ignore existing state for skipping — but still prune below.
-  // Beyond size/mtime, a row is stale when the alias it was indexed under (its
-  // own `project_alias` column) disagrees with the current map. Using the row
-  // as ground truth means a run that failed partway, or a root that was
-  // unreadable, can never leave a stale alias that a later run cannot see.
-  const toIngest = opts.rebuild
-    ? files
-    : files.filter((f) => {
-        const prev = existing.get(f.path);
-        if (!prev || prev.mtime_ms !== f.mtimeMs || prev.size_bytes !== f.sizeBytes) return true;
-        if (reingest.has(f.path)) return true;
-        return aliasNeedsReindex(prev.project_path, prev.project_alias, aliases.byPath);
-      });
+  const toIngest = opts.rebuild ? [...files] : files.filter(isStale);
   // Oldest first: when a continuation file and its parent land in the same
   // scan, the parent (older mtime) claims the shared calls, so the copied
   // spend attributes to the session that actually ran it. Attribution — not
@@ -411,12 +462,12 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
   // transaction. Rows a rebuild does re-analyze re-derive from scratch.
   // Retained rows (a root unreadable right now) keep counting their calls, so
   // their claims keep blocking the other copies, as on an incremental run. The
-  // re-analysis debt is not wiped either: the settling loop below clears a key
+  // re-analysis debt is not wiped either: the settling step below clears a key
   // once every row with it was re-analyzed, so only keys a row could not pay
   // stay owed.
   let keptClaims: Map<string, string> | undefined;
+  const retainedRows = new Set<string>();
   if (opts.rebuild) {
-    const retainedRows = new Set<string>();
     for (const path of existing.keys()) {
       if (!pruned.has(path) && !currentPaths.has(path)) retainedRows.add(path);
     }
@@ -448,6 +499,7 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
     };
 
   let done = 0;
+  const failed: ReindexResult["failed"] = [];
   const rows = await mapPool(toIngest, concurrency, async (info) => {
     try {
       // Stream events and skip the per-turn timeline: the index stores only
@@ -461,7 +513,11 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
         claimUsage: claimFor(info.path),
       });
       return toSessionRow(analysis, info, now, aliases.byPath);
-    } catch {
+    } catch (error) {
+      failed.push({
+        path: info.path,
+        message: error instanceof Error ? error.message : String(error),
+      });
       // A failed analysis keeps its old row and takes no claims: release any
       // it took before throwing so they do not block sibling copies.
       for (const [key, owner] of runClaims) if (owner === info.path) runClaims.delete(key);
@@ -484,9 +540,22 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
   const oldKeysStmt = db.query("SELECT key FROM usage_keys WHERE path = ?");
   const debtDelete = db.query("DELETE FROM reanalyze_keys WHERE key = ?");
   const debtInsert = db.query("INSERT OR REPLACE INTO reanalyze_keys (key) VALUES (?)");
+  const doneDelete = db.query("DELETE FROM reanalyze_done WHERE path = ?");
+  const doneInsert = db.query("INSERT OR REPLACE INTO reanalyze_done (path) VALUES (?)");
 
   let deleted = 0;
   const writeAll = db.transaction(() => {
+    if (readSchemaVersion(db) !== SCHEMA_VERSION) {
+      throw new Error(
+        "The index was changed by another version of cc-analyzer while this one was indexing.",
+      );
+    }
+    if (readGeneration(db) !== generation) {
+      throw new IndexChangedError(
+        "Another cc-analyzer process keeps changing the index; run `cc-analyzer index` again later.",
+      );
+    }
+    bumpGeneration(db);
     if (keptClaims) {
       db.query("DELETE FROM usage_keys").run();
       for (const [key, path] of keptClaims) insertKeyStmt.run(key, path);
@@ -544,15 +613,14 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
       if (okPaths.has(path)) insertKeyStmt.run(key, path);
     }
     const prunedKeys = new Set<string>();
-    for (const [path, prev] of existing) {
-      if (currentPaths.has(path)) continue;
-      if (retained(prev.claude_dir)) continue;
+    for (const path of pruned) {
       // The deleted file's claims are freed here. Survivors of the same session
       // were re-analyzed this run with those claims available (`pruned` bypasses
       // the ledger); any that were not (a failed analysis, an unreadable
       // retained root) are recorded as debt below.
       deleteStmt.run(path);
       deleteKeysStmt.run(path);
+      doneDelete.run(path);
       prunedKeys.add(sessionRowKey(path));
       deleted++;
     }
@@ -561,38 +629,50 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
     // session was not successfully re-analyzed this run, or (b) a re-analyzed
     // file released claims no analyzed file took, while another row of the
     // session exists: that row's unchanged (size, mtime) means no scan would
-    // ever revisit it. It is SETTLED once every row with the key was
-    // re-analyzed successfully (or none remain). A key whose rows cannot be
-    // re-analyzed (unreadable file, retained root) stays owed, so a permanently
-    // failing file keeps `--check` honest instead of silently dropping the debt.
-    for (const key of readReanalyzeKeys(db)) {
-      const rest = members.get(key);
-      if (!rest || [...rest].every((p) => okPaths.has(p))) debtDelete.run(key);
-    }
-    for (const key of prunedKeys) {
-      const rest = members.get(key);
-      if (rest && [...rest].some((p) => !okPaths.has(p))) debtInsert.run(key);
-    }
-    for (const key of released) debtInsert.run(key);
-    // A rebuild wipes the ledger, so a file whose analysis FAILED keeps its old
-    // row (and its old call count) with no claims behind it: any other copy
-    // would re-claim those calls and count them twice. More generally, a failed
-    // file's siblings may have been refused calls it held. Owe the session a
-    // re-analysis whenever another row of it exists (or, on a rebuild, whenever
-    // the failed file had a row); the failed row is not in `okPaths`, so the
-    // debt stands until the file reads again.
+    // ever revisit it, or (c) a file failed. A failed file held or took claims
+    // its siblings were refused, and on a rebuild its old row keeps counting
+    // with no claims behind it, so any other copy would count its calls again.
+    // (b) and (c) may have refused calls to every row of the session this run,
+    // so all of them owe again. The failed file owes until it reads again.
+    const owesAll = new Set(released);
     toIngest.forEach((f, i) => {
       if (rows[i]) return;
       const key = sessionRowKey(f.path);
       const others = [...(members.get(key) ?? [])].some((p) => p !== f.path);
-      if ((opts.rebuild && existing.has(f.path)) || others) debtInsert.run(key);
+      if ((opts.rebuild && existing.has(f.path)) || others) owesAll.add(key);
     });
+    // Otherwise each row pays its own share: one re-analyzed this run is done
+    // (`reanalyze_done`) and is not planned again while the debt waits for a row
+    // out of reach (an unmounted root, an absent archive). The key is SETTLED
+    // once every row with it is done, or none remain.
+    const paidBefore = readReanalyzeDone(db);
+    const owed = new Set([...readReanalyzeKeys(db), ...prunedKeys, ...owesAll]);
+    // A rebuild does not compare old claims with new ones, so a row it could
+    // not reach may be due calls that its re-analyzed siblings shed.
+    for (const path of retainedRows) {
+      const key = sessionRowKey(path);
+      paidBefore.delete(path);
+      if ((members.get(key)?.size ?? 0) > 1) owed.add(key);
+    }
+    for (const key of owed) {
+      const rest = [...(members.get(key) ?? [])];
+      const paid = (p: string) => !owesAll.has(key) && (okPaths.has(p) || paidBefore.has(p));
+      const settled = rest.every(paid);
+      if (settled) debtDelete.run(key);
+      else debtInsert.run(key);
+      for (const p of rest) {
+        if (!settled && paid(p)) doneInsert.run(p);
+        else doneDelete.run(p);
+      }
+    }
     db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
       LAST_SCAN_KEY,
       String(Date.now()),
     );
   });
-  writeAll();
+  // The write lock is taken up front, so nothing can commit between the
+  // generation check and our own writes.
+  writeAll.immediate();
 
   const indexed = rows.filter((r) => r !== null).length;
   return {
@@ -600,6 +680,10 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
     indexed,
     skipped: files.length - toIngest.length,
     deleted,
-    archiveSkipped,
+    failed,
+    unreadable,
+    ...(archiveUnavailable
+      ? { archiveUnavailable, archiveRowsKept: holdsArchiveRows(db, archiveUnavailable) }
+      : {}),
   };
 }

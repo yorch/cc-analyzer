@@ -65,3 +65,22 @@ describe("buildTranscript · compaction summaries", () => {
     expect(items[1]?.turnIndex).toBe(0);
   });
 });
+
+test("machine-written user records stay readable, labeled, inside the open turn", () => {
+  const user = (content: unknown) => ({ type: "user", message: { role: "user", content } });
+  const items = buildTranscript([
+    user("do the thing"),
+    user("<command-name>/exit</command-name>\n<command-message>exit</command-message>"),
+    user("<local-command-stdout>Bye!</local-command-stdout>"),
+    user([{ type: "text", text: "<task-notification>done</task-notification>" }]),
+    user("next"),
+  ]);
+  expect(items.map((i) => [i.turnIndex, i.role, i.label])).toEqual([
+    [0, "user", "You"],
+    [0, "system", "Local command"],
+    [0, "system", "Command output"],
+    [0, "system", "Task notification"],
+    [1, "user", "You"],
+  ]);
+  expect(items[2]?.body).toContain("Bye!");
+});

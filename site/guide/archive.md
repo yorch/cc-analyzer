@@ -21,7 +21,7 @@ git -C ~/cc-archive remote add origin <private-repository-url>
 git -C ~/cc-archive push -u origin HEAD
 ```
 
-`archive run` creates the directory and initializes a Git repository if needed, copies the session trees, and commits them. Starting with an empty remote avoids an unrelated initial commit to reconcile.
+`archive run` creates the directory (readable only by you) and initializes a Git repository if needed, copies the session trees, and commits them. A directory you created yourself keeps its permissions; the command warns when other users of the computer can read it. Starting with an empty remote avoids an unrelated initial commit to reconcile.
 
 ## 2. Connect another computer
 
@@ -86,7 +86,8 @@ Only use the same alias for paths you deliberately want combined. Changing an al
 
 ## 4. Keep sessions in sync
 
-Before archiving, pull first. `archive run` refuses to proceed when the repository has uncommitted changes, so finish or resolve local Git work before continuing:
+Before archiving, pull first. `archive run` refuses to proceed when the repository has uncommitted changes, so finish or resolve local Git work before continuing. Files that an interrupted `archive run` left behind are the exception: the next run commits them.
+
 
 ```sh
 git -C ~/cc-archive pull --ff-only
@@ -104,6 +105,23 @@ git -C ~/cc-archive push
 ```
 
 The opt-in still only commits locally; pushes remain manual. Turn it off with `cc-analyzer archive index off`.
+
+If archiving fails, indexing still runs and prints why. A file that cannot be copied, or that would have to be written through a symbolic link inside the archive, is skipped and named, and the rest is archived; `archive run` then exits 1.
+
+### When the archive is not available
+
+If the archive directory is missing or empty, for example because its drive is not connected, reports and indexing carry on. The sessions and aliases already indexed from it stay as they were, a warning names the path, and nothing is archived. If the index was rebuilt in the meantime, for example by an upgrade, there is nothing left to keep: the warning says so, and the sessions found only in the archive return with the first `index` after it is back. To stop using the archive:
+
+```sh
+cc-analyzer archive unset
+cc-analyzer index
+```
+
+This turns off archiving during index as well. The repository itself is not touched, but the next index drops the sessions that were read only from it.
+
+### Exact copies on Windows
+
+New archives contain a `.gitattributes` file that stops Git from rewriting line endings, and an older archive gains one on its next `archive run`. A computer that had already cloned the archive with `core.autocrlf` enabled should clone it again, because its converted copies no longer match the originals and are listed as separate sessions.
 
 ### When a pull is not a fast-forward
 

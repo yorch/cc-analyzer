@@ -22,14 +22,37 @@ export interface ModelPricing extends TokenRates {
   /** Context-window size (LiteLLM `max_input_tokens`), when known — the
    * ceiling the context-fill charts draw as the limit line. */
   maxInputTokens?: number;
-  /** Long-context rates (LiteLLM `*_above_200k_tokens`): what Anthropic
-   * charges when a request's prompt exceeds 200K tokens (the 1M-context
-   * beta). Absent for models without a long-context tier. */
-  above200k?: TokenRates;
+  /** Long-prompt tier (LiteLLM `*_above_<N>k_tokens`): the rates a request is
+   * billed at once its prompt exceeds `threshold` tokens. The threshold is the
+   * source's, per model: 100K for Haiku 5.5, 200K for the older 1M-context
+   * beta. Absent for models billed at one rate whatever the prompt size. */
+  longContext?: LongContextTier;
+  /** What fast mode multiplies every rate by (LiteLLM
+   * `provider_specific_entry.fast`), when the source publishes it. */
+  fastMultiplier?: number;
 }
 
-/** Prompt-side tokens above which `above200k` rates apply (when present). */
-export const LONG_CONTEXT_THRESHOLD = 200_000;
+export interface LongContextTier {
+  /** Prompt-side tokens above which `rates` apply to the whole request. */
+  threshold: number;
+  rates: TokenRates;
+}
+
+/**
+ * Fast-mode multipliers the pricing source does not publish (any more), keyed
+ * by bare model id. Used only when the table has none for the model.
+ *
+ * Verified 2026-12-22. Opus 5.6: Anthropic's fast-mode page lists $8/$40 against
+ * the standard $4/$20. The others left LiteLLM when Anthropic removed fast mode
+ * for them, so their values come from tagged LiteLLM releases of the time
+ * (4.6 and 4.7: v1.84.0; 4.8: v1.95.0).
+ */
+const DOCUMENTED_FAST_MULTIPLIERS: ReadonlyMap<string, number> = new Map([
+  ["claude-opus-5-6", 2],
+  ["claude-opus-4-8", 2],
+  ["claude-opus-4-7", 6],
+  ["claude-opus-4-6", 6],
+]);
 
 export type PricingTable = Record<string, ModelPricing>;
 
@@ -140,14 +163,34 @@ export const promptTokens = (t: TokenCounts): number =>
   t.inputTokens + t.cacheReadTokens + t.cacheWrite5mTokens + t.cacheWrite1hTokens;
 
 /**
- * The rates one API call is billed at. Anthropic's long-context tier switches
- * the WHOLE request to the higher rates once the prompt exceeds 200K tokens —
+ * Did this call report no tokens at all? Claude Code writes such a stub (model
+ * `<synthetic>`) for a rate limit, overload, or login error: no request ran, so
+ * its 0 is not a context size and must not enter a context reading.
+ */
+export const isEmptyCall = (t: TokenCounts): boolean =>
+  promptTokens(t) === 0 && t.outputTokens === 0;
+
+/**
+ * The rates one API call is billed at. The long-prompt tier switches the WHOLE
+ * request to the higher rates once the prompt exceeds the model's threshold —
  * it is not a marginal rate on the excess — so callers pass one call's tokens,
  * never an aggregate (an aggregated mix would trip the threshold spuriously).
  */
 export function effectivePricing(pricing: ModelPricing, tokens: TokenCounts): ModelPricing {
-  if (!pricing.above200k || promptTokens(tokens) <= LONG_CONTEXT_THRESHOLD) return pricing;
-  return { ...pricing.above200k, maxInputTokens: pricing.maxInputTokens };
+  const tier = pricing.longContext;
+  if (!tier || promptTokens(tokens) <= tier.threshold) return pricing;
+  return { ...tier.rates, maxInputTokens: pricing.maxInputTokens };
+}
+
+/** Every rate times `factor` (cache multipliers apply on top of fast mode). */
+function scaleRates(p: ModelPricing, factor: number): ModelPricing {
+  return {
+    inputCostPerToken: p.inputCostPerToken * factor,
+    outputCostPerToken: p.outputCostPerToken * factor,
+    cacheWrite5mCostPerToken: p.cacheWrite5mCostPerToken * factor,
+    cacheWrite1hCostPerToken: p.cacheWrite1hCostPerToken * factor,
+    cacheReadCostPerToken: p.cacheReadCostPerToken * factor,
+  };
 }
 
 export const addTokens = (a: TokenCounts, b: TokenCounts): TokenCounts => ({
@@ -199,26 +242,58 @@ export const addCost = (a: CostBreakdown, b: CostBreakdown): CostBreakdown => ({
 
 export interface ResolvedPricing {
   pricing: ModelPricing;
-  /** True when matched by exact model id; false when matched by family heuristic. */
+  /** True when the table prices this very model; false when the price was
+   * borrowed (another version of the family, or another provider's entry). */
   exact: boolean;
+  /** Fast-mode factor for this model, when known. */
+  fastMultiplier?: number;
 }
-
-// Family lookups scan the whole table (thousands of LiteLLM entries), and the
-// analyzer resolves per assistant event — memoize per table instance.
-const familyCache = new WeakMap<PricingTable, Map<string, ModelPricing | undefined>>();
 
 /**
- * Version key for ordering ids within a family: the numeric segments of the id,
- * excluding date stamps (runs of 6+ digits like `20250514`). So
- * `claude-opus-4-1` → [4, 1] beats `claude-opus-4` → [4], and a trailing release
- * date doesn't inflate the comparison. Compared element-wise, longer-wins on a
- * shared prefix.
+ * A Claude model id taken apart: `us.anthropic.claude-opus-4-7-v1:0`,
+ * `claude-opus-4-7@20260416`, `claude-opus-4-7[1m]` and `claude-opus-4-7` all
+ * name opus 4.7. Both orders parse (`claude-3-5-haiku-…`, `claude-haiku-4-5`).
+ * The date, `latest`, Bedrock revision and `[1m]` decorations are dropped; an
+ * id with anything else on it does not parse, so it can never pass for exact.
  */
-function versionKey(id: string): number[] {
-  return (id.match(/\d+/g) ?? []).filter((s) => s.length < 6).map(Number);
+const CLAUDE_ID =
+  /^(?:(.*)[./])?claude-(?:([a-z]+)-(\d{1,2})(?:[-.](\d{1,2}))?|(\d{1,2})(?:[-.](\d{1,2}))?-([a-z]+))(?:-v\d+)?(?:[-@]\d{8})?(?:[-@]latest)?(?:-v\d+(?::\d+)?)?(?:\[\w+\])?$/;
+
+interface ClaudeId {
+  /** Provider part, "" for Anthropic's own bare (or `anthropic/`) ids. */
+  provider: string;
+  family: string;
+  version: number[];
 }
 
-function compareVersionKeys(a: number[], b: number[]): number {
+/** `4.0` and `4` are the same version. */
+const trimVersion = (v: number[]): number[] => (v.at(-1) === 0 ? v.slice(0, -1) : v);
+
+function parseClaudeId(id: string): ClaudeId | undefined {
+  const m = CLAUDE_ID.exec(id.toLowerCase());
+  if (!m) return undefined;
+  const provider = m[1] ?? "";
+  const version = [m[3] ?? m[5], m[4] ?? m[6]].filter((n) => n !== undefined).map(Number);
+  return {
+    provider: provider === "anthropic" ? "" : provider,
+    family: (m[2] ?? m[7]) as string,
+    version: trimVersion(version),
+  };
+}
+
+/** Version of an id that did not parse: its short digit runs after `claude`
+ * (runs of 6+ digits are dates). Empty when it carries none. */
+function looseVersion(id: string): number[] {
+  const tail = id.slice(Math.max(0, id.indexOf("claude"))).replace(/-v\d+(:\d+)?/g, "");
+  return trimVersion(
+    (tail.match(/\d+/g) ?? [])
+      .filter((s) => s.length < 6)
+      .map(Number)
+      .slice(0, 2),
+  );
+}
+
+function compareVersions(a: number[], b: number[]): number {
   const len = Math.max(a.length, b.length);
   for (let i = 0; i < len; i++) {
     const x = a[i] ?? -1;
@@ -228,64 +303,186 @@ function compareVersionKeys(a: number[], b: number[]): number {
   return 0;
 }
 
-/**
- * Best pricing entry for a model family. Prefers bare Anthropic ids
- * (`claude-…` / `anthropic/claude-…`) over provider variants (Bedrock, Vertex)
- * and, among those, the newest by version segments (see `versionKey`) — so an
- * unknown `claude-opus-4-9` prices off the latest opus rather than a stale
- * `claude-3-opus` or whatever entry happens to come first in table order.
- */
-function familyPricing(table: PricingTable, family: string): ModelPricing | undefined {
-  let cache = familyCache.get(table);
-  if (!cache) {
-    cache = new Map();
-    familyCache.set(table, cache);
-  }
-  if (cache.has(family)) return cache.get(family);
+interface TableIndex {
+  /** `provider|family|version` → table key. */
+  byModel: Map<string, string>;
+  /** Anthropic's own entries per family, oldest version first. */
+  families: Map<string, { version: number[]; key: string }[]>;
+  /** Any provider's first entry per family, for a table with no bare ids. */
+  anyProvider: Map<string, string>;
+  resolved: Map<string, ResolvedPricing | undefined>;
+}
 
-  let bestVer: number[] | undefined;
-  let best: ModelPricing | undefined;
-  let fallback: ModelPricing | undefined;
-  for (const [key, pricing] of Object.entries(table)) {
-    const k = key.toLowerCase();
-    if (!k.includes(family)) continue;
-    fallback ??= pricing;
-    const bare = k.startsWith("claude-")
-      ? k
-      : k.startsWith("anthropic/claude-")
-        ? k.slice("anthropic/".length)
-        : undefined;
-    if (!bare) continue;
-    const ver = versionKey(bare);
-    if (!bestVer || compareVersionKeys(ver, bestVer) > 0) {
-      bestVer = ver;
-      best = pricing;
+const modelKey = (m: ClaudeId): string => `${m.provider}|${m.family}|${m.version.join(".")}`;
+
+// Indexing scans the whole table (thousands of LiteLLM entries), and the
+// analyzer resolves per assistant event — memoize per table instance.
+const indexCache = new WeakMap<PricingTable, TableIndex>();
+
+function indexTable(table: PricingTable): TableIndex {
+  const cached = indexCache.get(table);
+  if (cached) return cached;
+  const index: TableIndex = {
+    byModel: new Map(),
+    families: new Map(),
+    anyProvider: new Map(),
+    resolved: new Map(),
+  };
+  for (const key of Object.keys(table)) {
+    const id = parseClaudeId(key);
+    if (!id) continue;
+    const mk = modelKey(id);
+    // Several keys can name one model (dated and undated): the plainest wins.
+    const prev = index.byModel.get(mk);
+    if (prev === undefined || key.length < prev.length) index.byModel.set(mk, key);
+    if (!index.anyProvider.has(id.family)) index.anyProvider.set(id.family, key);
+    if (id.provider === "") {
+      const list = index.families.get(id.family) ?? [];
+      list.push({ version: id.version, key });
+      index.families.set(id.family, list);
     }
   }
-  const result = best ?? fallback;
-  cache.set(family, result);
-  return result;
+  for (const list of index.families.values())
+    list.sort((a, b) => compareVersions(a.version, b.version));
+  indexCache.set(table, index);
+  return index;
+}
+
+/**
+ * The closest known relative of an unknown model: the newest version that is
+ * not newer than it, else the oldest one known. So `claude-opus-4-9` borrows
+ * 4.8's price rather than a later generation's, an id newer than everything
+ * borrows the newest, and so does an id with no version to compare.
+ */
+function nearestInFamily(index: TableIndex, id: string): string | undefined {
+  const lower = id.toLowerCase();
+  const parsed = parseClaudeId(id);
+  const families = new Set([...index.families.keys(), ...index.anyProvider.keys()]);
+  const family =
+    parsed && families.has(parsed.family)
+      ? parsed.family
+      : [...families].find((f) => lower.includes(f));
+  if (family === undefined) return undefined;
+  const known = index.families.get(family);
+  if (!known) return index.anyProvider.get(family);
+  const version = parsed?.version ?? looseVersion(lower);
+  if (version.length === 0) return known.at(-1)?.key;
+  const notNewer = known.filter((k) => compareVersions(k.version, version) <= 0);
+  return (notNewer.at(-1) ?? known[0])?.key;
 }
 
 /**
  * Resolve a session model id (e.g. `claude-opus-4-7`) to pricing.
- * Tries exact match, then an `anthropic/`-prefixed match, then a family
- * heuristic (opus/sonnet/haiku) so newer versioned models still get a price.
+ *
+ * Tries the id as written, then the same model under another spelling (date,
+ * `latest`, Bedrock/Vertex decorations, `[1m]`), and only then borrows the
+ * nearest version of the family, which is not exact. A provider-prefixed id
+ * whose own provider has no entry borrows Anthropic's price for that model and
+ * is not exact either: regional endpoints charge a premium the id can't show.
  */
 export function resolveModel(table: PricingTable, modelId: string): ResolvedPricing | undefined {
-  const exact = table[modelId] ?? table[`anthropic/${modelId}`];
-  if (exact) return { pricing: exact, exact: true };
+  const index = indexTable(table);
+  if (index.resolved.has(modelId)) return index.resolved.get(modelId);
 
-  const family = /opus/i.test(modelId)
-    ? "opus"
-    : /sonnet/i.test(modelId)
-      ? "sonnet"
-      : /haiku/i.test(modelId)
-        ? "haiku"
-        : undefined;
-  if (family) {
-    const pricing = familyPricing(table, family);
-    if (pricing) return { pricing, exact: false };
+  let key: string | undefined;
+  let exact = true;
+  // `hasOwn`, not a plain lookup: "constructor" must not find Object's.
+  if (Object.hasOwn(table, modelId)) key = modelId;
+  else if (Object.hasOwn(table, `anthropic/${modelId}`)) key = `anthropic/${modelId}`;
+  else {
+    const id = parseClaudeId(modelId);
+    if (id) key = index.byModel.get(modelKey(id));
+    if (key === undefined) {
+      exact = false;
+      if (id) key = index.byModel.get(modelKey({ ...id, provider: "" }));
+      key ??= nearestInFamily(index, modelId);
+    }
   }
-  return undefined;
+
+  const pricing = key === undefined ? undefined : table[key];
+  let result: ResolvedPricing | undefined;
+  if (key !== undefined && pricing) {
+    const id = parseClaudeId(key);
+    const fastMultiplier =
+      pricing.fastMultiplier ??
+      (id && DOCUMENTED_FAST_MULTIPLIERS.get(`claude-${id.family}-${id.version.join("-")}`));
+    result = { pricing, exact, ...(fastMultiplier ? { fastMultiplier } : {}) };
+  }
+  index.resolved.set(modelId, result);
+  return result;
+}
+
+/**
+ * How well a call could be priced: `exact` from the model's own published
+ * rates, `estimated` from a borrowed or incomplete rate, `unpriced` when
+ * nothing matched and the call counts as $0.
+ */
+export type PricingQuality = "exact" | "estimated" | "unpriced";
+
+const QUALITY_RANK: Record<PricingQuality, number> = { unpriced: 0, estimated: 1, exact: 2 };
+
+function qualityOf(resolved: ResolvedPricing | undefined, fast: boolean): PricingQuality {
+  if (!resolved) return "unpriced";
+  return resolved.exact && (!fast || resolved.fastMultiplier) ? "exact" : "estimated";
+}
+
+/** Calls of one model (at one speed) that could not be priced exactly. */
+export interface PricingGap {
+  model: string;
+  quality: Exclude<PricingQuality, "exact">;
+  /** Set when these calls ran in fast mode. */
+  fast?: true;
+  /** What they were counted as: $0 when unpriced. */
+  cost: number;
+  tokens: number;
+}
+
+/**
+ * Would this table price any of these calls better than when they were priced?
+ * The one re-pricing predicate: the indexer re-analyzes a row on it and
+ * `index --check` reports the row on it. Exactly priced calls leave no gap, so
+ * a changed rate alone never re-prices a session (`index --rebuild` does).
+ */
+export function pricedBetterNow(table: PricingTable, gaps: readonly PricingGap[]): boolean {
+  return gaps.some(
+    (g) =>
+      QUALITY_RANK[qualityOf(resolveModel(table, g.model), g.fast === true)] >
+      QUALITY_RANK[g.quality],
+  );
+}
+
+export interface PricedCall {
+  cost: CostBreakdown;
+  quality: PricingQuality;
+  resolved?: ResolvedPricing;
+}
+
+/**
+ * Price one de-duplicated API call: model, long-prompt tier, fast mode.
+ *
+ * Fast mode is a multiple of the base rates at any prompt size, so it replaces
+ * the long-prompt tier rather than stacking on it. With no known multiplier the
+ * call keeps the standard rate and is flagged, never guessed.
+ */
+export function priceCall(
+  table: PricingTable,
+  model: string | undefined,
+  tokens: TokenCounts,
+  fast = false,
+): PricedCall {
+  const resolved = model ? resolveModel(table, model) : undefined;
+  let pricing: ModelPricing | undefined;
+  if (resolved) {
+    pricing =
+      fast && resolved.fastMultiplier
+        ? scaleRates(resolved.pricing, resolved.fastMultiplier)
+        : effectivePricing(resolved.pricing, tokens);
+  }
+  const cost = computeCost(tokens, pricing);
+  // A zero-token call costs $0 under any table, so an unpriceable model on it
+  // (Claude Code's "<synthetic>" error stubs) must not flag the session's real
+  // spend as heuristic.
+  const quality = isEmptyCall(tokens) ? "exact" : qualityOf(resolved, fast);
+  cost.estimated = quality !== "exact";
+  return { cost, quality, resolved };
 }

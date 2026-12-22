@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { formatCount, formatTokens, formatUSD, table } from "../../src/cli/format.ts";
+import {
+  formatCount,
+  formatTokens,
+  formatUSD,
+  pctFloor,
+  table,
+  truncate,
+} from "../../src/cli/format.ts";
 
 describe("formatTokens", () => {
   test("shows io only when there is no cache", () => {
@@ -47,4 +54,35 @@ describe("table alignment", () => {
       ),
     ).toBe("name     cost\n-----  ------\nalpha   $2.00\nb      $12.00");
   });
+});
+
+describe("wide and hostile text", () => {
+  test("columns line up by terminal width, not string length", () => {
+    const lines = table(
+      ["name", "n"],
+      [
+        ["日本語", "1"],
+        ["ab🎉", "2"],
+        ["plain", "3"],
+      ],
+    ).split("\n");
+    const columns = lines.map((l) => Bun.stringWidth(l.replace(/\S+$/, "")));
+    expect(new Set(columns).size).toBe(1);
+  });
+  test("truncate counts columns and never splits a character", () => {
+    expect(truncate("ab🎉cd", 4)).toBe("ab…");
+    expect(truncate("ab🎉cd", 5)).toBe("ab🎉…");
+    expect(truncate("日本語", 6)).toBe("日本語");
+  });
+  test("a cell or title cannot carry escapes or forge a row", () => {
+    expect(table(["t"], [["a\u001b[2J\r\nb"]])).toBe("t\n---\na b");
+    expect(truncate("a\u001b]0;x\u0007\rb", 10)).toBe("a b");
+  });
+});
+
+test("pctFloor never claims 100% for less than all of it", () => {
+  expect(pctFloor(1 - 3 / 17_800, 2)).toBe("99.98%");
+  expect(pctFloor(0.999999, 2)).toBe("99.99%");
+  expect(pctFloor(1, 2)).toBe("100%");
+  expect(pctFloor(0.57, 2)).toBe("57.00%");
 });

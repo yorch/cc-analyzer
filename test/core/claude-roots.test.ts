@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
@@ -319,3 +319,24 @@ describe("tier resolution · values that have broken it before", () => {
     });
   }
 });
+
+test.if(process.platform !== "win32")(
+  "a root listed again through a symlink is one root, under its first spelling",
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "cc-roots-link-"));
+    try {
+      const real = join(dir, "real");
+      const link = join(dir, "link");
+      mkdirSync(real);
+      symlinkSync(real, link);
+      setClaudeRootsOverride([link, real]);
+      expect(claudeRoots()).toEqual([{ path: link, slug: rootSlug(link), source: "flag" }]);
+      // Unresolvable paths (unmounted) are still told apart by their spelling.
+      const gone = [join(dir, "a"), join(dir, "b")];
+      setClaudeRootsOverride(gone);
+      expect(claudeRoots().map((r) => r.path)).toEqual(gone);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

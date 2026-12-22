@@ -2,6 +2,7 @@ import {
   type AgentMeta,
   type AssistantEvent,
   type ContentBlock,
+  contentBlocks,
   isCorrectionPrompt,
   isInterruptionEvent,
   isRealPrompt,
@@ -9,7 +10,9 @@ import {
   isUsableUser,
   type ParseCoverage,
   type SessionEvent,
+  slashCommandName,
   type ToolUseBlock,
+  textOf,
   type Usage,
 } from "./events.ts";
 import {
@@ -17,16 +20,17 @@ import {
   addTokens,
   type CostBreakdown,
   cacheTokens,
-  computeCost,
-  effectivePricing,
   ioTokens,
+  isEmptyCall,
+  type PricingGap,
   type PricingTable,
+  priceCall,
   promptTokens,
-  resolveModel,
   type TokenCounts,
   zeroCost,
   zeroTokens,
 } from "./pricing.ts";
+import { isPlausibleMs } from "./stats-types.ts";
 import {
   capDetail,
   makeResultHint,
@@ -201,6 +205,10 @@ export interface SessionAnalysis {
   /** Per-turn timeline. Empty when analysis ran in aggregate-only mode. */
   turns: Turn[];
   models: Record<string, ModelUsage>;
+  /** Calls that could not be priced exactly, per model and speed: what was
+   * estimated, and what counts as $0 because no price is known. Empty when
+   * every call was priced from its own model's published rates. */
+  pricingGaps: PricingGap[];
   tools: Record<string, number>;
   /** Per-tool count of tool_uses whose result was an error. */
   toolErrors: Record<string, number>;
@@ -223,6 +231,14 @@ export interface SessionAnalysis {
    * turn. Empty when the session invoked no skills. Available in aggregate mode.
    */
   skillTurnCosts: Record<string, SkillTurnCost>;
+  /**
+   * Prompt-type slash commands the user typed (`/deploy` → `deploy`), by count.
+   * Running a skill this way leaves no `Skill` tool_use, so these are not
+   * `skills` invocations and carry no cost; the setup audit reads them only as
+   * proof of use. Local-only commands (`/exit`) are not recorded. Available in
+   * aggregate mode.
+   */
+  slashCommands: Record<string, number>;
   subagents: string[];
   /**
    * Per-burst sidechain spend (see `SidechainBurst`), ordered by start time
@@ -279,6 +295,8 @@ export interface SessionAnalysis {
   /** Files some chain read ≥ 3 times, ordered by total session-wide reads
    * (most re-read first), capped at 20 entries. */
   rereadFiles: string[];
+  /** Session-wide read count of each file in `rereadFiles`, across chains. */
+  rereadCounts: Record<string, number>;
   /**
    * Turns whose events include a machine-written user interruption marker
    * (`isInterruptionMarker`: "[Request interrupted by user]" /
@@ -380,24 +398,202 @@ const FILE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 /** Gaps between consecutive events longer than this count as idle, not work. */
 export const ACTIVE_GAP_MS = 5 * 60_000;
 
-/** Strip leading `FOO=bar`-style env assignments from a command line. */
-function stripEnvAssignments(command: string): string {
-  let rest = command.trimStart();
-  for (;;) {
-    const m = rest.match(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/);
-    if (!m) break;
-    rest = rest.slice(m[0].length);
+/** Open quotes / parentheses while scanning shell text; the last one governs. */
+type ShellNesting = ("'" | '"' | "`" | "(" | "{")[];
+
+const shellQuoted = (nesting: ShellNesting): boolean => {
+  const top = nesting[nesting.length - 1];
+  return top === "'" || top === '"';
+};
+
+/** Step over one lexical unit at `i`, updating `nesting`; returns the next index. */
+function shellStep(s: string, i: number, nesting: ShellNesting): number {
+  const top = nesting[nesting.length - 1];
+  const c = s[i];
+  if (top === "'") {
+    if (c === "'") nesting.pop();
+    return i + 1;
   }
-  return rest;
+  if (c === "\\") return i + 2;
+  if (c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
+    nesting.push(s[i + 1] as "(" | "{");
+    return i + 2;
+  }
+  if (c === "`" || c === '"') {
+    if (top === c) nesting.pop();
+    else nesting.push(c);
+    return i + 1;
+  }
+  if (top === '"') return i + 1;
+  if (c === "'") nesting.push(c);
+  else if (c === "(") nesting.push(c);
+  else if ((c === ")" && top === "(") || (c === "}" && top === "{")) nesting.pop();
+  return i + 1;
 }
 
-/** One shared (heuristic) command-line segmentation for the shell metrics:
- * split on `&&`, `;`, pipes, and newlines, env assignments stripped. */
+/** Keywords and transparent wrappers a command can sit behind. */
+const SHELL_PREFIX = new RegExp(
+  [
+    "(?:if|then|elif|else|while|until|do|\\{|\\}|!)(?:\\s+|$)",
+    "(?:time|nohup|command|exec|env)\\s+(?=[^\\s\\d-])",
+    "nice\\s+(?:-n\\s*-?\\d+\\s+|-\\d+\\s+)?",
+    "g?timeout\\s+(?:-[ks]\\s+[^\\s-]\\S*\\s+|-\\S+\\s+)*\\d+(?:\\.\\d+)?[smhd]?\\s+",
+    "[\\w-]+\\s*\\(\\)\\s*(?:\\{\\s*|$)", // a function header
+  ]
+    .map((p) => `^${p}`)
+    .join("|"),
+);
+
+/** Nothing but keywords so far: a `(` here opens a subshell, not an argument. */
+const ONLY_KEYWORDS = /^\s*(?:(?:if|then|elif|else|while|until|do|time|\{|\}|!)\s*)*$/;
+
+/** Segments that are shell syntax, not a command: loop/case headers, closers. */
+const SHELL_SYNTAX = /^(?:for|case|select|function|done|fi|esac)(?:\s|$)/;
+
+const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+
+/** The command inside one raw segment, or "" when it holds none: assignments,
+ * keywords, and wrappers such as `timeout 60` are peeled off the front. */
+function shellCommand(segment: string): string {
+  let rest = segment.trim();
+  for (;;) {
+    if (SHELL_SYNTAX.test(rest)) return "";
+    const assignment = rest.match(ASSIGNMENT);
+    if (assignment) {
+      const nesting: ShellNesting = [];
+      let i = assignment[0].length;
+      while (i < rest.length && (nesting.length > 0 || !/\s/.test(rest[i] as string))) {
+        i = shellStep(rest, i, nesting);
+      }
+      rest = rest.slice(i).trimStart();
+      continue;
+    }
+    const prefix = rest.match(SHELL_PREFIX);
+    if (!prefix) return rest;
+    rest = rest.slice(prefix[0].length);
+  }
+}
+
+/** `<<EOF`, `<<-'EOF'`, `<<"EOF"`: a heredoc redirection and its delimiter. */
+const HEREDOC = /<<-?\s*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w.-]*))/y;
+
+/** Index just past a heredoc's terminator line, or undefined when it has none. */
+function heredocEnd(s: string, from: number, delimiter: string): number | undefined {
+  let start = from;
+  while (start < s.length) {
+    const nl = s.indexOf("\n", start);
+    const end = nl === -1 ? s.length : nl;
+    if (s.slice(start, end).trim() === delimiter) return Math.min(end + 1, s.length);
+    start = end + 1;
+  }
+  return undefined;
+}
+
+/**
+ * The one (heuristic) command-line segmentation behind the shell metrics: the
+ * individual commands of a Bash call. Splits on `&&`, `||`, `|`, `;`, `&`, and
+ * newlines **outside** quotes and substitutions, and drops what is not a
+ * command — heredoc bodies, comments, shell keywords, bare assignments. It is a
+ * tokenizer, not a shell parser: commands inside `$(…)` are not counted.
+ */
 function shellSegments(command: string): string[] {
-  return command
-    .split(/&&|;|\|{1,2}|\r?\n/)
-    .map((segment) => stripEnvAssignments(segment.trim()))
-    .filter((segment) => segment !== "");
+  const segments: string[] = [];
+  const nesting: ShellNesting = [];
+  let heredocs: string[] = [];
+  const unterminated = new Set<string>();
+  let subshells = 0;
+  let current = "";
+  const flush = () => {
+    const found = shellCommand(current);
+    if (found !== "") segments.push(found);
+    current = "";
+  };
+  let i = 0;
+  while (i < command.length) {
+    const c = command[i] as string;
+    const next = command[i + 1];
+    if (!shellQuoted(nesting)) {
+      if (c === "\\" && (next === "\n" || next === "\r")) {
+        current += " "; // line continuation
+        i += next === "\r" ? 3 : 2;
+        continue;
+      }
+      if (c === "#" && (i === 0 || /[\s;&|(]/.test(command[i - 1] as string))) {
+        const nl = command.indexOf("\n", i);
+        i = nl === -1 ? command.length : nl;
+        continue;
+      }
+      if (command.startsWith("<<<", i)) {
+        current += "<<<";
+        i += 3;
+        continue;
+      }
+      if (c === "<" && next === "<") {
+        HEREDOC.lastIndex = i;
+        const m = HEREDOC.exec(command);
+        if (m) {
+          heredocs.push((m[1] ?? m[2] ?? m[3]) as string);
+          current += m[0];
+          i += m[0].length;
+          continue;
+        }
+      }
+      if (c === "\n") {
+        i += 1;
+        for (const delimiter of heredocs) {
+          if (unterminated.has(delimiter)) continue; // don't rescan the rest again
+          const end = heredocEnd(command, i, delimiter);
+          if (end === undefined) unterminated.add(delimiter);
+          else i = end;
+        }
+        heredocs = [];
+        if (nesting.length === 0) flush();
+        else current += " ";
+        continue;
+      }
+    }
+    if (nesting.length === 0) {
+      // `2>&1`, `&>file` and `>|file` are redirections, not separators.
+      const redirect = command[i - 1] === ">" || command[i - 1] === "<" || next === ">";
+      if (c === ";" || (c === "|" && command[i - 1] !== ">") || (c === "&" && !redirect)) {
+        flush();
+        i += 1;
+        continue;
+      }
+      if (c === "(" && ONLY_KEYWORDS.test(current)) {
+        current = "";
+        subshells += 1;
+        i += 1;
+        continue;
+      }
+      if (c === ")") {
+        // Closes a subshell, or ends a `case` pattern (which is no command).
+        if (subshells > 0) {
+          subshells -= 1;
+          flush();
+        } else current = "";
+        i += 1;
+        continue;
+      }
+    }
+    const end = shellStep(command, i, nesting);
+    current += command.slice(i, end);
+    i = end;
+  }
+  flush();
+  return segments;
+}
+
+/** The program a command starts with: unquoted basename, lowercased. */
+function shellProgram(first: string): string {
+  if (/^\d*[<>]/.test(first)) return "";
+  const base = (
+    first
+      .replace(/^["']|["']$/g, "")
+      .split("/")
+      .pop() ?? ""
+  ).toLowerCase();
+  return /[\p{L}\p{N}]/u.test(base) ? base : ""; // `[`, `:`, a stray bracket
 }
 
 /**
@@ -408,8 +604,7 @@ function shellSegments(command: string): string[] {
 export function commandFamily(command: string): string | undefined {
   let fallback: string | undefined;
   for (const segment of shellSegments(command)) {
-    const first = segment.split(/\s+/, 1)[0] ?? "";
-    const base = (first.split("/").pop() ?? "").toLowerCase();
+    const base = shellProgram(segment.split(/\s+/, 1)[0] ?? "");
     if (!base) continue;
     if (base === "cd" || base === "pushd") {
       fallback ??= base;
@@ -420,33 +615,45 @@ export function commandFamily(command: string): string | undefined {
   return fallback;
 }
 
+/** Launchers that run the tool named after them (`npx vitest`, `uv run pytest`,
+ * `python -m pytest`). Kept in the head, since they are what was typed. */
+const TOOL_RUNNER =
+  /^(?:(?:npx|bunx)\s+(?:-\S+\s+)*|(?:npm|pnpm|yarn|bun)\s+(?:exec|dlx|x)\s+(?:-\S+\s+)*|yarn\s+(?=(?:jest|vitest)\b)|(?:uv|poetry|pipenv|pdm|hatch)\s+run\s+(?:-\S+\s+)*|bundle\s+exec\s+|(?:python|py)[\d.]*\s+-m\s+)+/;
+
 /**
  * Normalized head of one shell segment: the basename+lowercased program plus
- * up to two following tokens ("npm run test", "git commit -m"). This is the
+ * up to two following tokens ("npm run test", "git commit -m"); a launcher
+ * prefix (`TOOL_RUNNER`) does not use up that allowance. This is the
  * raw signal stored in the index (schema v6), so command classification —
  * families, test-runner detection — happens at query time in `stats.ts` and
  * can evolve without a reindex. `cd`/`pushd` segments are navigation noise
- * and record nothing.
+ * and record nothing. An assignment argument (`export TOKEN=…`) keeps only its
+ * name: heads are printed by `stats`, and the value may be a secret.
  */
 export function commandHead(segment: string): string | undefined {
-  const tokens = segment.split(/\s+/, 3);
-  const first = tokens[0];
-  if (!first) return undefined;
-  const base = (first.split("/").pop() ?? "").toLowerCase();
+  const tokens = segment.trim().split(/\s+/);
+  const base = shellProgram(tokens[0] ?? "");
   if (!base || base === "cd" || base === "pushd") return undefined;
-  return [base, ...tokens.slice(1)].join(" ").slice(0, 60);
+  const args = tokens.slice(1, 12).map((t) => t.replace(/^(["']?[A-Za-z_]\w*=).*$/, "$1"));
+  const line = [base, ...args].join(" ");
+  const runner = TOOL_RUNNER.exec(line)?.[0] ?? "";
+  const kept = (runner === "" ? 0 : runner.trim().split(" ").length) + 3;
+  return line.split(" ").slice(0, kept).join(" ").slice(0, 60);
 }
 
-// Anchored at the start of a command segment so a runner name appearing in an
+// Anchored at the start of a command so a runner name appearing in an
 // argument (`grep -rn "go test" src/`, `cat jest.config.js`) doesn't match.
 const TEST_RUNNER =
-  /^(?:(?:bun|npm|pnpm|yarn|deno)\s+(?:run\s+)?test\b|pytest\b|jest\b|vitest\b|go\s+test\b|cargo\s+test\b|mvn\s+test\b|(?:\.\/)?gradlew?\s+test\b|make\s+test\b|rspec\b|phpunit\b|ctest\b)/;
+  /^(?:(?:bun|npm|pnpm|yarn|deno)\s+(?:run\s+)?test\b|pytest\b|jest\b|vitest\b|go\s+test\b|cargo\s+test\b|mvn\s+test\b|gradlew?\s+test\b|make\s+test\b|rspec\b|phpunit\b|ctest\b)/;
 
-/** Heuristic: does this shell command run a test suite? Each segment is
- * checked at its start (after env assignments), not anywhere in the string.
- * Also valid on a stored `commandHead` (a head is a single clean segment). */
+/** Heuristic: does this shell command run a test suite? Judged on each
+ * segment's `commandHead`, so the live answer and the query-time one over a
+ * stored head (itself a valid input here) cannot disagree. */
 export function isTestCommand(command: string): boolean {
-  return shellSegments(command).some((segment) => TEST_RUNNER.test(segment));
+  return shellSegments(command).some((segment) => {
+    const head = commandHead(segment);
+    return head !== undefined && TEST_RUNNER.test(head.replace(TOOL_RUNNER, ""));
+  });
 }
 
 /** Extract the four priced token categories from a usage block. */
@@ -480,12 +687,8 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 function promptPreview(content: unknown): string {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const text = content
-    .map((b) => {
-      const block = b as (ContentBlock & { text?: string }) | null;
-      return block?.type === "text" && typeof block.text === "string" ? block.text : "";
-    })
+  const text = contentBlocks(content)
+    .map((b) => (b.type === "text" ? textOf((b as { text?: unknown }).text) : ""))
     .join(" ")
     .trim();
   return text;
@@ -545,10 +748,12 @@ class SessionAnalyzer {
   private readonly gitBranches = new Set<string>();
   private readonly versions = new Set<string>();
   private readonly models: Record<string, ModelUsage> = {};
+  private readonly pricingGaps = new Map<string, PricingGap>();
   private readonly tools: Record<string, number> = {};
   private readonly toolErrors: Record<string, number> = {};
   private readonly skills: Record<string, number> = {};
   private readonly skillErrors: Record<string, number> = {};
+  private readonly slashCommands: Record<string, number> = {};
   private readonly skillTurnCosts: Record<string, SkillTurnCost> = {};
   private readonly subagents = new Set<string>();
   private readonly filesTouched = new Set<string>();
@@ -568,6 +773,7 @@ class SessionAnalyzer {
   // boundary's sidechain-ness; undefined = no boundary pending.
   private pendingBoundarySidechain: boolean | undefined;
   private title?: string;
+  private customTitle?: string;
   private sessionId?: string;
   private projectPath?: string;
   private startTime?: string;
@@ -594,8 +800,8 @@ class SessionAnalyzer {
   private interruptionTurns = 0;
   private correctionTurns = 0;
   private currentTurnInterrupted = false;
-  // Prompt-side tokens of the first main-chain call (see `firstPromptTokens`).
-  // `undefined` until one is seen, so a genuinely zero-token call still sticks.
+  // Prompt-side tokens of the first main-chain call (see `firstPromptTokens`);
+  // `undefined` until one that reported tokens is seen.
   private firstPromptTokens: number | undefined;
   private totalTokens = zeroTokens();
   private totalCost = zeroCost();
@@ -689,7 +895,8 @@ class SessionAnalyzer {
     if (!ts || typeof ts !== "string") return;
     // An unparseable timestamp would poison start/end (and durationMs = NaN).
     const ms = Date.parse(ts);
-    if (Number.isNaN(ms)) return;
+    // So would one outside any plausible date.
+    if (!isPlausibleMs(ms)) return;
     if (!this.startTime || ts < this.startTime) this.startTime = ts;
     if (!this.endTime || ts > this.endTime) this.endTime = ts;
     if (this.detail && this.current) {
@@ -825,6 +1032,7 @@ class SessionAnalyzer {
       version?: string;
       type?: string;
       aiTitle?: string;
+      customTitle?: string;
     };
     // Resolve (and register) every event's chain — sidechains thread through
     // user tool_result events too, not just assistant lines.
@@ -836,6 +1044,7 @@ class SessionAnalyzer {
     if (meta.gitBranch) this.gitBranches.add(meta.gitBranch);
     if (meta.version) this.versions.add(meta.version);
     if (meta.type === "ai-title" && meta.aiTitle) this.title = meta.aiTitle;
+    if (meta.type === "custom-title" && meta.customTitle) this.customTitle = meta.customTitle;
 
     if (meta.type === "system") {
       const sys = event as {
@@ -882,19 +1091,19 @@ class SessionAnalyzer {
       if (this.detail && event.isSidechain === true && event.uuid && chain === event.uuid) {
         this.chainRootPrompt.set(chain, spawnKey(promptPreview(content)));
       }
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          const b = block as ContentBlock & {
-            tool_use_id?: string;
-            is_error?: boolean;
-            content?: unknown;
-          };
-          if (b.type === "tool_result" && b.tool_use_id) {
-            this.resolveResult(b.tool_use_id, b.is_error === true, b.content);
-          }
+      for (const block of contentBlocks(content)) {
+        const b = block as ContentBlock & {
+          tool_use_id?: string;
+          is_error?: boolean;
+          content?: unknown;
+        };
+        if (b.type === "tool_result" && b.tool_use_id) {
+          this.resolveResult(b.tool_use_id, b.is_error === true, b.content);
         }
       }
       if (isRealPrompt(event)) {
+        const command = slashCommandName(event);
+        if (command) this.slashCommands[command] = (this.slashCommands[command] ?? 0) + 1;
         const prompt = promptPreview(content);
         this.promptChars += prompt.length;
         // A real prompt that opens with a correction marker: the previous
@@ -988,13 +1197,12 @@ class SessionAnalyzer {
       if (first === undefined) this.requestIdByMid.set(mid, event.requestId);
       else if (first !== event.requestId) isReplay = true;
     }
-    const blocks = !isReplay && Array.isArray(event.message.content) ? event.message.content : [];
+    const blocks = isReplay ? [] : contentBlocks(event.message.content);
     for (const block of blocks) {
-      const b = block as ContentBlock & { text?: string; thinking?: string };
-      if (!b || typeof b !== "object") continue;
+      const b = block as { type: string; text?: unknown; thinking?: unknown };
       if (b.type === "text") {
         if (!this.detail) continue;
-        const text = b.text ?? "";
+        const text = textOf(b.text);
         if (text.trim() === "") continue;
         const capped = capDetail(text);
         steps.push({
@@ -1007,7 +1215,7 @@ class SessionAnalyzer {
       }
       if (b.type === "thinking") {
         if (!this.detail) continue;
-        const think = b.thinking ?? "";
+        const think = textOf(b.thinking);
         const capped = capDetail(think);
         steps.push({
           kind: "thinking",
@@ -1020,6 +1228,7 @@ class SessionAnalyzer {
       if (b.type !== "tool_use") continue;
 
       const tu = block as ToolUseBlock;
+      if (typeof tu.name !== "string") continue; // drifted: nothing to count it as
       this.toolCallCount += 1;
       this.tools[tu.name] = (this.tools[tu.name] ?? 0) + 1;
       if (this.detail && this.current) {
@@ -1064,7 +1273,8 @@ class SessionAnalyzer {
         }
       }
       if (FILE_TOOLS.has(tu.name)) {
-        const fp = stringField(tu.input, "file_path");
+        // NotebookEdit names its target differently from the other edit tools.
+        const fp = stringField(tu.input, "file_path") ?? stringField(tu.input, "notebook_path");
         if (fp) this.filesTouched.add(fp);
       }
 
@@ -1163,6 +1373,20 @@ class SessionAnalyzer {
     // whose usage a cross-file claim refuses (it still happened in this turn).
     if (event.isSidechain !== true && this.hasTurn) this.currentDepth += 1;
 
+    const usage = event.message.usage;
+    const tokens = usageToTokens(usage);
+    // Context-tax baseline: the first main-chain call's prompt side. Read before
+    // the claim check, because a claim another file holds must not move the
+    // baseline to a mid-session call; and never from an error stub, whose 0
+    // tokens measure nothing.
+    if (
+      event.isSidechain !== true &&
+      this.firstPromptTokens === undefined &&
+      !isEmptyCall(tokens)
+    ) {
+      this.firstPromptTokens = promptTokens(tokens);
+    }
+
     // Cross-file de-dup: when the indexer's claim callback refuses this call's
     // identity (another indexed file already counted it — continuation files
     // copy their parent's entries verbatim), skip its usage and cost exactly
@@ -1178,39 +1402,23 @@ class SessionAnalyzer {
     }
 
     // First (or only) line of this API call: count and price its usage once.
-    const usage = event.message.usage;
     const stu =
       usage && typeof usage.server_tool_use === "object" ? usage.server_tool_use : undefined;
     this.webSearches += num(stu?.web_search_requests);
     this.webFetches += num(stu?.web_fetch_requests);
 
-    const tokens = usageToTokens(usage);
     const model = event.message.model;
-    const resolved = model ? resolveModel(this.pricing, model) : undefined;
-    // Tier per call, on the de-duplicated line: the long-context switch keys
-    // off one request's prompt size, never an aggregate.
-    const cost = computeCost(
-      tokens,
-      resolved ? effectivePricing(resolved.pricing, tokens) : undefined,
-    );
-    // A family-heuristic match (non-exact) is still an estimate.
-    if (resolved && !resolved.exact) cost.estimated = true;
-    // A zero-token call costs $0 under any table, so an unpriceable model on
-    // it (Claude Code's "<synthetic>" error stubs) must not flag the session's
-    // real spend as heuristic.
-    if (ioTokens(tokens) + cacheTokens(tokens) === 0) cost.estimated = false;
+    // Priced per call, on the de-duplicated line: the long-prompt tier and fast
+    // mode are both properties of one request, never of an aggregate.
+    const fast = usage?.speed === "fast";
+    const { cost, quality, resolved } = priceCall(this.pricing, model, tokens, fast);
+    if (quality !== "exact") this.addPricingGap(model ?? "(unknown)", quality, fast, cost, tokens);
 
     const stopReason = event.message.stop_reason ?? undefined;
     if (stopReason) this.countStopReason(stopReason, mid ?? key);
 
     this.apiCallCount += 1;
     const isSidechain = event.isSidechain === true;
-    // Context-tax baseline: the first main-chain call's prompt side. This runs
-    // on the de-duplicated call (continuation lines returned above), so a
-    // streamed response can't overwrite it with a repeat of the same usage.
-    if (!isSidechain && this.firstPromptTokens === undefined) {
-      this.firstPromptTokens = promptTokens(tokens);
-    }
     if (isSidechain) {
       this.sidechainApiCalls += 1;
       this.sidechainCost += cost.total;
@@ -1243,7 +1451,8 @@ class SessionAnalyzer {
     // counts toward the skills that turn invoked.
     this.currentTurnCost += cost.total;
     if (model) {
-      let mu = this.models[model];
+      // `hasOwn`: a model named like an Object member must not find it.
+      let mu = Object.hasOwn(this.models, model) ? this.models[model] : undefined;
       if (!mu) {
         mu = { apiCalls: 0, tokens: zeroTokens(), cost: zeroCost() };
         const limit = resolved?.pricing.maxInputTokens;
@@ -1354,6 +1563,23 @@ class SessionAnalyzer {
     return entries.map(([, burst]) => burst);
   }
 
+  private addPricingGap(
+    model: string,
+    quality: PricingGap["quality"],
+    fast: boolean,
+    cost: CostBreakdown,
+    tokens: TokenCounts,
+  ): void {
+    const key = `${model}|${fast}`;
+    let gap = this.pricingGaps.get(key);
+    if (!gap) {
+      gap = { model, quality, ...(fast ? { fast } : {}), cost: 0, tokens: 0 };
+      this.pricingGaps.set(key, gap);
+    }
+    gap.cost += cost.total;
+    gap.tokens += ioTokens(tokens) + cacheTokens(tokens);
+  }
+
   finish(): SessionAnalysis {
     // The session end is the last turn boundary.
     this.closeOpenTurn();
@@ -1370,6 +1596,15 @@ class SessionAnalyzer {
       if (gap <= ACTIVE_GAP_MS) activeMs += gap;
       else idlePeriods.push({ startMs: prev, durationMs: gap });
     }
+
+    // Most re-read first (by total session-wide reads), so the first entry is
+    // the file to name in diagnostics; ties break alphabetically.
+    const rereadFiles = [...this.rereadFiles]
+      .sort(
+        (a, b) =>
+          (this.readsByFile.get(b) ?? 0) - (this.readsByFile.get(a) ?? 0) || (a < b ? -1 : 1),
+      )
+      .slice(0, 20);
 
     const totals: SessionTotals = {
       // Counted over every API call — including calls before the first prompt —
@@ -1388,7 +1623,7 @@ class SessionAnalyzer {
     };
     return {
       sessionId: this.sessionId,
-      title: this.title,
+      title: this.customTitle ?? this.title,
       projectPath: this.projectPath,
       gitBranches: [...this.gitBranches],
       versions: [...this.versions],
@@ -1401,11 +1636,13 @@ class SessionAnalyzer {
       totals,
       turns: this.turns,
       models: this.models,
+      pricingGaps: [...this.pricingGaps.values()],
       tools: this.tools,
       toolErrors: this.toolErrors,
       skills: this.skills,
       skillErrors: this.skillErrors,
       skillTurnCosts: this.skillTurnCosts,
+      slashCommands: this.slashCommands,
       subagents: [...this.subagents],
       sidechainBursts: this.buildSidechainBursts(),
       filesTouched: [...this.filesTouched],
@@ -1421,14 +1658,10 @@ class SessionAnalyzer {
       retriesByTool: this.retriesByTool,
       testFailStreak: this.testFailStreak,
       redundantReads: this.redundantReads,
-      // Most re-read first (by total session-wide reads), so the first entry
-      // is the file to name in diagnostics; ties break alphabetically.
-      rereadFiles: [...this.rereadFiles]
-        .sort(
-          (a, b) =>
-            (this.readsByFile.get(b) ?? 0) - (this.readsByFile.get(a) ?? 0) || (a < b ? -1 : 1),
-        )
-        .slice(0, 20),
+      rereadFiles,
+      rereadCounts: Object.fromEntries(
+        rereadFiles.map((file) => [file, this.readsByFile.get(file) ?? 0]),
+      ),
       interruptionTurns: this.interruptionTurns,
       correctionTurns: this.correctionTurns,
       promptChars: this.promptChars,

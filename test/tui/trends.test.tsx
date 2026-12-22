@@ -37,6 +37,8 @@ describe("TrendsView", () => {
     expect(frame).toContain("burn");
     expect(frame).toContain("total"); // summary line
     expect(frame).toContain("2026-07-01"); // axis start
+    // $16 over the nine calendar days Jul 1-9, not over the three active ones.
+    expect(frame).toContain("$1.78/day avg");
     unmount();
   });
 

@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import type { SessionAnalysis } from "../../src/core/analyze.ts";
 import { analyzeSession } from "../../src/core/analyze.ts";
 import type { SessionEvent } from "../../src/core/events.ts";
-import { inspectSessionHealth } from "../../src/core/session-health.ts";
+import { inspectSessionHealth, type SessionHealthReport } from "../../src/core/session-health.ts";
 import { sessionWhatIf } from "../../src/core/session-insights.ts";
 import {
   buildSessionHtml,
   buildSessionMarkdown,
   sanitizeFilename,
 } from "../../src/core/session-markdown.ts";
+import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { assistantEvent, clock, promptEvent, toolUseBlock } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
@@ -103,7 +104,7 @@ describe("buildSessionMarkdown", () => {
     // Pass a huge transcript — builder should cap
     const mdWithTx = buildSessionMarkdown(analysis, {
       includeTranscript: true,
-      transcript: transcript as any,
+      transcript: transcript as unknown as TranscriptItem[],
     });
     // Should contain truncated note
     expect(mdWithTx).toContain("truncated");
@@ -150,7 +151,12 @@ describe("buildSessionMarkdown", () => {
 
   test("health section included when provided", () => {
     const { analysis, events } = makeAnalysis();
-    const health = inspectSessionHealth(events, [], { lines: 2, parseErrors: 0, unknownEvents: 0 });
+    const health = inspectSessionHealth(events, [], {
+      lines: 2,
+      parseErrors: 0,
+      unknownEvents: 0,
+      bookkeepingEvents: 0,
+    });
     const md = buildSessionMarkdown(analysis, { health });
     expect(md).toContain("## Health");
     expect(md).toContain(health.status);
@@ -211,7 +217,12 @@ describe("buildSessionHtml", () => {
     const analysis = result.analysis;
     const events = result.events;
     // Build with title injection that flows into list? Use health injection
-    const health = inspectSessionHealth(events, [], { lines: 3, parseErrors: 0, unknownEvents: 0 });
+    const health = inspectSessionHealth(events, [], {
+      lines: 3,
+      parseErrors: 0,
+      unknownEvents: 0,
+      bookkeepingEvents: 0,
+    });
     // Manually craft health with injection
     const evilHealth = {
       ...health,
@@ -225,7 +236,7 @@ describe("buildSessionHtml", () => {
         },
       ],
     };
-    const html = buildSessionHtml(analysis, { health: evilHealth as any });
+    const html = buildSessionHtml(analysis, { health: evilHealth as SessionHealthReport });
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;");
   });

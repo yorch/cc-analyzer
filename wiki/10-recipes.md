@@ -34,7 +34,7 @@ cc-analyzer analyze 01a02b3c --md --redact --out ./share/
 cat ./share/cc-analyzer-01a02b3c.md | pbcopy
 ```
 
-**Web:** Open `http://127.0.0.1:4317/#/session/01a02b3c` → check **redact** → **Copy as Markdown** (or **Download MD/HTML/JSON**). The page fetches `GET /api/sessions/:id/report?format=md&redact=1&transcript=1` — loopback-only, `Content-Disposition: attachment`.
+**Web:** Open `http://127.0.0.1:4317/#/session/01a02b3c` → check **redact** → **Copy as Markdown** (or **Download MD/HTML/JSON**). The page fetches `GET /api/sessions/:id/report?format=md&redact=1` (plus `&transcript=1` when **Include transcript** is ticked) — loopback-only, `Content-Disposition: attachment`.
 
 **TUI:** `cc-analyzer` → `portfolio` → `sessions` → `↵` on the session → `e` → `f` to cycle format (`md` default) → `r` (redact on) → `w` writes `./cc-analyzer-01a02b3c.md`.
 
@@ -74,9 +74,9 @@ Transcripts are huge and sensitive — they are **omitted by default** in every 
 
 ```bash
 cc-analyzer analyze SESSION --md --include-transcript --out postmortem.md
-# Markdown: 600 items × 2000 chars cap, “ … 412 more truncated” note
+# Markdown: 600 items × 2000 chars cap, “… 412 more items truncated” note
 # HTML: same cap, code-fenced, standalone
-# JSON: same 600×2000 cap, highest fidelity (still capped) — jq it:
+# JSON: same 600×2000 cap, highest fidelity (still capped, see .transcriptTotal) — jq it:
 cc-analyzer analyze SESSION --json --include-transcript --redact | jq '.transcript | length'
 
 cc-analyzer analyze SESSION --md --include-transcript --redact --out postmortem-redacted.md

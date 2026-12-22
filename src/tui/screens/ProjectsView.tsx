@@ -1,14 +1,15 @@
 import type { Database } from "bun:sqlite";
-import { Text } from "ink";
 import { useMemo, useState } from "react";
-import { formatUSD, truncate } from "../../cli/format.ts";
+import { formatUSD } from "../../cli/format.ts";
 import type { PortfolioDiagnostic } from "../../core/portfolio-diagnostics.ts";
 import { labelProjects, projectDisplayName } from "../../core/project-labels.ts";
 import type { IndexedProject } from "../../core/queries.ts";
 import { type ProjectCacheRow, projectPreviewStats } from "../../core/stats.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { ProjectPreview } from "../components/previews.tsx";
-import { MasterDetail, masterWidth } from "../shell/MasterDetail.tsx";
+import { Text } from "../components/Text.tsx";
+import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
+import { truncateLabel } from "../text.ts";
 import { gutter, selection } from "../theme.ts";
 import { type SortField, useSort } from "../useSort.ts";
 
@@ -76,7 +77,7 @@ export function ProjectsView({
     [db, highlightedId],
   );
   // Master rows are a lean index (cost + name); full stats live in the preview.
-  const nameW = Math.max(10, masterWidth(columns) - 15);
+  const nameW = Math.max(10, masterRowWidth(columns) - 12);
 
   return (
     <MasterDetail
@@ -94,9 +95,9 @@ export function ProjectsView({
           onReverseSort={sort.reverse}
           filterText={label}
           renderItem={(p, sel) => (
-            <Text {...selection(sel)}>
+            <Text wrap="truncate-end" {...selection(sel)}>
               {gutter(sel)}
-              {formatUSD(p.cost).padStart(9)} {truncate(label(p), nameW)}
+              {formatUSD(p.cost).padStart(9)} {truncateLabel(label(p), nameW)}
             </Text>
           )}
         />

@@ -19,8 +19,27 @@ cc-analyzer index --check
 cc-analyzer index
 ```
 
-The first command shows every configured Claude root and its source. The index
-only includes the configured roots, so reindex after changing them.
+The first command shows every configured Claude root and its source, and marks
+any without a `projects/` directory. The index only includes the configured
+roots, so reindex after changing them.
+
+## "Cannot use prefs.json" or "Refusing to index"
+
+The settings file `~/.config/cc-analyzer/prefs.json` is damaged, so the
+configured Claude directories and archive are unknown. Fix the JSON, or start
+over with `cc-analyzer claude-dir reset`, which keeps the old file as
+`prefs.json.corrupt`, and then configure your directories and archive again.
+
+## "The session index is damaged"
+
+Run `cc-analyzer index --rebuild`. It moves the damaged file to
+`index.db.corrupt` and builds a new one from your session files.
+
+## "Another cc-analyzer process is indexing"
+
+Only one process indexes or archives at a time, and the second waits for the
+first. Reports, the TUI, and the web app never wait. There is no lock to clean
+up after a crash: the operating system releases it.
 
 ## A session cannot be found
 
@@ -30,8 +49,9 @@ use `--claude-dir=<path>` on those direct-file commands.
 
 ## The TUI does not start
 
-The TUI needs an interactive terminal. Use `cc-analyzer stats` or
-`cc-analyzer serve --open` in scripts, CI, or terminals without a TTY.
+The TUI needs an interactive terminal. In scripts, CI,
+or terminals without a TTY, use `cc-analyzer stats`, `insights`, or `report`
+(each takes `--json`).
 
 ## A report is missing newer sessions
 

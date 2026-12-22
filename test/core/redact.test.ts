@@ -13,6 +13,7 @@ import {
 } from "../../src/core/redact.ts";
 import { buildSessionHtml, buildSessionMarkdown } from "../../src/core/session-markdown.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
+import { promptEvent } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
 const CANARY = "CANARY";
@@ -28,12 +29,14 @@ async function baseAnalysis(): Promise<SessionAnalysis> {
   a.gitBranches = ["feat/x"];
   a.filesTouched = ["/p/proj/a.ts", "/p/proj/b.ts"];
   a.rereadFiles = ["/p/proj/a.ts"];
+  a.rereadCounts = { "/p/proj/a.ts": 4 };
   a.bashCommands = { git: 2 };
   a.bashErrors = { git: 1 };
   a.commandHeads = { "git status": 2 };
   a.commandHeadErrors = { "git status": 1 };
   a.skills = { "my-skill": 2 };
   a.skillErrors = { "my-skill": 1 };
+  a.slashCommands = { "my-skill": 1, "my-typed-skill": 2 };
   a.skillTurnCosts = { "my-skill": { turns: 1, cost: 0.5 } };
   a.subagents = ["Explore"];
   a.sidechainBursts = [
@@ -104,6 +107,8 @@ describe("redactAnalysis", () => {
       "skills",
       "skillErrors",
       "skillTurnCosts",
+      "slashCommands",
+      "rereadCounts",
       "stopReasons",
       "permissionModes",
       "bashCommands",
@@ -174,6 +179,20 @@ describe("redactAggregate", () => {
     expect(out.byProject[0]?.project).toBe(REDACTED);
     expect(out.byModel[0]?.model).toBe("claude-opus-4-7");
   });
+});
+
+test("a version survives only when the whole string is one", async () => {
+  const a = analyzeSession(
+    ["2.1.0", "2.1.0-beta.1", "2.1.0 CANARY", "2.1.0...CANARY"].map((version, i) => ({
+      ...promptEvent(`v${i}`, "2026-01-01T00:00:00Z", "x"),
+      version,
+    })),
+    pricing,
+  );
+  const versions = redactAnalysis(a).versions;
+  expect(versions).toContain("2.1.0");
+  expect(versions).toContain("2.1.0-beta.1");
+  expect(JSON.stringify(versions)).not.toContain("CANARY");
 });
 
 describe("buildSessionJsonPayload", () => {
@@ -280,4 +299,10 @@ describe("user-authored config names", () => {
     expect(r.subagents).toEqual(["Explore"]);
     expect(r.compactions[0]?.trigger).toBe("auto");
   });
+});
+
+test("typed skill names are anonymized and re-read paths dropped", async () => {
+  const out = redactAnalysis(await baseAnalysis());
+  expect(out.slashCommands).toEqual({ "skill-1": 1, "skill-2": 2 });
+  expect(out.rereadCounts).toEqual({});
 });

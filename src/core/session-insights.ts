@@ -8,7 +8,14 @@
  */
 
 import type { ModelUsage, SessionAnalysis } from "./analyze.ts";
-import { computeCost, type PricingTable, resolveModel, type TokenCounts } from "./pricing.ts";
+import {
+  computeCost,
+  effectivePricing,
+  type ModelPricing,
+  type PricingTable,
+  resolveModel,
+  type TokenCounts,
+} from "./pricing.ts";
 import type { WhatIfRepricing, WhatIfRow } from "./stats-types.ts";
 
 /**
@@ -19,7 +26,25 @@ import type { WhatIfRepricing, WhatIfRow } from "./stats-types.ts";
  * behind) LiteLLM degrades to whatever does resolve instead of inventing a
  * rate.
  */
-export const FALLBACK_WHATIF_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"];
+export const FALLBACK_WHATIF_MODELS = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"];
+
+/**
+ * A mix's cost at another model's rates. The long-prompt tier is a per-request
+ * switch and a mix has no single requests left, so the mix's *average* prompt
+ * decides it: Haiku 5.5 costs 5x more above 100K tokens, and pricing a
+ * long-context mix at its base rates would show a saving that does not exist.
+ */
+function repricedCost(m: ModelMix, pricing: ModelPricing): number {
+  const t = m.tokens;
+  const average: TokenCounts = {
+    inputTokens: t.inputTokens / m.calls,
+    outputTokens: t.outputTokens / m.calls,
+    cacheWrite5mTokens: t.cacheWrite5mTokens / m.calls,
+    cacheWrite1hTokens: t.cacheWrite1hTokens / m.calls,
+    cacheReadTokens: t.cacheReadTokens / m.calls,
+  };
+  return computeCost(t, effectivePricing(pricing, average)).total;
+}
 
 /** One model's actual usage, the input to the repricing fold. */
 export interface ModelMix {
@@ -37,7 +62,7 @@ export interface ModelMix {
  * Alternatives are the other models in the mix (the realistic comparison
  * set), falling back to `FALLBACK_WHATIF_MODELS` when fewer than two of them
  * can be priced. All four token categories and both cache-write TTLs are
- * repriced through `computeCost`, so cache accounting — where most of the
+ * repriced (`repricedCost`), so cache accounting — where most of the
  * spend hides — is not silently dropped.
  *
  * Strictly a rate comparison; `WHATIF_CAVEAT` (stats-types.ts) must survive
@@ -60,10 +85,11 @@ export function repriceModelMixes(mixes: ModelMix[], pricing: PricingTable): Wha
       calls: m.calls,
       cost: m.cost,
       alternatives: candidates
-        .filter((c) => c !== m.model)
-        .map((c) => {
-          const cost = computeCost(m.tokens, resolveModel(pricing, c)?.pricing).total;
-          return { model: c, cost, delta: cost - m.cost };
+        .flatMap((c) => {
+          const resolved = c === m.model ? undefined : resolveModel(pricing, c);
+          if (!resolved) return [];
+          const cost = repricedCost(m, resolved.pricing);
+          return [{ model: c, cost, delta: cost - m.cost }];
         })
         .sort((a, b) => a.cost - b.cost),
     }))

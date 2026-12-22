@@ -62,26 +62,42 @@ sums_url="${base}/SHA256SUMS"
 info "cc-analyzer (${VERSION}) · ${os}/${arch}"
 info "downloading ${asset}..."
 tmp=$(mktemp) || err "could not create a temporary file"
-trap 'rm -f "$tmp"' EXIT INT TERM
+trap 'rm -f "$tmp" "$tmp.sums"' EXIT INT TERM
 $CURL -fSL --progress-bar "$url" -o "$tmp" ||
   err "download failed — is ${asset} published for ${VERSION}? (${url})"
 
 # --- verify checksum -------------------------------------------------------
-# Best-effort: enforced when SHA256SUMS is published; skipped (with a note) for
-# older releases that predate it, or when no sha256 tool is available.
+# Fails closed, like `cc-analyzer update`: when the manifest cannot be fetched or
+# does not list the asset, or no tool here can hash the download, nothing is
+# installed. The one exemption is a pinned
+# release older than v0.3.0, the first to publish SHA256SUMS, and only when the
+# server really answers 404.
+predates_manifest() {
+  case "$VERSION" in
+    v0.[012].*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 verify_checksum() {
-  sums=$($CURL -fsSL "$sums_url" 2>/dev/null) ||
-    { info "no SHA256SUMS for this release; skipping checksum verification"; return 0; }
-  expected=$(printf '%s\n' "$sums" | awk -v a="$asset" '{f=$2; sub(/^\*/,"",f); if (f==a) print $1}' | head -1)
+  sums_file="${tmp}.sums"
+  status=$($CURL -sSL -o "$sums_file" -w '%{http_code}' "$sums_url") || status=000
+  if [ "$status" = 404 ] && predates_manifest; then
+    info "${VERSION} predates SHA256SUMS; skipping checksum verification"
+    return 0
+  fi
+  [ "$status" = 200 ] ||
+    err "could not fetch SHA256SUMS (HTTP ${status}), so the download cannot be verified; nothing was installed. Try again later. (${sums_url})"
+  expected=$(awk -v a="$asset" '{f=$2; sub(/^\*/,"",f); if (f==a) print $1}' "$sums_file" | head -1)
   [ -n "$expected" ] ||
-    { info "no checksum listed for ${asset}; skipping verification"; return 0; }
+    err "SHA256SUMS does not list ${asset}, so the download cannot be verified; nothing was installed"
   if command -v sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum "$tmp" | awk '{print $1}')
   elif command -v shasum >/dev/null 2>&1; then
     actual=$(shasum -a 256 "$tmp" | awk '{print $1}')
+  elif command -v openssl >/dev/null 2>&1; then
+    actual=$(openssl dgst -sha256 <"$tmp" | awk '{print $NF}')
   else
-    info "no sha256 tool found; skipping checksum verification"
-    return 0
+    err "no sha256sum, shasum or openssl found, so the download cannot be verified; nothing was installed. Install one of them and run this again"
   fi
   [ "$actual" = "$expected" ] ||
     err "checksum mismatch for ${asset} (expected ${expected}, got ${actual})"
@@ -94,6 +110,7 @@ mkdir -p "$INSTALL_DIR" || err "could not create ${INSTALL_DIR}"
 target="${INSTALL_DIR}/${BIN}"
 chmod +x "$tmp"
 mv "$tmp" "$target" || err "could not move binary into ${INSTALL_DIR}"
+rm -f "$tmp.sums"
 trap - EXIT INT TERM
 info "installed to ${target}"
 

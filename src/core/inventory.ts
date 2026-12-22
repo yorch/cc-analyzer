@@ -36,6 +36,8 @@ export type { SetupInventory } from "./setup-audit.ts";
 const PLUGIN_SCAN_DEPTH = 4;
 /** Hard cap on directories visited while hunting for plugins. */
 const PLUGIN_SCAN_LIMIT = 500;
+/** Depth cap for subfolders of `agents/`, so a symlink loop terminates. */
+const AGENT_SCAN_DEPTH = 3;
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".cache"]);
 
@@ -93,9 +95,35 @@ function skillNames(root: string): string[] {
   return listDirs(dir).filter((name) => exists(join(dir, name, "SKILL.md")));
 }
 
-/** Subagent names under `<root>/agents` (file basename without `.md`). */
+/** The `name:` a subagent file declares in its front matter, if any. */
+function declaredName(path: string): string | undefined {
+  try {
+    const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(path, "utf8"))?.[1];
+    const value = /^name:[ \t]*(.+)$/m.exec(header ?? "")?.[1]?.trim();
+    return value?.replace(/^(["'])(.*)\1$/, "$2").trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Subagent names under `<root>/agents`, subfolders included. Claude Code
+ * dispatches an agent by the `name:` in its front matter, so that wins over the
+ * file name, which is only the fallback.
+ */
 function agentNames(root: string): string[] {
-  return listFiles(join(root, "agents"), ".md").map((f) => basename(f, ".md"));
+  const names = new Set<string>();
+  const walk = (dir: string, depth: number): void => {
+    for (const file of listFiles(dir, ".md")) {
+      names.add(declaredName(join(dir, file)) ?? basename(file, ".md"));
+    }
+    if (depth >= AGENT_SCAN_DEPTH) return;
+    for (const sub of listDirs(dir)) {
+      if (!SKIP_DIRS.has(sub)) walk(join(dir, sub), depth + 1);
+    }
+  };
+  walk(join(root, "agents"), 0);
+  return [...names];
 }
 
 /** String keys of a nested object field, or [] when it isn't one. */
@@ -116,6 +144,16 @@ interface SettingsScan {
   hooks: HookEntry[];
   model: string | null;
   mcpServers: string[];
+  /** `enabledPlugins`: `name@marketplace` → whether it is switched on. */
+  enabledPlugins: Json;
+}
+
+/** A plugin known only by name is off when some entry for it is `false` and none is `true`. */
+function nameDisabled(enabled: Json, name: string): boolean {
+  const values = Object.entries(enabled)
+    .filter(([key]) => key === name || key.startsWith(`${name}@`))
+    .map(([, value]) => value);
+  return values.includes(false) && !values.includes(true);
 }
 
 /**
@@ -151,6 +189,7 @@ function scanSettings(root: string): SettingsScan {
     hooks: scanHooks(settings),
     model,
     mcpServers: objectKeys(settings, "mcpServers"),
+    enabledPlugins: isObject(settings?.enabledPlugins) ? settings.enabledPlugins : {},
   };
 }
 
@@ -307,7 +346,7 @@ function pluginAt(dir: string): PluginEntry {
  * Returns `undefined` when the file is absent or has no usable `plugins` map,
  * so callers fall back to walking the directory tree. Never throws.
  */
-function installedPlugins(pluginsRoot: string): PluginEntry[] | undefined {
+function installedPlugins(pluginsRoot: string, enabled: Json): PluginEntry[] | undefined {
   const file = readJson(join(pluginsRoot, "installed_plugins.json"));
   const map = file?.plugins;
   if (!isObject(map)) return undefined;
@@ -331,7 +370,8 @@ function installedPlugins(pluginsRoot: string): PluginEntry[] | undefined {
         break;
       }
     }
-    out.push(entryFound ?? { name: fallback, skills: [], agents: [], mcpServers: [] });
+    const found = entryFound ?? { name: fallback, skills: [], agents: [], mcpServers: [] };
+    out.push(enabled[key] === false ? { ...found, disabled: true } : found);
   }
   return out.sort(byName);
 }
@@ -346,9 +386,9 @@ function installedPlugins(pluginsRoot: string): PluginEntry[] | undefined {
  * plugins directly under `plugins/`), then folding in names the older JSON
  * config files mention.
  */
-function scanPlugins(root: string): PluginEntry[] {
+function scanPlugins(root: string, enabled: Json): PluginEntry[] {
   const pluginsRoot = join(root, "plugins");
-  const installed = installedPlugins(pluginsRoot);
+  const installed = installedPlugins(pluginsRoot, enabled);
   if (installed) return installed;
 
   const found = new Map<string, PluginEntry>();
@@ -408,7 +448,9 @@ function scanPlugins(root: string): PluginEntry[] {
     }
   }
 
-  return [...found.values()].sort(byName);
+  return [...found.values()]
+    .map((p) => (nameDisabled(enabled, p.name) ? { ...p, disabled: true } : p))
+    .sort(byName);
 }
 
 /* ——— The scan ———————————————————————————————————————————————————————— */
@@ -460,8 +502,8 @@ function mergeInventories(parts: SetupInventory[]): SetupInventory {
   const permissions: PermissionRuleCounts = { allow: 0, deny: 0, ask: 0 };
 
   for (const part of parts) {
-    for (const item of part.skills) skills.set(`${item.source} ${item.name}`, item);
-    for (const item of part.agents) agents.set(`${item.source} ${item.name}`, item);
+    for (const item of part.skills) skills.set(`${item.source}\0${item.name}`, item);
+    for (const item of part.agents) agents.set(`${item.source}\0${item.name}`, item);
     for (const plugin of part.plugins) {
       // Union its components rather than last-wins: a plugin installed under two
       // roots may ship a different subset from each, and dropping one root's
@@ -476,6 +518,8 @@ function mergeInventories(parts: SetupInventory[]): SetupInventory {
               skills: [...new Set([...prev.skills, ...plugin.skills])].sort(),
               agents: [...new Set([...prev.agents, ...plugin.agents])].sort(),
               mcpServers: [...new Set([...prev.mcpServers, ...plugin.mcpServers])].sort(),
+              // Off only when every root that has it switched it off.
+              ...(prev.disabled && plugin.disabled ? { disabled: true } : {}),
             }
           : plugin,
       );
@@ -515,7 +559,7 @@ export function scanInventory(root: string = claudeDir()): SetupInventory {
   if (!exists(root)) return emptyInventory(root, false);
 
   const settings = scanSettings(root);
-  const plugins = scanPlugins(root);
+  const plugins = scanPlugins(root, settings.enabledPlugins);
 
   const skills: InventoryItem[] = skillNames(root).map((name) => ({ name, source: "user" }));
   const agents: InventoryItem[] = agentNames(root).map((name) => ({ name, source: "user" }));

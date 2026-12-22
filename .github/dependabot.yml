@@ -6,3 +6,17 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+  # The CLI/TUI/web package and the docs site have separate lockfiles. Grouped,
+  # so a week of patch and minor bumps is one PR each; majors come on their own.
+  # A bump that ships in the binary still needs a changeset before it can merge.
+  - package-ecosystem: "bun"
+    directories:
+      - "/"
+      - "/site"
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"

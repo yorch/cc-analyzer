@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DayRow, HeatCell } from "../../src/core/stats.ts";
+import { fillMonthGaps } from "../../src/core/stats-types.ts";
 import {
   brailleChart,
   bucketSeries,
@@ -23,12 +24,31 @@ const day = (d: string, cost: number, sessions = 1): DayRow => ({
 describe("bucketSeries", () => {
   const daily = [day("2026-07-06", 1), day("2026-07-07", 2), day("2026-07-13", 4)];
 
-  test("day granularity is identity", () => {
-    expect(bucketSeries(daily, "day").map((p) => p.label)).toEqual([
+  test("day granularity keeps quiet days as zeros", () => {
+    const points = bucketSeries(daily, "day");
+    expect(points.map((p) => p.label)).toEqual([
       "2026-07-06",
       "2026-07-07",
+      "2026-07-08",
+      "2026-07-09",
+      "2026-07-10",
+      "2026-07-11",
+      "2026-07-12",
       "2026-07-13",
     ]);
+    expect(points.map((p) => p.cost)).toEqual([1, 2, 0, 0, 0, 0, 0, 4]);
+  });
+
+  test("quiet weeks and months are zero buckets, not missing ones", () => {
+    const sparse = [day("2026-04-30", 1), day("2026-07-13", 4)];
+    expect(bucketSeries(sparse, "month").map((p) => [p.label, p.cost])).toEqual([
+      ["2026-04", 1],
+      ["2026-05", 0],
+      ["2026-06", 0],
+      ["2026-07", 4],
+    ]);
+    expect(bucketSeries(sparse, "week")).toHaveLength(12);
+    expect(bucketSeries([], "day")).toEqual([]);
   });
 
   test("week granularity groups by the Monday of the ISO week", () => {
@@ -237,4 +257,22 @@ describe("brailleChart · ceiling", () => {
     expect(half[0]).toBe(BLANK);
     expect(half[1]).not.toBe(BLANK);
   });
+});
+
+test("fillMonthGaps draws a quiet month as zero, across a year end", () => {
+  const row = (month: string, cost: number) => ({
+    month,
+    cost,
+    sessions: 1,
+    ioTokens: 0,
+    cacheTokens: 0,
+  });
+  const filled = fillMonthGaps([row("2025-11", 3), row("2026-02", 5)]);
+  expect(filled.map((m) => [m.month, m.cost])).toEqual([
+    ["2025-11", 3],
+    ["2025-12", 0],
+    ["2026-01", 0],
+    ["2026-02", 5],
+  ]);
+  expect(fillMonthGaps([])).toEqual([]);
 });

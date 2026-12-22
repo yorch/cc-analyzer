@@ -17,6 +17,7 @@ import {
 } from "../../src/core/queries.ts";
 import { tempClaudeDir } from "../helpers/claude-dir.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
+import { insertSession } from "../helpers/sessions.ts";
 
 const fixture = fileURLToPath(new URL("../fixtures/sample-session.jsonl", import.meta.url));
 let claude: ReturnType<typeof tempClaudeDir>;
@@ -155,4 +156,22 @@ describe("alias groups spanning Claude roots", () => {
     expect(byId(knownProjectLabels(d))).toEqual(expected);
     d.close();
   });
+});
+
+test("last activity is the last event, not when the file was copied", () => {
+  const copies = openDb(":memory:");
+  // Archived copies: written newest-first, all at one later moment.
+  const add = (id: string, end_time: string | null, mtime_ms: number) =>
+    insertSession(copies, { path: `/a/${id}.jsonl`, session_id: id, end_time, mtime_ms });
+  add("old", "2026-01-02T03:04:05.678Z", 3_000_000_000_000);
+  add("new", "2026-05-01T00:00:00.000Z", 2_900_000_000_000);
+  add("empty", null, 1_000);
+  const ids = (rows: { sessionId: string | null }[]) => rows.map((r) => r.sessionId);
+  expect(ids(listIndexedSessions(copies, "p1"))).toEqual(["new", "old", "empty"]);
+  expect(ids(listAllSessions(copies))).toEqual(["new", "old", "empty"]);
+  expect(ids(searchSessions(copies, "/p/one"))).toEqual(["new", "old", "empty"]);
+  expect(listAllSessions(copies)[1]?.mtimeMs).toBe(Date.parse("2026-01-02T03:04:05.678Z"));
+  expect(listAllSessions(copies)[2]?.mtimeMs).toBe(1_000);
+  expect(listIndexedProjects(copies)[0]?.lastActivityMs).toBe(Date.parse("2026-05-01T00:00:00Z"));
+  copies.close();
 });

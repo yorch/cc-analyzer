@@ -16,8 +16,17 @@ function compare(a: number | string, b: number | string): number {
 }
 
 /**
- * Client-side table sort. Clicking a column header sorts by it (descending
- * first); clicking the active column again flips direction.
+ * The direction a column's first click sorts in: names read A to Z, while
+ * numbers and ISO dates are wanted largest / newest first.
+ */
+export function firstSortDir(values: readonly (number | string)[]): SortDir {
+  const sample = values.find((v) => v !== "");
+  return typeof sample === "string" && !/^\d{4}-\d{2}/.test(sample) ? "asc" : "desc";
+}
+
+/**
+ * Client-side table sort. Clicking a column header sorts by it (see
+ * `firstSortDir`); clicking the active column again flips direction.
  */
 export function useSort<T>(
   rows: T[],
@@ -34,8 +43,9 @@ export function useSort<T>(
   const toggle = (k: string) => {
     if (k === key) setDir((d) => (d === "asc" ? "desc" : "asc"));
     else {
+      const next = accessors[k];
       setKey(k);
-      setDir("desc");
+      setDir(next ? firstSortDir(rows.map(next)) : "desc");
     }
   };
   return { sorted, key, dir, toggle };

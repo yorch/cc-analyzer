@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
-import { Box, Text, useInput } from "ink";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { truncate } from "../cli/format.ts";
+import { Box, useApp, useInput } from "ink";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { claudeRoots } from "../core/claude-roots.ts";
 import type { IndexStatus } from "../core/index-status-types.ts";
 import { INDEX_AGE_WARNING_MS } from "../core/index-status-types.ts";
 import {
@@ -30,7 +30,8 @@ import {
   spendByMonth,
   streaks,
 } from "../core/stats.ts";
-import { PortfolioLede } from "./components/PortfolioLede.tsx";
+import { ledeRows, PortfolioLede } from "./components/PortfolioLede.tsx";
+import { Text } from "./components/Text.tsx";
 import { HelpOverlay } from "./components/ui.tsx";
 import { isFilterTyping } from "./inputGuard.ts";
 import { keyIndex } from "./keys.ts";
@@ -41,8 +42,10 @@ import { SessionListView } from "./screens/SessionListView.tsx";
 import { ToolsView } from "./screens/ToolsView.tsx";
 import { TrendsView } from "./screens/TrendsView.tsx";
 import { lookupSession } from "./sessionLookup.ts";
-import { AppShell, type NavEntry } from "./shell/AppShell.tsx";
+import { AppShell, type NavEntry, shellBodyRows } from "./shell/AppShell.tsx";
+import { truncateLabel } from "./text.ts";
 import { role } from "./theme.ts";
+import { useLive } from "./useLive.ts";
 import { useTermSize } from "./useTermSize.ts";
 
 interface Props {
@@ -62,9 +65,8 @@ const RAIL: NavEntry[] = [
   { key: "tools", label: "tools", icon: "⚒" },
 ];
 
-// Kept mounted (display: none) under overlays: memoized so search keystrokes,
-// which re-render App, don't re-render a possibly huge session tree.
-const MemoSessionDetail = memo(SessionDetailScreen);
+/** Fewest list rows the full lede may leave; below that it goes compact. */
+const MIN_LEDE_LIST_ROWS = 5;
 
 export function App({ db, pricing, indexStatus }: Props) {
   const projects = useMemo(() => listIndexedProjects(db), [db]);
@@ -122,20 +124,23 @@ export function App({ db, pricing, indexStatus }: Props) {
   );
   const { columns, rows } = useTermSize();
 
-  const [view, setView] = useState<View>("portfolio");
+  const [view, setView, readView] = useLive<View>("portfolio");
   const [focus, setFocus] = useState<"rail" | "body">("body");
   const [drill, setDrill] = useState<IndexedProject | null>(null);
   const [drillSessions, setDrillSessions] = useState<IndexedSession[]>([]);
   const [openSession, setOpenSession] = useState<IndexedSession | null>(null);
   const closeSession = useCallback(() => setOpenSession(null), []);
+  // The Insights view drills on its own; the App only needs to label esc.
+  const [insightsDrilled, setInsightsDrilled] = useState(false);
+  const { exit } = useApp();
   const [help, setHelp] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchInput, setSearchInput] = useState("");
+  const [searchInput, setSearchInput, readSearchInput] = useLive("");
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
 
   const moveView = (delta: number) => {
-    const idx = VIEW_KEYS.indexOf(view);
+    const idx = VIEW_KEYS.indexOf(readView());
     const next = VIEW_KEYS[Math.max(0, Math.min(idx + delta, VIEW_KEYS.length - 1))];
     if (next) setView(next);
   };
@@ -169,21 +174,21 @@ export function App({ db, pricing, indexStatus }: Props) {
         return;
       }
       if (key.return) {
-        void handleSessionSearch(searchInput);
+        void handleSessionSearch(readSearchInput());
         return;
       }
       if (key.backspace || key.delete) {
-        setSearchInput((prev) => prev.slice(0, -1));
+        setSearchInput(readSearchInput().slice(0, -1));
         return;
       }
       // Printable characters (including paste which arrives as multiple chars in quick succession)
       if (input && !key.ctrl && !key.meta && input.length === 1) {
-        setSearchInput((prev) => prev + input);
+        setSearchInput(readSearchInput() + input);
         return;
       }
       // Handle paste of multiple characters (e.g., full path)
       if (input && input.length > 1 && !key.ctrl && !key.meta) {
-        setSearchInput((prev) => prev + input);
+        setSearchInput(readSearchInput() + input);
       }
     },
     { isActive: searchOpen && !help },
@@ -194,15 +199,16 @@ export function App({ db, pricing, indexStatus }: Props) {
       // A list filter that already has text owns every printable key, `/` and
       // `?` included — they are filter characters then, not global shortcuts.
       if (isFilterTyping()) return;
+      if (searchOpen) return; // the search box owns every key, `?` included
       if (input === "?") return setHelp(true);
-      if (input === "/" && !searchOpen) {
+      if (input === "/") {
         setSearchOpen(true);
         setSearchInput("");
         setSearchError(null);
         return;
       }
-      if (searchOpen) return; // search prompt owns input when open
-      if (focus !== "rail") return; // body focus: the active view owns input
+      // Body focus or an open session: the active view owns input.
+      if (openSession || focus !== "rail") return;
       if (key.upArrow) return moveView(-1);
       if (key.downArrow) return moveView(1);
       if (key.return || key.rightArrow || key.escape || key.leftArrow) return setFocus("body");
@@ -212,57 +218,223 @@ export function App({ db, pricing, indexStatus }: Props) {
         setFocus("body");
       }
     },
-    // Active even while a session is open so `?` still opens help there; the
-    // rail keys are unreachable in that state (focus is "body").
-    { isActive: !help },
+    // Active even while a session is open so `?` and `/` still work there.
+    { isActive: !help && projects.length > 0 },
   );
 
-  if (projects.length === 0) {
-    return (
-      <Box flexDirection="column" padding={1}>
-        <Text color={role.heading}>The index is empty.</Text>
-        <Text color={role.body}>
-          Run <Text color={role.accent}>cc-analyzer index</Text> first, then relaunch.
-        </Text>
-        <Text color={role.muted}>Press ctrl-c to quit.</Text>
-      </Box>
-    );
-  }
+  const isEmpty = projects.length === 0;
+  useInput(
+    (input, key) => {
+      if (input === "q" || key.escape) exit();
+    },
+    { isActive: isEmpty },
+  );
 
-  // An open session stays mounted (display: none) under the help/search
-  // overlays so its tab, cursor and Claude result survive; its input is
-  // deactivated while an overlay owns the keyboard.
-  const overlayOpen = help || searchOpen;
-  const sessionScreen = openSession ? (
-    <Box flexDirection="column" padding={1} display={overlayOpen ? "none" : "flex"}>
-      <MemoSessionDetail
-        key={openSession.path}
-        session={openSession}
-        pricing={pricing}
-        isActive={!overlayOpen}
-        columns={columns}
-        rows={rows}
-        onBack={closeSession}
-      />
-    </Box>
-  ) : null;
+  const sessionActive = !help && !searchOpen;
+  // Kept as one element across App renders so search keystrokes don't re-render a
+  // possibly huge session tree. Not `memo(SessionDetailScreen)`: Ink's `useInput`
+  // reads its handler through `useEffectEvent`, which React does not refresh inside
+  // a memo() component, so every key would run the first render's closure forever.
+  const sessionElement = useMemo(
+    () =>
+      openSession && (
+        <SessionDetailScreen
+          key={openSession.path}
+          session={openSession}
+          pricing={pricing}
+          isActive={sessionActive}
+          columns={columns}
+          rows={rows}
+          onBack={closeSession}
+        />
+      ),
+    [openSession, pricing, sessionActive, columns, rows, closeSession],
+  );
 
-  if (help) {
-    return (
+  if (isEmpty) return <EmptyIndex />;
+
+  const bodyActive = focus === "body" && sessionActive && !openSession;
+  const focusRail = () => setFocus("rail");
+  const openProject = (p: IndexedProject) => {
+    setDrill(p);
+    setDrillSessions(listIndexedSessions(db, p.projectId));
+    setFocus("body");
+  };
+  const popDrill = () => {
+    setDrill(null);
+    setDrillSessions([]);
+  };
+  // By path: a continuation file or a copy repeats another row's session id.
+  const openSessionAt = (path: string) => {
+    const session = indexedSessionById(db, path);
+    if (session) setOpenSession(session);
+  };
+
+  const showLede = view === "portfolio" && !drill;
+  const indexNotice = indexStatus
+    ? indexStatus.stale ||
+      indexStatus.lastRefreshedAt === null ||
+      (indexStatus.ageMs ?? 0) >= INDEX_AGE_WARNING_MS
+      ? indexStatus.stale
+        ? `Index behind: ${indexStatus.added} new · ${indexStatus.changed} changed · ${indexStatus.deleted} deleted · run cc-analyzer index`
+        : indexStatus.lastRefreshedAt === null
+          ? "Index refresh time unknown · run cc-analyzer index"
+          : "Index refresh is over 24h old · run cc-analyzer index"
+      : undefined
+    : undefined;
+  const lede = { summary, months, duration, distribution, streaks: streakInfo, costBasis };
+  // Rows the shell may fill, and the rows a master list may render: the shell's
+  // body minus the lede and the list's own filter line, margin and range line.
+  // Exact, not estimated: every chrome line is one row and the lede counts its
+  // own wrapped lines. On a terminal too short for both, the lede gives way.
+  const shellRows = rows - (indexNotice ? 1 : 0);
+  const LIST_CHROME_ROWS = 3;
+  const ledeWidth = columns - 2;
+  const listRows = shellBodyRows(shellRows) - LIST_CHROME_ROWS;
+  const compactLede = listRows - ledeRows(lede, ledeWidth, false) < MIN_LEDE_LIST_ROWS;
+  const listPageSize = Math.max(
+    1,
+    listRows - (showLede ? ledeRows(lede, ledeWidth, compactLede) : 0),
+  );
+
+  const breadcrumb = drill
+    ? `projects ▸ ${truncateLabel(projectLabel(drill), Math.max(10, Math.min(60, columns - 38)))}`
+    : view;
+
+  const keyHints =
+    focus === "rail"
+      ? "↑↓ switch view · ↵ focus list · 1-6 jump · / search"
+      : view === "trends"
+        ? "tab/1·2·3·4 panel · m metric · g granularity · esc menu · / search"
+        : view === "tools"
+          ? "tab/1·2·3·4 panel · s sort · ↑↓ scroll · esc menu · / search"
+          : `type filter · tab sort · ↑↓ move · ↵ open · esc ${
+              drill || insightsDrilled ? "back" : "menu"
+            } · / search`;
+
+  let body: React.ReactNode;
+  if (view === "portfolio" || view === "projects") {
+    body = (
       <>
-        {sessionScreen}
-        <Box flexDirection="column" padding={1}>
-          <HelpOverlay isActive rows={rows} onClose={() => setHelp(false)} />
+        {/* Hidden, not unmounted, while drilled in: esc returns to the same row. */}
+        <Box flexDirection="column" display={drill ? "none" : "flex"}>
+          <ProjectsView
+            projects={projects}
+            db={db}
+            wasteByProject={wasteByProject}
+            findingsByProject={findingsByProject}
+            columns={columns}
+            pageSize={listPageSize}
+            isActive={bodyActive && !drill}
+            onOpen={openProject}
+            onBack={focusRail}
+          />
         </Box>
+        {drill && (
+          <SessionListView
+            key={drill.projectId}
+            sessions={drillSessions}
+            columns={columns}
+            pageSize={listPageSize}
+            isActive={bodyActive}
+            onOpen={setOpenSession}
+            onBack={popDrill}
+          />
+        )}
       </>
     );
+  } else if (view === "sessions") {
+    body = (
+      <SessionListView
+        sessions={allSessions}
+        columns={columns}
+        pageSize={listPageSize}
+        isActive={bodyActive}
+        showProject
+        onOpen={setOpenSession}
+        onBack={focusRail}
+      />
+    );
+  } else if (view === "insights") {
+    body = (
+      <InsightsView
+        db={db}
+        pricing={pricing}
+        columns={columns}
+        pageSize={listPageSize}
+        isActive={bodyActive}
+        onOpenSession={openSessionAt}
+        onBack={focusRail}
+        onDrill={setInsightsDrilled}
+      />
+    );
+  } else if (view === "trends") {
+    body = (
+      <TrendsView
+        db={db}
+        columns={columns}
+        rows={shellRows}
+        isActive={bodyActive}
+        onBack={focusRail}
+      />
+    );
+  } else {
+    body = (
+      <ToolsView
+        db={db}
+        columns={columns}
+        rows={shellRows}
+        isActive={bodyActive}
+        onBack={focusRail}
+      />
+    );
   }
 
-  if (searchOpen) {
-    return (
-      <>
-        {sessionScreen}
-        <Box flexDirection="column" padding={1}>
+  // One layer shows at a time; the ones under it stay mounted and hidden, so
+  // closing a session, the help or the search returns to the same row, sort,
+  // filter and panel. Each layer states `display` in both states: when React
+  // removes the prop from a reused box, Ink reads that as "none" and the whole
+  // screen goes blank.
+  const layer = help ? "help" : searchOpen ? "search" : openSession ? "session" : "shell";
+  const layerProps = (name: typeof layer) => ({
+    flexDirection: "column" as const,
+    padding: 1,
+    display: layer === name ? ("flex" as const) : ("none" as const),
+  });
+
+  return (
+    <>
+      <Box key="shell" {...layerProps("shell")}>
+        <AppShell
+          breadcrumb={breadcrumb}
+          entries={RAIL}
+          active={view}
+          keyHints={keyHints}
+          columns={columns}
+          rows={rows}
+          railFocused={focus === "rail"}
+          notice={indexNotice}
+          lede={
+            showLede ? (
+              <PortfolioLede {...lede} width={ledeWidth} compact={compactLede} />
+            ) : undefined
+          }
+        >
+          {body}
+        </AppShell>
+      </Box>
+      {sessionElement && (
+        <Box key="session" {...layerProps("session")}>
+          {sessionElement}
+        </Box>
+      )}
+      {layer === "help" && (
+        <Box key="help" {...layerProps("help")}>
+          <HelpOverlay isActive rows={rows} columns={columns} onClose={() => setHelp(false)} />
+        </Box>
+      )}
+      {layer === "search" && (
+        <Box key="search" {...layerProps("search")}>
           <Box
             flexDirection="column"
             borderStyle="round"
@@ -288,151 +460,40 @@ export function App({ db, pricing, indexStatus }: Props) {
             </Box>
           </Box>
         </Box>
-      </>
-    );
-  }
+      )}
+    </>
+  );
+}
 
-  if (openSession) return sessionScreen;
-
-  const bodyActive = focus === "body";
-  const focusRail = () => setFocus("rail");
-  const openProject = (p: IndexedProject) => {
-    setDrill(p);
-    setDrillSessions(listIndexedSessions(db, p.projectId));
-    setFocus("body");
-  };
-  const popDrill = () => {
-    setDrill(null);
-    setDrillSessions([]);
-  };
-  const openSessionById = (id: string) => {
-    const session = indexedSessionById(db, id);
-    if (session) setOpenSession(session);
-  };
-
-  const showLede = view === "portfolio" && !drill;
-  const indexNotice = indexStatus
-    ? indexStatus.stale ||
-      indexStatus.lastRefreshedAt === null ||
-      (indexStatus.ageMs ?? 0) >= INDEX_AGE_WARNING_MS
-      ? indexStatus.stale
-        ? `Index behind: ${indexStatus.added} new · ${indexStatus.changed} changed · ${indexStatus.deleted} deleted · run cc-analyzer index`
-        : indexStatus.lastRefreshedAt === null
-          ? "Index refresh time unknown · run cc-analyzer index"
-          : "Index refresh is over 24h old · run cc-analyzer index"
-      : undefined
-    : undefined;
-  // Rows the master list may render: terminal height minus the fixed shell
-  // chrome (title/lede/margins/key bar) and the list's own header + scroll
-  // indicator. Keeps content within the pinned viewport so it never overflows —
-  // an underestimate here doesn't just clip content, it overflows Ink's fixed-
-  // height shell Box and corrupts the frame (rows bleed into each other).
-  // The lede now always renders 4 lines (adding the unconditional
-  // `INDEXED_COST_CAVEAT` line) instead of 3; the reservation below was
-  // bumped from 2 to 5 to match — empirically verified against the smoke
-  // test, not derived from the shell's other constants, since Ink's own
-  // layout overhead here isn't 1:1 with visible lede lines.
-  const listPageSize = Math.max(3, rows - 9 - (showLede ? 5 : 0) - (indexNotice ? 1 : 0));
-
-  const breadcrumb = drill ? `projects ▸ ${truncate(projectLabel(drill), 40)}` : view;
-
-  const keyHints =
-    focus === "rail"
-      ? "↑↓ switch view · ↵ focus list · 1-6 jump · / search"
-      : drill
-        ? "type filter · tab sort · ↑↓ move · ↵ open · esc back · / search"
-        : view === "trends"
-          ? "tab/1·2·3·4 panel · m metric · g granularity · esc menu · / search"
-          : view === "tools"
-            ? "tab/1·2·3·4 panel · s sort · ↑↓ scroll · esc menu · / search"
-            : "type filter · tab sort · ↑↓ move · ↵ open · esc menu · / search";
-
-  let body: React.ReactNode;
-  if (drill) {
-    body = (
-      <SessionListView
-        sessions={drillSessions}
-        columns={columns}
-        pageSize={listPageSize}
-        isActive={bodyActive}
-        onOpen={setOpenSession}
-        onBack={popDrill}
-      />
-    );
-  } else if (view === "portfolio" || view === "projects") {
-    body = (
-      <ProjectsView
-        projects={projects}
-        db={db}
-        wasteByProject={wasteByProject}
-        findingsByProject={findingsByProject}
-        columns={columns}
-        pageSize={listPageSize}
-        isActive={bodyActive}
-        onOpen={openProject}
-        onBack={focusRail}
-      />
-    );
-  } else if (view === "sessions") {
-    body = (
-      <SessionListView
-        sessions={allSessions}
-        columns={columns}
-        pageSize={listPageSize}
-        isActive={bodyActive}
-        showProject
-        onOpen={setOpenSession}
-        onBack={focusRail}
-      />
-    );
-  } else if (view === "insights") {
-    body = (
-      <InsightsView
-        db={db}
-        pricing={pricing}
-        columns={columns}
-        pageSize={listPageSize}
-        isActive={bodyActive}
-        onOpenSession={openSessionById}
-        onBack={focusRail}
-      />
-    );
-  } else if (view === "trends") {
-    body = (
-      <TrendsView db={db} columns={columns} rows={rows} isActive={bodyActive} onBack={focusRail} />
-    );
-  } else {
-    body = (
-      <ToolsView db={db} columns={columns} rows={rows} isActive={bodyActive} onBack={focusRail} />
-    );
-  }
-
+/** Nothing indexed: say where the scan looked, since that is the usual cause. */
+function EmptyIndex() {
+  const roots = useMemo(() => claudeRoots(), []);
   return (
     <Box flexDirection="column" padding={1}>
-      <AppShell
-        breadcrumb={breadcrumb}
-        entries={RAIL}
-        active={view}
-        keyHints={keyHints}
-        columns={columns}
-        rows={rows}
-        railFocused={focus === "rail"}
-        notice={indexNotice}
-        lede={
-          showLede ? (
-            <PortfolioLede
-              summary={summary}
-              months={months}
-              duration={duration}
-              distribution={distribution}
-              streaks={streakInfo}
-              costBasis={costBasis}
-            />
-          ) : undefined
-        }
-      >
-        {body}
-      </AppShell>
+      <Text color={role.heading}>The index is empty: no Claude Code sessions were found.</Text>
+      <Text color={role.body}>
+        Looked for projects/*/*.jsonl in{" "}
+        {roots.length === 1 ? "this directory" : "these directories"}:
+      </Text>
+      {roots.map((r) => (
+        <Text key={r.path} color={role.accent}>
+          {"  "}
+          {r.path}
+        </Text>
+      ))}
+      <Box marginTop={1} flexDirection="column">
+        <Text color={role.body}>
+          If your sessions are elsewhere, run{" "}
+          <Text color={role.accent}>{"cc-analyzer claude-dir set <path>"}</Text> or set
+          CLAUDE_CONFIG_DIR, then relaunch.
+        </Text>
+        <Text color={role.body}>
+          If the directory is right, use Claude Code once, then relaunch.
+        </Text>
+      </Box>
+      <Box marginTop={1}>
+        <Text color={role.muted}>q or esc quits</Text>
+      </Box>
     </Box>
   );
 }

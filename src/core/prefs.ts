@@ -1,9 +1,9 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname } from "node:path";
 import { DEFAULT_ANALYSIS_MODEL, isValidModel } from "./claude-handoff.ts";
 import type { CostBasis } from "./cost-framing.ts";
 import { archiveMachineIdPath, prefsConfigPath } from "./paths.ts";
+import { writeStateFile } from "./state-files.ts";
 
 /**
  * Small, general cc-analyzer preferences — same persistence pattern as
@@ -18,25 +18,77 @@ interface PrefsConfig {
   claudeDirs?: string[];
   analysisModel?: string;
   archivePath?: string;
+  archiveWrittenPath?: string;
   archiveDuringIndex?: boolean;
   archiveMachineLabel?: string;
   [key: string]: unknown;
 }
 
-function readConfig(): PrefsConfig {
+type ConfigRead = { cfg: PrefsConfig; problem?: undefined } | { cfg?: undefined; problem: string };
+
+function loadConfig(): ConfigRead {
+  let text: string;
   try {
-    return JSON.parse(readFileSync(prefsConfigPath(), "utf8")) as PrefsConfig;
-  } catch {
-    return {};
+    text = readFileSync(prefsConfigPath(), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { cfg: {} };
+    return { problem: error instanceof Error ? error.message : String(error) };
   }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return { cfg: parsed as PrefsConfig };
+    }
+  } catch {}
+  return { problem: "it is not a valid JSON object" };
 }
 
-function writeConfig(cfg: PrefsConfig): void {
+/** Files already warned about: every getter reads the file, one warning is enough. */
+const warnedAbout = new Set<string>();
+
+function readConfig(): PrefsConfig {
+  const { cfg, problem } = loadConfig();
+  if (cfg) return cfg;
+  const path = prefsConfigPath();
+  if (!warnedAbout.has(path)) {
+    warnedAbout.add(path);
+    console.error(
+      `warning: cannot use ${path} (${problem}); every setting in it reads as its default. ` +
+        "Fix the file, or set your preferences again.",
+    );
+  }
+  return {};
+}
+
+/**
+ * Why prefs.json cannot be used, if it exists and cannot. Indexing refuses on
+ * it: with the configured Claude directories and archive unknown, the default
+ * roots would win and every other root's rows would be deleted.
+ */
+export function prefsProblem(): string | undefined {
+  return loadConfig().problem;
+}
+
+/**
+ * Apply an edit to prefs.json, preserving every other key. Throws when it
+ * cannot be saved, so no caller confirms a setting that did not persist. An
+ * unparsable file is kept as `prefs.json.corrupt` rather than overwritten; one
+ * that cannot even be read is left alone.
+ */
+function updateConfig(edit: (cfg: PrefsConfig) => void): void {
+  const path = prefsConfigPath();
+  const { cfg = {}, problem } = loadConfig();
+  edit(cfg);
   try {
-    mkdirSync(dirname(prefsConfigPath()), { recursive: true });
-    writeFileSync(prefsConfigPath(), JSON.stringify(cfg, null, 2));
-  } catch {
-    // Best-effort: a read-only state dir just means the setting isn't persisted.
+    if (problem !== undefined) {
+      readFileSync(path); // unreadable (permissions): throws, and nothing is replaced
+      renameSync(path, `${path}.corrupt`);
+      console.error(`warning: the damaged ${path} was kept as ${path}.corrupt.`);
+    }
+    writeStateFile(path, JSON.stringify(cfg, null, 2));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Could not save the setting to ${path}: ${reason}`);
   }
 }
 
@@ -50,7 +102,9 @@ export function getCostBasis(): CostBasis {
 /** Persist the cost-basis preference (`cc-analyzer cost-basis api|subscription`).
  *  Merge-tolerant: preserves any other keys already in prefs.json. */
 export function setCostBasis(basis: CostBasis): void {
-  writeConfig({ ...readConfig(), costBasis: basis });
+  updateConfig((cfg) => {
+    cfg.costBasis = basis;
+  });
 }
 
 /** Persisted default model for "Analyze with Claude Code" (the web dropdown and
@@ -64,7 +118,9 @@ export function getAnalysisModel(): string {
 
 /** Persist the analysis model default. Merge-tolerant, like `setCostBasis`. */
 export function setAnalysisModel(model: string): void {
-  writeConfig({ ...readConfig(), analysisModel: model });
+  updateConfig((cfg) => {
+    cfg.analysisModel = model;
+  });
 }
 
 /**
@@ -83,10 +139,10 @@ export function getClaudeDirs(): string[] {
 
 /** Persist the Claude data directories. An empty list clears the preference. */
 export function setClaudeDirs(dirs: string[]): void {
-  const cfg = { ...readConfig() };
-  if (dirs.length === 0) delete cfg.claudeDirs;
-  else cfg.claudeDirs = dirs;
-  writeConfig(cfg);
+  updateConfig((cfg) => {
+    if (dirs.length === 0) delete cfg.claudeDirs;
+    else cfg.claudeDirs = dirs;
+  });
 }
 
 /** Configured local Git repository used for raw transcript backups. */
@@ -97,10 +153,26 @@ export function getArchivePath(): string | undefined {
 
 /** Set or clear the raw session archive repository path. */
 export function setArchivePath(path: string | undefined): void {
-  const cfg = { ...readConfig() };
-  if (path) cfg.archivePath = path;
-  else delete cfg.archivePath;
-  writeConfig(cfg);
+  updateConfig((cfg) => {
+    if (path) cfg.archivePath = path;
+    else delete cfg.archivePath;
+  });
+}
+
+/**
+ * The archive path the last successful archive run wrote to. It is what tells
+ * "configured but never created" from "exists, but is not mounted right now".
+ */
+export function getWrittenArchivePath(): string | undefined {
+  const path = readConfig().archiveWrittenPath;
+  return typeof path === "string" ? path : undefined;
+}
+
+export function setWrittenArchivePath(path: string): void {
+  if (getWrittenArchivePath() === path) return;
+  updateConfig((cfg) => {
+    cfg.archiveWrittenPath = path;
+  });
 }
 
 /** Whether ordinary index refreshes also snapshot and commit current sessions. */
@@ -109,9 +181,9 @@ export function getArchiveDuringIndex(): boolean {
 }
 
 export function setArchiveDuringIndex(enabled: boolean): void {
-  const cfg = { ...readConfig() };
-  cfg.archiveDuringIndex = enabled;
-  writeConfig(cfg);
+  updateConfig((cfg) => {
+    cfg.archiveDuringIndex = enabled;
+  });
 }
 
 /** Human label for this computer in the archive; display-only, defaults to the hostname. */
@@ -122,11 +194,11 @@ export function getArchiveMachineLabel(): string {
 
 /** Set or clear (undefined) the archive machine label. */
 export function setArchiveMachineLabel(label: string | undefined): void {
-  const cfg = { ...readConfig() };
   const value = label?.trim();
-  if (value) cfg.archiveMachineLabel = value;
-  else delete cfg.archiveMachineLabel;
-  writeConfig(cfg);
+  updateConfig((cfg) => {
+    if (value) cfg.archiveMachineLabel = value;
+    else delete cfg.archiveMachineLabel;
+  });
 }
 
 export const ARCHIVE_MACHINE_ID_PATTERN =
@@ -144,7 +216,5 @@ export function readStoredArchiveMachineId(): string | undefined {
 
 /** Persist an explicit machine id (adopting an identity found in the archive). */
 export function setArchiveMachineId(id: string): void {
-  const path = archiveMachineIdPath();
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${id}\n`);
+  writeStateFile(archiveMachineIdPath(), `${id}\n`);
 }

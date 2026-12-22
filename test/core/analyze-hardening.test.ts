@@ -160,14 +160,21 @@ describe("replayed assistant lines (C3)", () => {
 });
 
 describe("turn depth with refused claims (C5)", () => {
-  test("a claim-refused main-chain call still deepens the turn; firstPromptTokens stays unset", () => {
+  test("a claim-refused main-chain call still deepens the turn and sets firstPromptTokens", () => {
     const events = [
       promptEvent("u1", at(0)),
       assistantEvent({ uuid: "a1", timestamp: at(0, 1), messageId: "m1" }),
-      assistantEvent({ uuid: "a2", timestamp: at(0, 2), messageId: "m2" }),
+      assistantEvent({
+        uuid: "a2",
+        timestamp: at(0, 2),
+        messageId: "m2",
+        usage: { input_tokens: 900, output_tokens: 1 },
+      }),
     ];
     const a = analyzeSession(events, pricing, { claimUsage: (k) => k !== "m1" });
     expect(a.turnDepths).toEqual([2]);
+    // The session's real first call, not the first one this file got to count.
+    expect(a.firstPromptTokens).toBe(10);
     expect(a.totals.apiCalls).toBe(1);
   });
 });

@@ -7,7 +7,7 @@
  */
 
 import {
-  type ContentBlock,
+  contentBlocks,
   isInterruptionEvent,
   isRealPrompt,
   type ParseCoverage,
@@ -49,6 +49,8 @@ export interface SessionHealthReport {
   parseErrors: number;
   /** Lines preserved only as tolerant unknown events. */
   unknownEvents: number;
+  /** Lines of an unfamiliar type that carry no message or usage (not a finding). */
+  bookkeepingEvents: number;
   findings: SessionHealthFinding[];
 }
 
@@ -66,11 +68,6 @@ function meta(event: SessionEvent): EventMeta {
   return event as EventMeta;
 }
 
-function contentBlocks(event: SessionEvent): ContentBlock[] {
-  const content = meta(event).message?.content;
-  return Array.isArray(content) ? (content as ContentBlock[]) : [];
-}
-
 function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : pluralForm}`;
 }
@@ -85,6 +82,7 @@ export function inspectSessionHealth(
   const schemaErrors = parseErrors.filter((error) => error.error.startsWith("schema mismatch"));
   const skippedErrors = parseErrors.length - schemaErrors.length;
   const unknownEvents = coverage?.unknownEvents ?? schemaErrors.length;
+  const bookkeepingEvents = coverage?.bookkeepingEvents ?? 0;
 
   if (skippedErrors > 0) {
     findings.push({
@@ -101,7 +99,7 @@ export function inspectSessionHealth(
       code: "schema-drift",
       severity: "warning",
       title: "Some records were kept as unknown events",
-      evidence: `${plural(unknownEvents, "line")} used an unfamiliar type or schema and remained available through tolerant parsing.`,
+      evidence: `${plural(unknownEvents, "line")} used an unfamiliar schema, or an unfamiliar type that carries a message or usage, and remained available through tolerant parsing.`,
       action:
         "Update cc-analyzer if possible; the installed Claude Code version may write newer fields.",
     });
@@ -116,7 +114,7 @@ export function inspectSessionHealth(
       action:
         "Check that this is a Claude Code JSONL session and restore it from a backup if available.",
     });
-    return finish(events.length, skippedErrors, unknownEvents, findings);
+    return finish(events.length, skippedErrors, unknownEvents, bookkeepingEvents, findings);
   }
 
   const prompts = events.filter(
@@ -223,7 +221,7 @@ export function inspectSessionHealth(
   const toolUses = new Set<string>();
   const toolResults = new Set<string>();
   for (const event of events) {
-    for (const block of contentBlocks(event)) {
+    for (const block of contentBlocks(meta(event).message?.content)) {
       if (block.type === "tool_use" && typeof block.id === "string") toolUses.add(block.id);
       if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
         toolResults.add(block.tool_use_id);
@@ -311,13 +309,14 @@ export function inspectSessionHealth(
     });
   }
 
-  return finish(events.length, skippedErrors, unknownEvents, findings);
+  return finish(events.length, skippedErrors, unknownEvents, bookkeepingEvents, findings);
 }
 
 function finish(
   events: number,
   parseErrors: number,
   unknownEvents: number,
+  bookkeepingEvents: number,
   findings: SessionHealthFinding[],
 ): SessionHealthReport {
   const status: SessionHealthStatus = findings.some((finding) => finding.severity === "error")
@@ -325,5 +324,5 @@ function finish(
     : findings.length > 0
       ? "warning"
       : "healthy";
-  return { status, events, parseErrors, unknownEvents, findings };
+  return { status, events, parseErrors, unknownEvents, bookkeepingEvents, findings };
 }

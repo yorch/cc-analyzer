@@ -1,11 +1,5 @@
-import { Box, Text } from "ink";
-import {
-  formatCount,
-  formatRelativeTime,
-  formatTokens,
-  formatUSD,
-  truncate,
-} from "../../cli/format.ts";
+import { Box } from "ink";
+import { formatCount, formatRelativeTime, formatTokens, formatUSD } from "../../cli/format.ts";
 import type { PortfolioDiagnostic } from "../../core/portfolio-diagnostics.ts";
 import { projectDisplayName } from "../../core/project-labels.ts";
 import type { IndexedProject, IndexedSession, SessionWithProject } from "../../core/queries.ts";
@@ -16,12 +10,14 @@ import {
   type ProjectPreviewStats,
 } from "../../core/stats.ts";
 import { sparkline } from "../charts.ts";
+import { plural, truncate, truncateLabel } from "../text.ts";
 import { palette, role, VERDICT_COLOR } from "../theme.ts";
+import { Text } from "./Text.tsx";
 
 /** A padded `label   value` line, shared by the preview panes. */
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <Text>
+    <Text wrap="truncate-end">
       <Text color={role.muted}>{label.padEnd(12)}</Text>
       {children}
     </Text>
@@ -82,8 +78,8 @@ export function ProjectPreview({
   const hot = allHot.length > 0 && afterCharts + 2 + allHot.length <= maxRows ? allHot : [];
   return (
     <Box flexDirection="column">
-      <Text bold color={role.heading}>
-        {truncate(
+      <Text bold color={role.heading} wrap="truncate-end">
+        {truncateLabel(
           projectDisplayName(project.projectPath, project.projectId, project.projectAlias),
           48,
         )}
@@ -168,10 +164,13 @@ export function ProjectPreview({
         <Box marginTop={1} flexDirection="column">
           <Text color={role.muted}>hot files · written or edited across sessions</Text>
           {hot.map((f) => (
-            <Text key={f.file}>
+            <Text key={f.file} wrap="truncate-end">
               <Text color={role.body}>{String(f.sessions).padStart(3)}× </Text>
               <Text color={role.muted}>
-                {truncate(relFile(f.file, project.projectAlias ? null : project.projectPath), 44)}
+                {truncateLabel(
+                  relFile(f.file, project.projectAlias ? null : project.projectPath),
+                  44,
+                )}
               </Text>
             </Text>
           ))}
@@ -200,13 +199,13 @@ export function SessionPreview({
   const projectPath = "projectPath" in session ? session.projectPath : null;
   return (
     <Box flexDirection="column">
-      <Text bold color={role.heading}>
+      <Text bold color={role.heading} wrap="truncate-end">
         {truncate(session.title ?? session.sessionId ?? "(untitled)", 48)}
       </Text>
       <Box marginTop={1} flexDirection="column">
         {projectPath ? (
           <Field label="project">
-            <Text color={role.body}>{truncate(projectPath, 40)}</Text>
+            <Text color={role.body}>{truncateLabel(projectPath, 40)}</Text>
           </Field>
         ) : null}
         <Field label="cost">
@@ -222,7 +221,8 @@ export function SessionPreview({
         </Field>
         <Field label="turns">
           <Text color={role.body}>
-            {session.turns} · {session.apiCalls} calls · {session.toolCalls} tools
+            {session.turns} · {plural(session.apiCalls, "call")} ·{" "}
+            {plural(session.toolCalls, "tool")}
           </Text>
         </Field>
         {session.startTime ? (
@@ -266,8 +266,8 @@ export function CachePreview({
   );
   return (
     <Box flexDirection="column">
-      <Text bold color={role.heading}>
-        {truncate(title, 48)}
+      <Text bold color={role.heading} wrap="truncate-end">
+        {truncateLabel(title, 48)}
       </Text>
       <Box marginTop={1} flexDirection="column">
         <Field label="verdict">

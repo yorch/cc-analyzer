@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { EmptyNotice } from "./AsyncNotice.tsx";
 import {
   type BurnGap,
@@ -8,6 +8,7 @@ import {
   buildContextSeries,
   buildGapMarkers,
   buildTurnSeries,
+  burstAttributionNote,
   type CacheSeries,
   type Compaction,
   type ContextSeries,
@@ -38,20 +39,21 @@ import {
   TipRow,
   usePointerIndex,
 } from "./chart-hover.tsx";
+import { linePath } from "./chart-path.ts";
 import { maxOf } from "./extent.ts";
 import { count, duration, usd } from "./format.ts";
 import { MiniBar } from "./MiniBar.tsx";
 import { useHashParam } from "./router.ts";
 import { Seg } from "./Seg.tsx";
 import {
-  areaPath,
   CHART_PAD,
   CHART_W,
   ChartData,
   chartBox,
   fmt,
-  linePath,
-  MAX_LINE_DOTS,
+  LineMarks,
+  useChartFrame,
+  valueScale,
   xScale,
   YAxis,
 } from "./trend-charts.tsx";
@@ -193,6 +195,9 @@ function triggerLabel(triggers: Record<string, number>, total: number): string {
 const betweenX = (pos: number, n: number, x: (i: number) => number): number =>
   pos <= 0 ? CHART_PAD : pos >= n ? CHART_W - CHART_PAD : (x(pos - 1) + x(pos)) / 2;
 
+const formatTokens = (v: number): string => count(Math.round(v));
+const formatPct = (v: number): string => `${Math.round(v)}%`;
+
 /** Shared x labels for the call-indexed charts' tabular fallbacks. */
 const callLabels = (n: number): string[] => Array.from({ length: n }, (_, i) => `call ${i + 1}`);
 
@@ -210,17 +215,14 @@ function ContextChart({
   const b = summarizeCompactions(compactions);
   const headroom = projectHeadroom(ctx);
   const n = points.length;
-  const H = 220;
+  const { ref, scale, H } = useChartFrame(220);
+  const labels = useMemo(() => callLabels(n), [n]);
+  const values = useMemo(() => points.map((p) => p.contextTokens), [points]);
   // When the window size is known, scale to it: the empty headroom above the
   // sawtooth IS the signal (how close this session ran to the ceiling).
   const max = Math.max(peakTokens, contextLimit ?? 0, 1);
   const x = xScale(n);
-  const y = (v: number) => H - CHART_PAD - (v / max) * (H - CHART_PAD * 2);
-  const line = linePath(
-    points.map((p) => p.contextTokens),
-    x,
-    y,
-  );
+  const y = valueScale(max, H);
   const t0 = points.find((p) => p.ms !== undefined)?.ms;
   const offset = (ms?: number) => (ms !== undefined && t0 !== undefined ? duration(ms - t0) : "?");
   // A marker sits between the last pre-compaction call and the first one after.
@@ -249,6 +251,7 @@ function ContextChart({
       </p>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart hoverable"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -257,8 +260,7 @@ function ContextChart({
           {...bind}
         >
           <title>Context-window tokens per call</title>
-          <path className="burn-area" d={areaPath(line, x, n, H)} />
-          <path className="burn-line" d={line} />
+          <LineMarks values={values} max={max} H={H} area />
           {contextLimit && (
             <line
               className="ctx-limit"
@@ -287,18 +289,7 @@ function ContextChart({
               }`}</title>
             </line>
           ))}
-          {n <= MAX_LINE_DOTS &&
-            points.map((p, i) => (
-              <circle
-                // biome-ignore lint/suspicious/noArrayIndexKey: call order is fixed
-                key={i}
-                className="dot"
-                cx={x(i)}
-                cy={y(p.contextTokens)}
-                r={3.5}
-              />
-            ))}
-          <YAxis max={max} y={y} format={(v) => count(Math.round(v))} />
+          <YAxis max={max} y={y} format={formatTokens} scale={scale} />
           {active && (
             <>
               <Crosshair x={active.x} bottom={H - CHART_PAD} />
@@ -337,9 +328,9 @@ function ContextChart({
       <ChartData
         labelHeading="Call"
         valueHeading="Context tokens"
-        labels={callLabels(n)}
-        values={points.map((p) => p.contextTokens)}
-        format={(v) => count(Math.round(v))}
+        labels={labels}
+        values={values}
+        format={formatTokens}
       />
     </>
   );
@@ -349,14 +340,11 @@ function ContextChart({
 function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverController }) {
   const { points, hitPct, coldCalls } = cache;
   const n = points.length;
-  const H = 160;
+  const { ref, scale, H } = useChartFrame(160);
+  const labels = useMemo(() => callLabels(n), [n]);
+  const values = useMemo(() => points.map((p) => p.hitPct), [points]);
   const x = xScale(n);
-  const y = (pct: number) => H - CHART_PAD - (pct / 100) * (H - CHART_PAD * 2);
-  const line = linePath(
-    points.map((p) => p.hitPct),
-    x,
-    y,
-  );
+  const y = valueScale(100, H);
   const { hover, bind } = usePointerIndex(n, lineLocate(n), CHART_W, cursor);
   const active = activeAt(hover, points, n, x);
   if (n === 0) return <EmptyNotice>No main-chain API calls in this session.</EmptyNotice>;
@@ -367,6 +355,7 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
       </p>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart hoverable"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -375,19 +364,8 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
           {...bind}
         >
           <title>Cache hit rate per call</title>
-          <path className="burn-line" d={line} />
-          {n <= MAX_LINE_DOTS &&
-            points.map((p, i) => (
-              <circle
-                // biome-ignore lint/suspicious/noArrayIndexKey: call order is fixed
-                key={i}
-                className="dot"
-                cx={x(i)}
-                cy={y(p.hitPct)}
-                r={3.5}
-              />
-            ))}
-          <YAxis max={100} y={y} format={(v) => `${Math.round(v)}%`} />
+          <LineMarks values={values} max={100} H={H} />
+          <YAxis max={100} y={y} format={formatPct} scale={scale} />
           {active && (
             <>
               <Crosshair x={active.x} bottom={H - CHART_PAD} />
@@ -411,9 +389,9 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
       <ChartData
         labelHeading="Call"
         valueHeading="Hit rate"
-        labels={callLabels(n)}
-        values={points.map((p) => p.hitPct)}
-        format={(v) => `${v}%`}
+        labels={labels}
+        values={values}
+        format={formatPct}
       />
     </>
   );
@@ -421,24 +399,25 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
 
 function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
   const n = points.length;
-  const H = 160;
+  const { ref, scale, H } = useChartFrame(160);
+  const labels = useMemo(() => callLabels(n), [n]);
+  const values = useMemo(() => points.map((p) => p.cost), [points]);
   const last = points[n - 1];
   const max = Math.max(last?.cost ?? 0, 1e-9);
   const x = xScale(n);
-  const y = (v: number) => H - CHART_PAD - (v / max) * (H - CHART_PAD * 2);
-  const total = linePath(
-    points.map((p) => p.cost),
-    x,
-    y,
+  const y = valueScale(max, H);
+  const hasSide = last !== undefined && last.sidechainCost > 0;
+  const side = useMemo(
+    () =>
+      hasSide
+        ? linePath(
+            points.map((p) => p.sidechainCost),
+            xScale(n),
+            valueScale(max, H),
+          )
+        : null,
+    [points, hasSide, n, max, H],
   );
-  const side =
-    last && last.sidechainCost > 0
-      ? linePath(
-          points.map((p) => p.sidechainCost),
-          x,
-          y,
-        )
-      : null;
   const t0 = points.find((p) => p.ms !== undefined)?.ms;
   const offset = (ms?: number) => (ms !== undefined && t0 !== undefined ? duration(ms - t0) : "?");
   const idleMs = gaps.reduce((s, g) => s + g.durationMs, 0);
@@ -455,6 +434,7 @@ function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
       </p>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart hoverable"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -475,20 +455,9 @@ function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
               <title>{`idle ${duration(g.durationMs)}`}</title>
             </line>
           ))}
-          <path className="burn-line" d={total} />
+          <LineMarks values={values} max={max} H={H} />
           {side && <path className="burn-line side" d={side} />}
-          {n <= MAX_LINE_DOTS &&
-            points.map((p, i) => (
-              <circle
-                // biome-ignore lint/suspicious/noArrayIndexKey: call order is fixed
-                key={i}
-                className="dot"
-                cx={x(i)}
-                cy={y(p.cost)}
-                r={3.5}
-              />
-            ))}
-          <YAxis max={max} y={y} format={usd} />
+          <YAxis max={max} y={y} format={usd} scale={scale} />
           {active && (
             <>
               <Crosshair x={active.x} bottom={H - CHART_PAD} pinned={pinned} />
@@ -522,8 +491,8 @@ function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
       <ChartData
         labelHeading="Call"
         valueHeading="Cumulative cost"
-        labels={callLabels(n)}
-        values={points.map((p) => p.cost)}
+        labels={labels}
+        values={values}
         format={usd}
       />
     </>
@@ -613,6 +582,72 @@ type TurnOrder = "turn" | "rank";
  *  the Summary tab's "Costliest turns" block so the two agree on screen. */
 const PARETO_HEAD = 5;
 
+/** Width of one turn's slot when `n` turns share the plot. */
+const turnSlot = (n: number): number => (CHART_W - CHART_PAD * 2) / n;
+
+interface TurnBarScale {
+  metric: TurnMetric;
+  max: number;
+  H: number;
+}
+
+/** One turn's bar, split by cost category under the cost metric. */
+function TurnBar({
+  t,
+  i,
+  v,
+  n,
+  metric,
+  max,
+  H,
+  hot = false,
+}: TurnBarScale & { t: TurnPoint; i: number; v: number; n: number; hot?: boolean }) {
+  const slot = turnSlot(n);
+  const gap = Math.min(2, slot * 0.2);
+  const h = v > 0 ? Math.max((v / max) * (H - CHART_PAD * 2), 1.5) : 0;
+  const x = CHART_PAD + i * slot + gap / 2;
+  const width = Math.max(slot - gap, 1);
+  const cls = `turnbar${hot ? " hot" : ""}`;
+  let yCursor = H - CHART_PAD;
+  return (
+    <>
+      {metric === "cost" && t.cost > 0 ? (
+        COST_SEGS.map((s) => {
+          const segH = (t[s.key] / t.cost) * h;
+          yCursor -= segH;
+          return (
+            <rect
+              key={s.cls}
+              className={`${cls} ${s.cls}`}
+              x={x}
+              y={yCursor}
+              width={width}
+              height={segH}
+            />
+          );
+        })
+      ) : (
+        <rect className={cls} x={x} y={H - CHART_PAD - h} width={width} height={h} />
+      )}
+      {turnFlags(t).length > 0 && (
+        <rect className="turn-signal" x={x} y={H - CHART_PAD + 1.5} width={width} height={3} />
+      )}
+    </>
+  );
+}
+
+/** Every turn's bar. Memoized apart from the hovered one, so moving the
+ *  pointer over a 3,000-turn session redraws one bar. */
+const TurnBarMarks = memo(function TurnBarMarks({
+  turns,
+  values,
+  ...scale
+}: TurnBarScale & { turns: TurnPoint[]; values: number[] }) {
+  return turns.map((t, i) => (
+    <TurnBar key={t.index} t={t} i={i} v={values[i] ?? 0} n={turns.length} {...scale} />
+  ));
+});
+
 function TurnBars({
   turns,
   onGoToTurn,
@@ -627,7 +662,7 @@ function TurnBars({
   const [metric, setMetric] = useHashParam<TurnMetric>("turnMetric", "cost", metrics);
   const [order, setOrder] = useHashParam<TurnOrder>("turnOrder", "turn", orders);
   const n = turns.length;
-  const H = 160;
+  const { ref, scale, H } = useChartFrame(160);
   const ordered = useMemo(
     () =>
       order === "rank"
@@ -635,12 +670,13 @@ function TurnBars({
         : turns,
     [turns, order, metric],
   );
-  const values = ordered.map((t) => turnValue(t, metric));
+  const values = useMemo(() => ordered.map((t) => turnValue(t, metric)), [ordered, metric]);
+  const labels = useMemo(() => ordered.map((t) => `#${t.index + 1}`), [ordered]);
+  const format = useMemo(() => (v: number) => fmtTurn(metric, v), [metric]);
   const max = maxOf(values, 1e-9);
   const peakIdx = values.reduce((best, v, i) => (v > (values[best] ?? -1) ? i : best), 0);
-  const slot = (CHART_W - CHART_PAD * 2) / n;
-  const gap = Math.min(2, slot * 0.2);
-  const y = (v: number) => H - CHART_PAD - (v / max) * (H - CHART_PAD * 2);
+  const slot = turnSlot(n);
+  const y = valueScale(max, H);
   const flagged = turns.filter((t) => turnFlags(t).length > 0).length;
   // The Pareto overlay runs on its own 0–100% scale, independent of the bars'
   // value axis; `shareOf` keeps a $0 (or 0-call) session at 0% instead of NaN%.
@@ -676,6 +712,7 @@ function TurnBars({
       </p>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -687,56 +724,23 @@ function TurnBars({
           {...bind}
         >
           <title>Per-turn {metric}</title>
-          {ordered.map((t, i) => {
-            const v = values[i] ?? 0;
-            const h = v > 0 ? Math.max((v / max) * (H - CHART_PAD * 2), 1.5) : 0;
-            const bx = CHART_PAD + i * slot + gap / 2;
-            const bw = Math.max(slot - gap, 1);
-            const flags = turnFlags(t);
-            const hot = i === hover?.i ? " hot" : "";
-            let yCursor = H - CHART_PAD;
-            return (
-              <g key={t.index}>
-                {metric === "cost" && t.cost > 0 ? (
-                  COST_SEGS.map((s) => {
-                    const segH = (t[s.key] / t.cost) * h;
-                    yCursor -= segH;
-                    return (
-                      <rect
-                        key={s.cls}
-                        className={`turnbar ${s.cls}${hot}`}
-                        x={bx}
-                        y={yCursor}
-                        width={bw}
-                        height={segH}
-                      />
-                    );
-                  })
-                ) : (
-                  <rect
-                    className={`turnbar${hot}`}
-                    x={bx}
-                    y={H - CHART_PAD - h}
-                    width={bw}
-                    height={h}
-                  />
-                )}
-                {flags.length > 0 && (
-                  <rect
-                    className="turn-signal"
-                    x={bx}
-                    y={H - CHART_PAD + 1.5}
-                    width={bw}
-                    height={3}
-                  />
-                )}
-              </g>
-            );
-          })}
+          <TurnBarMarks turns={ordered} values={values} metric={metric} max={max} H={H} />
+          {active && (
+            <TurnBar
+              t={active.p}
+              i={active.i}
+              v={values[active.i] ?? 0}
+              n={n}
+              metric={metric}
+              max={max}
+              H={H}
+              hot
+            />
+          )}
           {order === "rank" && n > 1 && (
             <path className="pareto-line" d={linePath(cum, xCenter, yShare)} />
           )}
-          <YAxis max={max} y={y} format={(v) => fmtTurn(metric, v)} />
+          <YAxis max={max} y={y} format={format} scale={scale} />
         </svg>
         {active && (
           <ChartTip x={active.x} pinned={pinned}>
@@ -782,8 +786,17 @@ function TurnBars({
         )}
       </div>
       <div className="axis">
-        <span>turn 1</span>
-        <span>turn {n}</span>
+        {order === "rank" ? (
+          <>
+            <span>highest {metric}</span>
+            <span>lowest {metric}</span>
+          </>
+        ) : (
+          <>
+            <span>turn 1</span>
+            <span>turn {n}</span>
+          </>
+        )}
       </div>
       <div className="legend">
         {metric === "cost" &&
@@ -801,9 +814,9 @@ function TurnBars({
       <ChartData
         labelHeading="Turn"
         valueHeading={metric}
-        labels={ordered.map((t) => `#${t.index + 1}`)}
+        labels={labels}
         values={values}
-        format={(v) => fmtTurn(metric, v)}
+        format={format}
       />
     </>
   );
@@ -820,6 +833,8 @@ const KIND_GROUPS = [
 /** The "other" fold that closes the group list (its own colour). */
 const KIND_OTHER = { key: "other", cls: "tk-other", color: "var(--data-neutral)" } as const;
 
+const KIND_LEGEND = [...KIND_GROUPS, KIND_OTHER];
+
 /** Fold a turn's kindCounts into the chart's five groups (order preserved). */
 function groupCounts(kindCounts: Record<string, number>): number[] {
   const grouped = KIND_GROUPS.map((g) => kindCounts[g.key] ?? 0);
@@ -828,9 +843,75 @@ function groupCounts(kindCounts: Record<string, number>): number[] {
   return [...grouped, total - named];
 }
 
+/** One turn's operation steps, stacked by kind. */
+function KindBar({
+  groups,
+  total,
+  i,
+  n,
+  max,
+  H,
+  hot = false,
+}: {
+  groups: number[];
+  total: number;
+  i: number;
+  n: number;
+  max: number;
+  H: number;
+  hot?: boolean;
+}) {
+  if (total === 0) return null;
+  const slot = turnSlot(n);
+  const gap = Math.min(2, slot * 0.2);
+  const h = Math.max((total / max) * (H - CHART_PAD * 2), 1.5);
+  let yCursor = H - CHART_PAD;
+  return KIND_LEGEND.map((g, gi) => {
+    const v = groups[gi] ?? 0;
+    if (v === 0) return null;
+    const segH = (v / total) * h;
+    yCursor -= segH;
+    return (
+      <rect
+        key={g.key}
+        className={`turnbar ${g.cls}${hot ? " hot" : ""}`}
+        x={CHART_PAD + i * slot + gap / 2}
+        y={yCursor}
+        width={Math.max(slot - gap, 1)}
+        height={segH}
+      />
+    );
+  });
+}
+
+const KindBarMarks = memo(function KindBarMarks({
+  perTurn,
+  totals,
+  max,
+  H,
+}: {
+  perTurn: number[][];
+  totals: number[];
+  max: number;
+  H: number;
+}) {
+  return perTurn.map((groups, i) => (
+    <KindBar
+      // biome-ignore lint/suspicious/noArrayIndexKey: turn order is fixed
+      key={i}
+      groups={groups}
+      total={totals[i] ?? 0}
+      i={i}
+      n={perTurn.length}
+      max={max}
+      H={H}
+    />
+  ));
+});
+
 function ToolActivity({ turns }: { turns: TurnPoint[] }) {
   const n = turns.length;
-  const H = 160;
+  const { ref, scale, H } = useChartFrame(160);
   // Identical on every render while `turns` is stable (it's memoized
   // upstream) — don't re-fold thousands of kind maps per re-render.
   const { perTurn, totals, max } = useMemo(() => {
@@ -838,10 +919,9 @@ function ToolActivity({ turns }: { turns: TurnPoint[] }) {
     const totals = perTurn.map((g) => g.reduce((s, v) => s + v, 0));
     return { perTurn, totals, max: maxOf(totals, 1) };
   }, [turns]);
-  const slot = (CHART_W - CHART_PAD * 2) / n;
-  const gap = Math.min(2, slot * 0.2);
-  const y = (v: number) => H - CHART_PAD - (v / max) * (H - CHART_PAD * 2);
-  const legend = [...KIND_GROUPS, KIND_OTHER];
+  const labels = useMemo(() => turns.map((t) => `#${t.index + 1}`), [turns]);
+  const slot = turnSlot(n);
+  const y = valueScale(max, H);
   const xCenter = (i: number) => CHART_PAD + i * slot + slot / 2;
   const { hover, pinned, bind } = usePointerIndex(n, barLocate(n, slot));
   const active = activeAt(hover, turns, n, xCenter);
@@ -855,6 +935,7 @@ function ToolActivity({ turns }: { turns: TurnPoint[] }) {
       </div>
       <div className="chart-wrap">
         <svg
+          ref={ref}
           className="burnchart"
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
@@ -863,42 +944,16 @@ function ToolActivity({ turns }: { turns: TurnPoint[] }) {
           {...bind}
         >
           <title>Per-turn tool activity</title>
-          {turns.map((t, i) => {
-            const groups = perTurn[i] ?? [];
-            const total = totals[i] ?? 0;
-            if (total === 0) return null;
-            const h = Math.max((total / max) * (H - CHART_PAD * 2), 1.5);
-            const bx = CHART_PAD + i * slot + gap / 2;
-            const bw = Math.max(slot - gap, 1);
-            const hot = i === hover?.i ? " hot" : "";
-            let yCursor = H - CHART_PAD;
-            return (
-              <g key={t.index}>
-                {legend.map((g, gi) => {
-                  const v = groups[gi] ?? 0;
-                  if (v === 0) return null;
-                  const segH = (v / total) * h;
-                  yCursor -= segH;
-                  return (
-                    <rect
-                      key={g.key}
-                      className={`turnbar ${g.cls}${hot}`}
-                      x={bx}
-                      y={yCursor}
-                      width={bw}
-                      height={segH}
-                    />
-                  );
-                })}
-              </g>
-            );
-          })}
-          <YAxis max={max} y={y} format={(v) => count(Math.round(v))} />
+          <KindBarMarks perTurn={perTurn} totals={totals} max={max} H={H} />
+          {active && (
+            <KindBar groups={hgroups} total={htotal} i={active.i} n={n} max={max} H={H} hot />
+          )}
+          <YAxis max={max} y={y} format={formatTokens} scale={scale} />
         </svg>
         {active && htotal > 0 && (
           <ChartTip x={active.x} pinned={pinned}>
             <TipHead>{`turn #${active.p.index + 1} · ${htotal} steps`}</TipHead>
-            {legend.map((g, gi) =>
+            {KIND_LEGEND.map((g, gi) =>
               (hgroups[gi] ?? 0) > 0 ? (
                 <TipRow
                   key={g.key}
@@ -925,16 +980,16 @@ function ToolActivity({ turns }: { turns: TurnPoint[] }) {
         <span>turn {n}</span>
       </div>
       <div className="legend">
-        {legend.map((g) => (
+        {KIND_LEGEND.map((g) => (
           <LegendSwatch key={g.key} cls={g.cls} label={g.key} />
         ))}
       </div>
       <ChartData
         labelHeading="Turn"
         valueHeading="Steps"
-        labels={turns.map((t) => `#${t.index + 1}`)}
+        labels={labels}
         values={totals}
-        format={(v) => count(Math.round(v))}
+        format={formatTokens}
       />
     </>
   );
@@ -977,13 +1032,14 @@ function ModelMixPanel({ rows }: { rows: SessionModelRow[] }) {
   );
 }
 
-function SidechainBursts({
+export function SidechainBursts({
   bursts,
   onGoToTurn,
 }: {
   bursts: SidechainBurst[];
   onGoToTurn?: (turnIndex: number) => void;
 }) {
+  const note = burstAttributionNote(bursts);
   return (
     <>
       <div className="tablewrap">
@@ -1029,7 +1085,7 @@ function SidechainBursts({
           </tbody>
         </table>
       </div>
-      <p className="muted">subagent types are matched best-effort from spawn prompts</p>
+      {note && <p className="muted">{note}</p>}
     </>
   );
 }

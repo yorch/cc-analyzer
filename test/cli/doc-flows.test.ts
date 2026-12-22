@@ -117,7 +117,7 @@ describe("doc flow · I use the default ~/.claude", () => {
 
     const stats = await cli(["stats"], env);
     expect(stats.code, stats.stderr).toBe(0);
-    expect(stats.stdout).toContain("1 sessions");
+    expect(stats.stdout).toContain("1 session ");
   });
 });
 
@@ -134,7 +134,7 @@ describe("doc flow · I moved Claude Code's data directory", () => {
 
     const projects = await cli(["projects"], env);
     expect(projects.code, projects.stderr).toBe(0);
-    expect(projects.stdout).toContain("1 projects");
+    expect(projects.stdout).toContain("1 project ");
 
     // The page promises this names the directory and the setting behind it.
     const which = await cli(["claude-dir"], env);
@@ -260,11 +260,11 @@ describe("doc flow · I just want to peek at another directory once", () => {
 
     const projects = await cli([flag, "projects"], env);
     expect(projects.code, projects.stderr).toBe(0);
-    expect(projects.stdout).toContain("1 projects");
+    expect(projects.stdout).toContain("1 project ");
 
     const sessions = await cli([flag, "sessions", "-work-peek"], env);
     expect(sessions.code, sessions.stderr).toBe(0);
-    expect(sessions.stdout).toContain("1 sessions");
+    expect(sessions.stdout).toContain("1 session\n");
 
     for (const cmd of ["analyze", "doctor"]) {
       const r = await cli([flag, cmd, "pk1"], env);

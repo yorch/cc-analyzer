@@ -48,6 +48,7 @@ import type {
   StreakSummary,
   ToolUsageRow,
   TurnDepthStats,
+  UnpricedModel,
   WebToolsProjectRow,
   WebToolsSummary,
   WhatIfRepricing,
@@ -55,6 +56,7 @@ import type {
 import {
   bucketSeries,
   COMPACTION_MIN_SESSIONS,
+  CONTEXT_TAX_MIN_SESSIONS,
   localDayOfMs,
   shiftDay,
   THRASH_REREAD_MIN,
@@ -102,6 +104,19 @@ function scopedGet<T>(
   return (projectId ? db.query(sql).get(projectId, ...params) : db.query(sql).get(...params)) as T;
 }
 
+/** Tokens per model that no price is known for (they count as $0). */
+function unpricedModels(db: Database, projectId?: string): UnpricedModel[] {
+  return scopedAll<UnpricedModel>(
+    db,
+    `SELECT json_extract(gap.value, '$.model') AS model,
+        SUM(json_extract(gap.value, '$.tokens')) AS tokens
+      FROM sessions, json_each(sessions.pricing_gaps_json) AS gap
+      WHERE json_extract(gap.value, '$.quality') = 'unpriced' ${projectScope(projectId)}
+      GROUP BY 1 ORDER BY tokens DESC, model`,
+    projectId,
+  );
+}
+
 export function portfolioSummary(db: Database, projectId?: string): PortfolioSummary {
   const r = scopedGet<{
     sessions: number;
@@ -120,7 +135,7 @@ export function portfolioSummary(db: Database, projectId?: string): PortfolioSum
         COUNT(*) AS sessions,
         COUNT(DISTINCT project_id) AS projects,
         COALESCE(SUM(cost_total), 0) AS cost,
-        COALESCE(SUM(cost_total * cost_estimated), 0) AS est_cost,
+        COALESCE(SUM(estimated_cost), 0) AS est_cost,
         COALESCE(SUM(input_tokens), 0) AS it,
         COALESCE(SUM(output_tokens), 0) AS ot,
         COALESCE(SUM(cache_write_5m + cache_write_1h), 0) AS cw,
@@ -135,6 +150,7 @@ export function portfolioSummary(db: Database, projectId?: string): PortfolioSum
     projects: r.projects,
     cost: r.cost,
     estimatedShare: r.cost > 0 ? r.est_cost / r.cost : 0,
+    unpriced: unpricedModels(db, projectId),
     inputTokens: r.it,
     outputTokens: r.ot,
     cacheWriteTokens: r.cw,
@@ -182,6 +198,7 @@ export function topSessions(db: Database, limit = 10, projectId?: string): Sessi
   return scopedAll<SessionRankRow>(
     db,
     `SELECT session_id AS sessionId,
+        path,
         project_path AS projectPath,
         title,
         cost_total AS cost,
@@ -336,6 +353,7 @@ export function cacheWasteBySession(
   const rows = db
     .query(
       `SELECT session_id AS sessionId,
+        path,
         title,
         start_time AS startTime,
         project_path AS projectPath,
@@ -434,6 +452,7 @@ export function durationSummary(db: Database, projectId?: string): DurationSumma
  * (optionally one project). */
 export function sessionScatter(db: Database, limit = 1000, projectId?: string): ScatterSession[] {
   const query = `SELECT session_id AS sessionId,
+      path,
       title,
       project_path AS projectPath,
       cost_total AS cost,
@@ -624,12 +643,12 @@ export function estimatedShareByProject(db: Database, limit = 20): EstimatedShar
         MAX(project_path) AS projectPath,
         ${GROUP_CLAUDE_DIR} AS claudeDir,
         SUM(cost_total) AS cost,
-        SUM(cost_total * cost_estimated) AS estimatedCost,
+        SUM(estimated_cost) AS estimatedCost,
         CASE WHEN SUM(cost_total) > 0
-          THEN SUM(cost_total * cost_estimated) / SUM(cost_total) ELSE 0 END AS share
+          THEN SUM(estimated_cost) / SUM(cost_total) ELSE 0 END AS share
       FROM sessions
       GROUP BY project_id
-      HAVING SUM(cost_total * cost_estimated) > 0
+      HAVING SUM(estimated_cost) > 0
       ORDER BY estimatedCost DESC LIMIT ?`,
     )
     .all(limit) as EstimatedShareRow[];
@@ -1306,7 +1325,19 @@ export function contextTax(db: Database, projectId?: string, limit = 30): Contex
       p90Tokens: percentile(values, 0.9),
     };
   });
-  projects.sort((a, b) => b.medianTokens - a.medianTokens);
+  const byMedian = (a: ContextTaxRow, b: ContextTaxRow) =>
+    b.medianTokens - a.medianTokens || a.projectId.localeCompare(b.projectId);
+  projects.sort(byMedian);
+  // Half the budget goes to projects the `context-tax-heavy` rule can judge, or
+  // enough one-off sessions with a big opening paste would crowd them all out.
+  const judged = projects
+    .filter((p) => p.sessions >= CONTEXT_TAX_MIN_SESSIONS)
+    .slice(0, Math.floor(limit / 2));
+  const keep = new Set(judged);
+  for (const p of projects) {
+    if (keep.size >= limit) break;
+    keep.add(p);
+  }
 
   return {
     summary: {
@@ -1314,7 +1345,7 @@ export function contextTax(db: Database, projectId?: string, limit = 30): Contex
       medianTokens: percentile(all, 0.5),
       p90Tokens: percentile(all, 0.9),
     },
-    byProject: projects.slice(0, limit),
+    byProject: [...keep].sort(byMedian),
   };
 }
 
@@ -1425,6 +1456,7 @@ export function analyticsRollup(
     skills_json: string | null;
     skill_errors_json: string | null;
     skill_turn_costs_json: string | null;
+    slash_commands_json: string | null;
     subagents_json: string | null;
     commands_json: string | null;
     command_errors_json: string | null;
@@ -1446,7 +1478,7 @@ export function analyticsRollup(
         COALESCE(interruption_turns, 0) AS interruptionTurnsN,
         reread_files_json,
         tools_json, tool_errors_json, skills_json, skill_errors_json,
-        skill_turn_costs_json,
+        skill_turn_costs_json, slash_commands_json,
         subagents_json, commands_json, command_errors_json, retries_json,
         permission_modes_json, stop_reasons_json, turn_depths_json,
         versions_json, branches_json
@@ -1490,6 +1522,7 @@ export function analyticsRollup(
     return a;
   };
 
+  const slashAcc = new Map<string, { sessions: number; lastUsed: string | null }>();
   const subagentFreq = new Map<string, number>();
   const bashAcc = new Map<string, { uses: number; errors: number; sessions: number }>();
   // Distinct heads repeat across sessions — classify each once.
@@ -1568,6 +1601,13 @@ export function analyticsRollup(
       const a = skillOf(name);
       a.attributedTurns += v.turns ?? 0;
       a.attributedCost += v.cost ?? 0;
+    }
+
+    for (const name of Object.keys(parseJson<Record<string, number>>(r.slash_commands_json, {}))) {
+      const a = slashAcc.get(name) ?? { sessions: 0, lastUsed: null };
+      a.sessions += 1;
+      if (r.day && (a.lastUsed === null || r.day > a.lastUsed)) a.lastUsed = r.day;
+      slashAcc.set(name, a);
     }
 
     for (const name of new Set(parseJson<string[]>(r.subagents_json, []))) {
@@ -1691,6 +1731,9 @@ export function analyticsRollup(
           .sort((x, y) => (x.day < y.day ? -1 : 1)),
       }))
       .sort((a, b) => b.invocations - a.invocations),
+    slashCommands: [...slashAcc.entries()]
+      .map(([name, a]) => ({ name, ...a }))
+      .sort((a, b) => b.sessions - a.sessions),
     subagents: [...subagentFreq.entries()]
       .map(([name, sessions]) => ({ name, sessions }))
       .sort((a, b) => b.sessions - a.sessions),
@@ -1753,7 +1796,12 @@ export function analyticsRollup(
     turnDepth: depthStats(depthFold),
     versions: [...versionAcc.entries()]
       .map(([version, a]) => ({ version, ...a }))
-      .sort((a, b) => ((b.lastDay ?? "") < (a.lastDay ?? "") ? -1 : 1)),
+      .sort(
+        (a, b) =>
+          (b.lastDay ?? "").localeCompare(a.lastDay ?? "") ||
+          compareVersions(b.version, a.version) ||
+          a.version.localeCompare(b.version),
+      ),
     branches: [...branchAcc.entries()]
       .map(([branch, a]) => ({ branch, ...a }))
       .sort((a, b) => b.sessions - a.sessions || b.cost - a.cost)

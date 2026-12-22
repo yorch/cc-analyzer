@@ -13,7 +13,7 @@
  */
 
 import { pct } from "./format-shared.ts";
-import type { NameUsageRow, SkillUsageRow, ToolUsageRow } from "./stats-types.ts";
+import type { NameUsageRow, SkillUsageRow, SlashCommandRow, ToolUsageRow } from "./stats-types.ts";
 
 /* ——— Inventory shapes ——————————————————————————————————————————————— */
 
@@ -50,6 +50,8 @@ export interface PluginEntry {
   skills: string[];
   agents: string[];
   mcpServers: string[];
+  /** Switched off in `settings.json` (`enabledPlugins`): never reported as unused. */
+  disabled?: boolean;
 }
 
 /** A settings.json hook event carrying at least one hook. */
@@ -85,6 +87,9 @@ export interface SetupInventory {
 /** The observed-usage side of the audit — straight off `analyticsRollup()`. */
 export interface SetupUsage {
   skills: SkillUsageRow[];
+  /** `/name` runs: a user-typed skill leaves no `Skill` call, so these count
+   * toward usedness only (no invocations, no cost). */
+  slashCommands?: SlashCommandRow[];
   subagents: NameUsageRow[];
   tools: ToolUsageRow[];
 }
@@ -144,6 +149,8 @@ export interface SetupAudit {
  */
 export interface PluginUsageRow {
   plugin: string;
+  /** Switched off in settings; its numbers are history. */
+  disabled?: boolean;
   skillsShipped: number;
   skillsUsed: number;
   agentsShipped: number;
@@ -323,13 +330,26 @@ interface SkillMatch {
   invocations: number;
   errors: number;
   lastUsed: string | null;
+  /** Latest day a matching slash command ran; only ever suppresses staleness. */
+  lastTyped: string | null;
   attributedTurns: number;
   attributedCost: number;
 }
 
+/** The observed skill activity `matchSkill` reads, names normalized. */
+interface ObservedSkills {
+  invoked: Observed<SkillUsageRow>[];
+  typed: Observed<SlashCommandRow>[];
+}
+
+const observeSkills = (usage: SetupUsage): ObservedSkills => ({
+  invoked: observeAll(usage.skills),
+  typed: observeAll(usage.slashCommands ?? []),
+});
+
 function matchSkill(
   item: MatchTarget,
-  rows: Observed<SkillUsageRow>[],
+  observed: ObservedSkills,
   owners: Map<string, Set<string>>,
   userNames: Set<string>,
 ): SkillMatch {
@@ -338,10 +358,16 @@ function matchSkill(
     invocations: 0,
     errors: 0,
     lastUsed: null,
+    lastTyped: null,
     attributedTurns: 0,
     attributedCost: 0,
   };
-  for (const { name, row } of rows) {
+  for (const { name, row } of observed.typed) {
+    if (attribute(name, item, owners, userNames) === "none") continue;
+    m.used = true;
+    if (row.lastUsed && (!m.lastTyped || row.lastUsed > m.lastTyped)) m.lastTyped = row.lastUsed;
+  }
+  for (const { name, row } of observed.invoked) {
     const claim = attribute(name, item, owners, userNames);
     if (claim === "none") continue;
     if (row.invocations > 0) m.used = true;
@@ -463,7 +489,7 @@ export function buildPluginUsage(
   const userAgents = userBareNames(inventory.agents);
   const skillOwners = ownersByBareName(inventory.plugins, (p) => p.skills);
   const agentOwners = ownersByBareName(inventory.plugins, (p) => p.agents);
-  const observedSkills = observeAll(usage.skills);
+  const observedSkills = observeSkills(usage);
   const observedAgents = observeAll(usage.subagents);
 
   const rows = inventory.plugins.map((plugin) => {
@@ -495,12 +521,18 @@ export function buildPluginUsage(
       if (used) agentsUsed += 1;
     }
 
-    const mcpServersUsed = plugin.mcpServers.filter((name) =>
-      usedServers.has(normalizeMcpName(name)),
+    // Claude Code names a plugin's server `plugin:<plugin>:<server>`, so its
+    // tools read `mcp__plugin_<plugin>_<server>__<tool>`; the bare name is
+    // accepted too.
+    const mcpServersUsed = plugin.mcpServers.filter(
+      (name) =>
+        usedServers.has(normalizeMcpName(name)) ||
+        usedServers.has(normalizeMcpName(`plugin:${plugin.name}:${name}`)),
     ).length;
 
     return {
       plugin: plugin.name,
+      ...(plugin.disabled ? { disabled: true } : {}),
       skillsShipped: plugin.skills.length,
       skillsUsed,
       agentsShipped: plugin.agents.length,
@@ -540,7 +572,7 @@ function deadPlugins(rows: PluginUsageRow[]): Map<string, PluginUsageRow> {
     // An ambiguous bare name (case 3 above) counts as used for every candidate
     // plugin while being summed into none, so this stays quiet about it.
     const used = row.skillsUsed + row.agentsUsed + row.mcpServersUsed;
-    if (ships > 0 && used === 0) dead.set(row.plugin, row);
+    if (!row.disabled && ships > 0 && used === 0) dead.set(row.plugin, row);
   }
   return dead;
 }
@@ -591,7 +623,7 @@ export function buildSetupAudit(
   const userAgents = userBareNames(inventory.agents);
   const skillOwners = ownersByBareName(inventory.plugins, (p) => p.skills);
   const agentOwners = ownersByBareName(inventory.plugins, (p) => p.agents);
-  const observedSkills = observeAll(usage.skills);
+  const observedSkills = observeSkills(usage);
   const observedAgents = observeAll(usage.subagents);
   // One finding per dead plugin, not one per component: a plugin whose every
   // component is unused reports `unused-plugin`, and its skills/agents skip
@@ -601,8 +633,12 @@ export function buildSetupAudit(
     const plugin = sourcePlugin(item.source);
     return plugin !== null && dead.has(plugin);
   };
+  // A disabled plugin is not in context and cannot be run: nothing to advise.
+  const off = new Set(inventory.plugins.filter((p) => p.disabled).map((p) => p.name));
+  const isOff = (item: InventoryItem): boolean => off.has(sourcePlugin(item.source) ?? "");
 
   for (const skill of inventory.skills) {
+    if (isOff(skill)) continue;
     const match = matchSkill(matchTarget(skill), observedSkills, skillOwners, userSkills);
 
     if (!match.used) {
@@ -611,7 +647,7 @@ export function buildSetupAudit(
         code: "unused-skill",
         severity: "info",
         title: `Skill "${skill.name}" has never been invoked`,
-        evidence: `Installed from ${sourceLabel(skill.source)}; no Skill invocation in the indexed sessions matches it.`,
+        evidence: `Installed from ${sourceLabel(skill.source)}; no Skill invocation or /command in the indexed sessions matches it.`,
         action:
           "Retire it if it no longer earns its keep — an unused skill is one more thing to keep current.",
         subject: skill.name,
@@ -633,7 +669,9 @@ export function buildSetupAudit(
     }
 
     const age = match.lastUsed ? daysBetween(match.lastUsed, today) : null;
-    if (match.lastUsed && age !== null && age >= STALE_SKILL_DAYS) {
+    const typedAge = match.lastTyped ? daysBetween(match.lastTyped, today) : null;
+    const typedRecently = typedAge !== null && typedAge < STALE_SKILL_DAYS;
+    if (match.lastUsed && age !== null && age >= STALE_SKILL_DAYS && !typedRecently) {
       findings.push({
         code: "stale-skill",
         severity: "info",
@@ -651,7 +689,7 @@ export function buildSetupAudit(
     const used = observedAgents.some(
       ({ name }) => attribute(name, item, agentOwners, userAgents) !== "none",
     );
-    if (used || isDead(agent)) continue;
+    if (used || isDead(agent) || isOff(agent)) continue;
     findings.push({
       code: "unused-agent",
       severity: "info",
@@ -697,7 +735,7 @@ export function buildSetupAudit(
   if (inventory.present) {
     const skillTargets = inventory.skills.map(matchTarget);
     const agentTargets = inventory.agents.map(matchTarget);
-    const missingSkills = observedSkills
+    const missingSkills = observedSkills.invoked
       .filter(({ row }) => row.invocations > 0)
       .filter(
         ({ name }) =>

@@ -5,7 +5,7 @@ import { openDb } from "../../src/core/db.ts";
 import { InsightsView } from "../../src/tui/screens/InsightsView.tsx";
 import { cheapPricing, flatPricing, samplePricing } from "../helpers/pricing.ts";
 import { insertSession } from "../helpers/sessions.ts";
-import { waitForFrame, writeUntil } from "../helpers/tui.ts";
+import { waitFor, waitForFrame, writeUntil } from "../helpers/tui.ts";
 
 function insert(
   db: Database,
@@ -58,6 +58,31 @@ describe("InsightsView", () => {
     expect(frame).toContain("/p/leaky"); // worst offender listed first
     expect(frame).toContain("leaky"); // verdict on the highlighted (leaky) project
     unmount();
+  });
+
+  test("esc still leaves the screen when there is no cache activity to list", async () => {
+    const bare = openDb(":memory:");
+    insertSession(bare, { path: "s", cost_total: 1 });
+    let backs = 0;
+    const { stdin, lastFrame, unmount } = render(
+      <InsightsView
+        db={bare}
+        pricing={samplePricing}
+        columns={100}
+        pageSize={20}
+        isActive
+        onOpenSession={noop}
+        onBack={() => {
+          backs++;
+        }}
+      />,
+    );
+    await waitForFrame(lastFrame, "No cache activity");
+    await new Promise((r) => setTimeout(r, 10));
+    stdin.write("\u001b");
+    await waitFor(() => backs === 1);
+    unmount();
+    bare.close();
   });
 
   test("enter drills into the project's sessions", async () => {
@@ -174,7 +199,7 @@ describe("InsightsView", () => {
     expect(frame).toContain("context tax");
     expect(frame).toContain("30.0k"); // median baseline
     expect(frame).toContain("what-if");
-    expect(frame).toContain("claude-haiku-4-5"); // cheapest single model
+    expect(frame).toContain("claude-haiku-5-5"); // cheapest single model
     unmount();
     priced.close();
   });

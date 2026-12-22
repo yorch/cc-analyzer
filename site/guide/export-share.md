@@ -18,13 +18,14 @@ cc-analyzer analyze <session-id> --json --redact --out ./session.json
 ```
 
 Use `--include-transcript` only when the transcript is needed. Redacted output
-removes prompts and sensitive paths and caps the included transcript.
+removes prompts and sensitive paths. Every included transcript is capped at 600
+items, and the report says how many were left out.
 
 ## Portfolio or project export
 
 ```sh
 cc-analyzer export --format all --out ./export
-cc-analyzer export --project <project-id> --format json,csv --out ./project
+cc-analyzer export --project ~/code/my-app --format json,csv --out ./project
 cc-analyzer export --session <session-id> --format md --redact --out ./share
 cc-analyzer export --format all --split --out ./export
 ```
@@ -32,7 +33,17 @@ cc-analyzer export --format all --split --out ./export
 `--split` creates private and shareable trees. Add `--zip` when you need an
 archive; ZIP export requires the system `zip` command.
 
-The local web dashboard exposes the same export builders. Its bulk endpoint is
+An export never mixes with older files. If the `--out` folder is not empty, or
+the `.zip` already exists, the command stops. Pass `--force` to replace an earlier
+export: cc-analyzer removes the files that export wrote and nothing else. If it
+finds other files where an export goes (your own page in `html/`, or an exported
+file you edited), it names them and stops without changing anything. Choose
+another `--out`, or move those files first. Exported files are readable only by you.
+
+The local web dashboard exposes the same export builders through the **Export**
+button in the header of the dashboard, each project and each session. It defaults
+to full content (prompts and paths included), so choose **Redacted, safe to
+share** before sending a file to someone. Its bulk endpoint is
 `GET /api/export`; a session report is
 `GET /api/sessions/:id/report?format=md|html|json`.
 

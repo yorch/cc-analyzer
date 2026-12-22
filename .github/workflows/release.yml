@@ -138,6 +138,11 @@ jobs:
           done
           ls -lh dist
 
+      # The one target this runner can execute; it is built with the same flags.
+      - name: Smoke-test the release binary
+        if: steps.existing-release.outputs.exists != 'true'
+        run: bun run smoke dist/cc-analyzer-linux-x64
+
       - name: Generate checksums
         if: steps.existing-release.outputs.exists != 'true'
         run: |

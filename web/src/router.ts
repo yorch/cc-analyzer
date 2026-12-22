@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { resolveHashParam } from "./hash-param.ts";
+import { nextHash, paramAddsHistory, resolveHashParam } from "./hash-param.ts";
+import { createScrollHistory, type ScrollWindow } from "./scroll-history.ts";
+import { sessionRefOf } from "./session-ref.ts";
 
 export type Route =
   | { name: "dashboard" }
@@ -41,11 +43,17 @@ function parse(hash: string): Route {
   return { name: "notFound", path };
 }
 
-/** `replaceState` emits no `hashchange`, so a write announces itself here and
+/** Owns every history write and the scroll position of every entry: a new page
+ *  starts at the top, Back and Forward return to where the reader was. */
+export const scrollHistory = createScrollHistory(window as unknown as ScrollWindow);
+
+/** History writes emit no `hashchange`, so a write announces itself here and
  *  every other hook on the same key re-reads the URL. */
 const PARAM_EVENT = "cc-hashparam";
 
 /** Persist view controls in the hash query without triggering a route change.
+ *  Section params (`tab`, `view`) add a history entry so Back undoes them;
+ *  everything else rewrites the current one (see `paramAddsHistory`).
  *
  *  `fallback` and `allowed` are read through a ref, never through the effect's
  *  dependencies. A caller may pass an inline array (new identity every render);
@@ -84,12 +92,11 @@ export function useHashParam<T extends string>(
   }, [read]);
   const update = useCallback(
     (next: T) => {
-      const [path = "", query = ""] = window.location.hash.split("?");
-      const nextParams = new URLSearchParams(query);
-      if (next === latest.current.fallback) nextParams.delete(key);
-      else nextParams.set(key, next);
-      const suffix = nextParams.size > 0 ? `?${nextParams.toString()}` : "";
-      window.history.replaceState(null, "", `${path}${suffix}`);
+      const hash = nextHash(window.location.hash, key, next, latest.current.fallback);
+      if (hash !== window.location.hash) {
+        if (paramAddsHistory(key)) scrollHistory.push(hash);
+        else scrollHistory.replace(hash);
+      }
       setValue(next);
       window.dispatchEvent(new Event(PARAM_EVENT));
     },
@@ -117,4 +124,9 @@ export const link = {
   projects: () => "#/projects",
   project: (id: string) => `#/project/${encodeURIComponent(id)}`,
   session: (id: string) => `#/session/${encodeURIComponent(id)}`,
+  /** Link for an API session row, or undefined when nothing identifies it. */
+  sessionRow: (row: { ref?: string | null; sessionId: string | null }): string | undefined => {
+    const ref = sessionRefOf(row);
+    return ref ? link.session(ref) : undefined;
+  },
 };

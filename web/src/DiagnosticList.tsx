@@ -12,6 +12,9 @@ interface DiagnosticLike {
   action: string;
 }
 
+/** The severity the border color encodes, in words. */
+const SEVERITY_LABEL = { warning: "Warning", info: "Note" } as const;
+
 /**
  * Findings as a list of cards: severity-tinted, evidence above the next action.
  * `extra` renders between the two — the portfolio view uses it for the link to
@@ -30,7 +33,10 @@ export function DiagnosticList<T extends DiagnosticLike>({
     <div className="diagnostic-list">
       {items.map((item) => (
         <article className={`diagnostic diagnostic-${item.severity}`} key={keyOf(item)}>
-          <h3>{item.title}</h3>
+          <h3>
+            <span className="diagnostic-severity">{SEVERITY_LABEL[item.severity]}</span>{" "}
+            {item.title}
+          </h3>
           <p>{item.evidence}</p>
           {extra?.(item)}
           <p className="muted">

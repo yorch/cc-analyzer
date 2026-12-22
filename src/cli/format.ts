@@ -7,6 +7,7 @@
  */
 
 import { formatCount } from "../core/format-shared.ts";
+import { singleLine } from "../core/terminal-text.ts";
 
 export {
   errorRate,
@@ -17,6 +18,8 @@ export {
   formatSignedUSD,
   formatUSD,
   pct,
+  pctEstimated,
+  pctFloor,
 } from "../core/format-shared.ts";
 
 /** Token count next to a cost: "213M" or "213M +52B cache". */
@@ -47,22 +50,57 @@ export interface TableOptions {
   align?: Array<"left" | "right">;
 }
 
-/** Render a simple aligned text table, with optional numeric column alignment. */
+/**
+ * Render a simple aligned text table, with optional numeric column alignment.
+ *
+ * Widths are terminal columns, not string lengths: CJK and most emoji take two,
+ * and counting code units shifts every column after them. Cells are session
+ * text as often as numbers, so each is sanitized to one safe line here.
+ */
 export function table(headers: string[], rows: string[][], options: TableOptions = {}): string {
-  const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)));
+  const safeRows = rows.map((r) => headers.map((_, i) => singleLine(r[i] ?? "")));
+  const widths = headers.map((h, i) =>
+    safeRows.reduce((w, r) => Math.max(w, Bun.stringWidth(r[i] ?? "")), Bun.stringWidth(h)),
+  );
   const pad = (cells: string[]) =>
     cells
-      .map((c, i) =>
-        options.align?.[i] === "right" ? c.padStart(widths[i] ?? 0) : c.padEnd(widths[i] ?? 0),
-      )
-      .join("  ");
+      .map((c, i) => {
+        const fill = " ".repeat(Math.max(0, (widths[i] ?? 0) - Bun.stringWidth(c)));
+        return options.align?.[i] === "right" ? fill + c : c + fill;
+      })
+      .join("  ")
+      .trimEnd();
   const sep = widths.map((w) => "-".repeat(w)).join("  ");
-  return [pad(headers), sep, ...rows.map(pad)].join("\n");
+  return [pad(headers), sep, ...safeRows.map(pad)].join("\n");
 }
 
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** What a reader sees as single characters: an emoji or an accented letter can
+ *  be several code points, and cutting inside one prints a broken glyph. */
+export const graphemes = (s: string): string[] =>
+  Array.from(segmenter.segment(s), (g) => g.segment);
+
+/** The longest prefix of `parts` that fits `max` terminal columns. */
+export function takeColumns(parts: string[], max: number): string[] {
+  let used = 0;
+  let n = 0;
+  for (const part of parts) {
+    used += Bun.stringWidth(part);
+    if (used > max) break;
+    n++;
+  }
+  return parts.slice(0, n);
+}
+
+/** One sanitized line with its whitespace collapsed. */
+export const cleanLine = (s: string): string => singleLine(s).replace(/\s+/g, " ").trim();
+
+/** `cleanLine`, cut at the end to at most `max` terminal columns. */
 export function truncate(s: string, max: number): string {
-  const clean = s.replace(/\s+/g, " ").trim();
-  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+  const clean = cleanLine(s);
+  if (Bun.stringWidth(clean) <= max) return clean;
+  if (max <= 0) return "";
+  return `${takeColumns(graphemes(clean), max - 1).join("")}…`;
 }
 
 /**

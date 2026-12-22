@@ -1,0 +1,4 @@
+[test]
+# Refuses to run when git's location variables would point the suites' own git
+# commands at a real repository.
+preload = ["./test/setup.ts"]
