@@ -1,41 +1,29 @@
 // Typed client for the cc-analyzer JSON API. Row, summary, and session shapes
 // come straight from core via bun-free type-only imports (erased at build
-// time), so server and client cannot drift. Only the response envelopes and
-// the indexed listing shapes (whose core home, queries.ts, is bun-typed) live
-// here.
+// time), so server and client cannot drift. The response envelopes and listing
+// shapes live in core's `api-types.ts`, which the server routes check against.
 
 import type { SessionAnalysis } from "../../src/core/analyze.ts";
+import type {
+  AnalyticsResponse,
+  IndexedProject,
+  IndexedSession as IndexedSessionRow,
+  InsightsResponse,
+  PrefsResponse,
+  SessionInsightsPayload,
+  SessionWithProject as SessionWithProjectRow,
+  StatsResponse,
+  TrendsResponse,
+} from "../../src/core/api-types.ts";
 import type { CostBasis } from "../../src/core/cost-framing.ts";
 import type { WeeklyDigest } from "../../src/core/digest.ts";
 import type { IndexStatus } from "../../src/core/index-status-types.ts";
-import type { PortfolioDiagnostic } from "../../src/core/portfolio-diagnostics.ts";
 import type { SetupAudit } from "../../src/core/setup-audit.ts";
 import type {
-  AnalyticsRollup,
   CacheSummary,
-  CacheTtlSplit,
-  CompactionUsage,
-  ConcurrencySummary,
-  ContextTax,
-  DayRow,
-  ErrorWeekRow,
-  HeatCell,
   HotFileRow,
-  IdleCacheBucket,
-  ModelDayRow,
-  ParseCoverageStats,
-  PortfolioStats,
-  ProjectCacheRow,
   ProjectTrends,
-  ScatterSession,
   SessionCacheRow,
-  SessionCostRank,
-  SidechainDayRow,
-  SidechainProjectRow,
-  SidechainSummary,
-  WebToolsProjectRow,
-  WebToolsSummary,
-  WhatIfRepricing,
 } from "../../src/core/stats-types.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { ApiError } from "./api-error.ts";
@@ -48,6 +36,16 @@ export type {
   SidechainBurst,
   Turn,
 } from "../../src/core/analyze.ts";
+export type {
+  AnalyticsResponse,
+  IndexedProject,
+  InsightsResponse,
+  PrefsResponse,
+  SessionInsightsPayload,
+  StatsResponse,
+  TokenSplit,
+  TrendsResponse,
+} from "../../src/core/api-types.ts";
 // Runtime chart and diagnostic builders are bun-free core code, so the SPA
 // computes the same numbers and recommendations as the CLI and TUI.
 export * from "../../src/core/chart-series.ts";
@@ -87,91 +85,18 @@ export type { StepKind, TurnStep } from "../../src/core/steps.ts";
 export type { TranscriptItem } from "../../src/core/transcript.ts";
 export { ApiError, errorText } from "./api-error.ts";
 
+/** Listing rows as the API sends them: each carries its link-safe `ref`. */
+export type IndexedSession = IndexedSessionRow & { ref?: string };
+export type SessionWithProject = SessionWithProjectRow & { ref?: string };
+
 /** Back-compat alias: the insights views call the cache summary a "row". */
 export type CacheSummaryRow = CacheSummary;
-
-export interface TokenSplit {
-  ioTokens: number;
-  cacheTokens: number;
-}
-/** `/api/stats` returns the core-built portfolio shape plus the cost-basis
- *  display preference, read fresh per request at the route level (not part of
- *  `PortfolioStats` — that stays a pure, core-only shape). */
-export type StatsResponse = PortfolioStats & { costBasis: CostBasis };
-
-export interface IndexedProject extends TokenSplit {
-  projectId: string;
-  projectAlias: string | null;
-  projectPath: string | null;
-  /** The Claude data dir this project lives under (several can be configured). */
-  claudeDir: string;
-  sessions: number;
-  cost: number;
-  lastActivityMs: number;
-  /** Own main-chain compactions across the project's sessions. */
-  compactions: number;
-}
-export interface IndexedSession extends TokenSplit {
-  /** Unique, link-safe reference (see `sessionRefOf`). */
-  ref?: string;
-  sessionId: string | null;
-  path: string;
-  title: string | null;
-  cost: number;
-  costEstimated: boolean;
-  startTime: string | null;
-  turns: number;
-  apiCalls: number;
-  toolCalls: number;
-  mtimeMs: number;
-}
-
-export interface SessionWithProject extends IndexedSession {
-  projectPath: string | null;
-}
 
 /** One page of search hits plus how many sessions matched in all. `total` is
  *  undefined when the server doesn't say and the page came back full. */
 export interface SessionSearchResult {
   rows: SessionWithProject[];
   total: number | undefined;
-}
-
-export interface InsightsResponse {
-  summary: CacheSummaryRow;
-  projects: ProjectCacheRow[];
-  ttl: CacheTtlSplit;
-  idleBuckets: IdleCacheBucket[];
-  /** Ranked portfolio findings from the bun-free rules engine, warnings first. */
-  diagnostics: PortfolioDiagnostic[];
-}
-export interface TrendsResponse {
-  daily: DayRow[];
-  heatmap: HeatCell[];
-  modelMix: ModelDayRow[];
-  concurrency: ConcurrencySummary;
-  errorWeekly: ErrorWeekRow[];
-  sidechainDaily: SidechainDayRow[];
-  scatter: ScatterSession[];
-}
-
-/** `/api/analytics` is the single-scan rollup plus the web-tool, sidechain,
- * compaction, and cost-optimization aggregates. */
-export interface AnalyticsResponse extends AnalyticsRollup {
-  webTools: { summary: WebToolsSummary; byProject: WebToolsProjectRow[] };
-  sidechain: { summary: SidechainSummary; byProject: SidechainProjectRow[] };
-  compactions: CompactionUsage;
-  contextTax: ContextTax;
-  whatIf: WhatIfRepricing;
-  /** How much of the indexed JSONL this build of the parser understood. */
-  parseCoverage: ParseCoverageStats;
-}
-
-/** `/api/prefs` response shape — same for GET and the PUT echo. */
-export interface PrefsResponse {
-  costBasis: CostBasis;
-  /** Persisted default model for "Analyze with Claude Code". */
-  analysisModel: string;
 }
 
 /** One streamed event from `POST /api/sessions/:id/analyze`. Mirrors
@@ -181,15 +106,6 @@ export type AnalysisEvent =
   | { type: "text"; delta: string }
   | { type: "result"; text: string; costUsd?: number; model: string }
   | { type: "error"; message: string };
-
-/** Server-computed session insights riding on `/api/sessions/:id`: the
- * what-if needs the pricing table and the rank needs the index, so neither
- * can be derived client-side (unlike `sessionOutcomes`, which can). */
-export interface SessionInsightsPayload {
-  whatIf: WhatIfRepricing;
-  /** Null when the session isn't in the index (analyzed by bare path). */
-  rank: SessionCostRank | null;
-}
 
 /** The session payload: the full analysis plus the insights sibling.
  * `insights` stays optional so a cached/older server response still renders. */
