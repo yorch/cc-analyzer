@@ -3,7 +3,9 @@ import { archiveMachinesDir, listArchiveRoots, unavailableArchive } from "./arch
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
 import { planSessions, retainsMissingRows, scanRoots } from "./discover.ts";
 import type { IndexStatus } from "./index-status-types.ts";
+import type { PricingTable } from "./pricing.ts";
 import { aliasNeedsReindex, indexedAliases, readProjectAliases } from "./project-aliases.ts";
+import { pathsPricedBetterNow } from "./repricing.ts";
 
 export const LAST_SCAN_KEY = "last_scan_at";
 
@@ -39,9 +41,15 @@ export interface PlannedRow {
 /**
  * Everything a scan plans from, read the same way by `reindex` and
  * `inspectIndexStatus` so `--check` cannot disagree with `index`: the roots
- * (archive included), the indexed rows, the alias map, and the deduped plan.
+ * (archive included), the indexed rows, the alias map, the deduped plan, and
+ * the rows today's prices would improve.
  */
-export async function planScan(db: Database, sourceRoots: ClaudeRoot[]) {
+export async function planScan(
+  db: Database,
+  sourceRoots: ClaudeRoot[],
+  /** The table the run prices with; loaded only when some row could use it. */
+  pricing?: PricingTable,
+) {
   // While the archive is away its rows and aliases stay as indexed.
   const archiveUnavailable = await unavailableArchive();
   const roots = [...sourceRoots, ...(archiveUnavailable ? [] : await listArchiveRoots())];
@@ -65,6 +73,7 @@ export async function planScan(db: Database, sourceRoots: ClaudeRoot[]) {
     ? indexedAliases(existing.values())
     : await readProjectAliases();
   const plan = await planSessions(roots, existing, retained, readReanalyzeKeys(db));
+  const repriced = await pathsPricedBetterNow(db, pricing);
   /** Beyond size/mtime, a row is stale when the alias it was indexed under (its
    * own `project_alias` column) disagrees with the current map. Using the row
    * as ground truth means a run that failed partway, or a root that was
@@ -76,6 +85,7 @@ export async function planScan(db: Database, sourceRoots: ClaudeRoot[]) {
       row.mtime_ms !== file.mtimeMs ||
       row.size_bytes !== file.sizeBytes ||
       plan.reingest.has(file.path) ||
+      repriced.has(file.path) ||
       aliasNeedsReindex(row.project_path, row.project_alias, aliases.byPath)
     );
   };
@@ -87,8 +97,9 @@ export async function inspectIndexStatus(
   db: Database,
   now = Date.now(),
   sourceRoots: ClaudeRoot[] = claudeRoots(),
+  pricing?: PricingTable,
 ): Promise<IndexStatus> {
-  const { archiveUnavailable, existing, plan, isStale } = await planScan(db, sourceRoots);
+  const { archiveUnavailable, existing, plan, isStale } = await planScan(db, sourceRoots, pricing);
   let added = 0;
   let changed = 0;
   for (const file of plan.sessions) {

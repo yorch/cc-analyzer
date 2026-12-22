@@ -92,18 +92,21 @@ test("stops applying if the price moves somewhere else entirely", () => {
 test("preserves what the source knows and the correction does not describe", () => {
   const withTier: ModelPricing = {
     ...INTRO,
-    above200k: {
-      inputCostPerToken: 0.000004,
-      outputCostPerToken: 0.00002,
-      cacheWrite5mCostPerToken: 0.000005,
-      cacheWrite1hCostPerToken: 0.000008,
-      cacheReadCostPerToken: 0.0000004,
+    longContext: {
+      threshold: 200_000,
+      rates: {
+        inputCostPerToken: 0.000004,
+        outputCostPerToken: 0.00002,
+        cacheWrite5mCostPerToken: 0.000005,
+        cacheWrite1hCostPerToken: 0.000008,
+        cacheReadCostPerToken: 0.0000004,
+      },
     },
   };
 
   const p = correctPricing({ "claude-sonnet-5": withTier }, ONLY)["claude-sonnet-5"];
   expect(p?.maxInputTokens).toBe(1_000_000);
-  expect(p?.above200k).toEqual(withTier.above200k);
+  expect(p?.longContext).toEqual(withTier.longContext);
 });
 
 test("is idempotent — a corrected table no longer matches its own trigger", () => {

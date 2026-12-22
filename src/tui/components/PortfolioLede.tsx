@@ -1,7 +1,7 @@
 import { Box, Text } from "ink";
 import { formatCount, formatDuration, formatTokens, formatUSD } from "../../cli/format.ts";
 import type { CostBasis } from "../../core/cost-framing.ts";
-import { costFramingNote } from "../../core/cost-framing.ts";
+import { costFramingNote, unpricedNote } from "../../core/cost-framing.ts";
 import type {
   CostDistribution,
   DurationSummary,
@@ -32,9 +32,16 @@ interface LedeProps {
 }
 
 /** The lines below the two headline rows, broken to `width`: the vitals, then
- *  the mandatory framing note and caveat. */
-function ledeLines({ duration, distribution, streaks, costBasis }: LedeProps, width: number) {
-  const framing = costFramingNote(costBasis);
+ *  the notes the total must not appear without. */
+function ledeLines(
+  { summary, duration, distribution, streaks, costBasis }: LedeProps,
+  width: number,
+) {
+  const mandatory = [
+    unpricedNote(summary.unpriced),
+    costFramingNote(costBasis),
+    INDEXED_COST_CAVEAT,
+  ];
   return {
     vitals: wrapText(
       `${formatDuration(duration.totalMs)} with claude (${(duration.activeShare * 100).toFixed(0)}% ` +
@@ -46,7 +53,7 @@ function ledeLines({ duration, distribution, streaks, costBasis }: LedeProps, wi
         } · streak ${streaks.currentStreak}d (best ${streaks.longestStreak}d)`,
       width,
     ),
-    notes: [...(framing ? wrapText(framing, width) : []), ...wrapText(INDEXED_COST_CAVEAT, width)],
+    notes: mandatory.flatMap((note) => (note ? wrapText(note, width) : [])),
   };
 }
 

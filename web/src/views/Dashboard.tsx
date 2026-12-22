@@ -19,6 +19,7 @@ import {
   type SessionRankRow,
   type SessionSearchResult,
   type StatsResponse,
+  unpricedNote,
   type WeeklyDigest,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
@@ -141,6 +142,7 @@ export function Dashboard() {
     summary.firstDay && summary.lastDay ? `${summary.firstDay} → ${summary.lastDay}` : "—";
   const projectRows = pq ? projectSort.sorted : projectSort.sorted.slice(0, 15);
   const framingNote = costFramingNote(data.costBasis);
+  const unpriced = unpricedNote(summary.unpriced);
 
   return (
     <>
@@ -160,6 +162,12 @@ export function Dashboard() {
           <div className="hero-sub">
             {range} · {plural(summary.sessions, "session")}
           </div>
+          {unpriced && (
+            <div className="hero-sub">
+              <span className="est">{unpriced}</span> Run <code>cc-analyzer pricing update</code>,
+              then <code>cc-analyzer index</code>.
+            </div>
+          )}
           {framingNote && <div className="hero-sub">{framingNote}</div>}
           <div className="hero-sub">{INDEXED_COST_CAVEAT}</div>
           <div className="hero-sub cost-basis-control">
@@ -349,8 +357,8 @@ export function Dashboard() {
         <section>
           <h2>Heuristically priced spend</h2>
           <p className="muted">
-            Projects whose totals lean on family-heuristic pricing (unknown model ids) — treat these
-            numbers as soft.
+            Projects with calls priced at a related model’s rate, because their own model’s price
+            isn’t known yet. Treat these numbers as soft.
           </p>
           <div className="tablewrap">
             <table>

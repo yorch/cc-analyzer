@@ -199,7 +199,7 @@ describe("InsightsView", () => {
     expect(frame).toContain("context tax");
     expect(frame).toContain("30.0k"); // median baseline
     expect(frame).toContain("what-if");
-    expect(frame).toContain("claude-haiku-4-5"); // cheapest single model
+    expect(frame).toContain("claude-haiku-5-5"); // cheapest single model
     unmount();
     priced.close();
   });

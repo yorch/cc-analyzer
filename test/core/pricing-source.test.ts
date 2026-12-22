@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   bundledPricing,
   loadPricing,
@@ -138,7 +141,7 @@ describe("loadPricing · cache format version", () => {
 describe("mapLiteLLMEntry · long-context tier", () => {
   const base = { input_cost_per_token: 0.000003, output_cost_per_token: 0.000015 };
 
-  test("maps the *_above_200k_tokens fields into above200k", () => {
+  test("maps the *_above_200k_tokens fields into longContext", () => {
     const mapped = mapLiteLLMEntry({
       ...base,
       input_cost_per_token_above_200k_tokens: 0.000006,
@@ -146,7 +149,7 @@ describe("mapLiteLLMEntry · long-context tier", () => {
       cache_creation_input_token_cost_above_200k_tokens: 0.0000075,
       cache_read_input_token_cost_above_200k_tokens: 0.0000006,
     });
-    expect(mapped?.above200k).toEqual({
+    expect(mapped?.longContext?.rates).toEqual({
       inputCostPerToken: 0.000006,
       outputCostPerToken: 0.0000225,
       cacheWrite5mCostPerToken: 0.0000075,
@@ -157,13 +160,13 @@ describe("mapLiteLLMEntry · long-context tier", () => {
 
   test("derives missing tier companions from Anthropic's multipliers", () => {
     const mapped = mapLiteLLMEntry({ ...base, input_cost_per_token_above_200k_tokens: 0.000006 });
-    expect(mapped?.above200k?.outputCostPerToken).toBeCloseTo(0.000015 * 1.5, 12);
-    expect(mapped?.above200k?.cacheWrite5mCostPerToken).toBeCloseTo(0.000006 * 1.25, 12);
-    expect(mapped?.above200k?.cacheReadCostPerToken).toBeCloseTo(0.000006 * 0.1, 12);
+    expect(mapped?.longContext?.rates.outputCostPerToken).toBeCloseTo(0.000015 * 1.5, 12);
+    expect(mapped?.longContext?.rates.cacheWrite5mCostPerToken).toBeCloseTo(0.000006 * 1.25, 12);
+    expect(mapped?.longContext?.rates.cacheReadCostPerToken).toBeCloseTo(0.000006 * 0.1, 12);
   });
 
-  test("omits above200k entirely when LiteLLM has no tier input rate", () => {
-    expect(mapLiteLLMEntry(base)?.above200k).toBeUndefined();
+  test("omits longContext entirely when LiteLLM has no tier input rate", () => {
+    expect(mapLiteLLMEntry(base)?.longContext).toBeUndefined();
   });
 });
 
@@ -214,5 +217,93 @@ describe("loadPricing · bundled overlay and cache write failures", () => {
       if (prev === undefined) delete process.env.CC_ANALYZER_STATE_DIR;
       else process.env.CC_ANALYZER_STATE_DIR = prev;
     }
+  });
+});
+
+describe("mapLiteLLMEntry · published tiers and multipliers", () => {
+  // The live claude-haiku-5-5 entry, 2026-12-22.
+  const haiku = mapLiteLLMEntry({
+    input_cost_per_token: 1e-7,
+    output_cost_per_token: 5e-7,
+    cache_creation_input_token_cost: 1.25e-7,
+    cache_creation_input_token_cost_above_1hr: 2e-7,
+    cache_read_input_token_cost: 1e-8,
+    input_cost_per_token_above_100k_tokens: 5e-7,
+    output_cost_per_token_above_100k_tokens: 2.5e-6,
+    cache_creation_input_token_cost_above_100k_tokens: 6.25e-7,
+    cache_creation_input_token_cost_above_1hr_above_100k_tokens: 1e-6,
+    cache_read_input_token_cost_above_100k_tokens: 5e-8,
+    provider_specific_entry: { us: 1.1 },
+  });
+
+  test("reads the tier's threshold from the field name", () => {
+    expect(haiku?.longContext).toEqual({
+      threshold: 100_000,
+      rates: {
+        inputCostPerToken: 5e-7,
+        outputCostPerToken: 2.5e-6,
+        cacheWrite5mCostPerToken: 6.25e-7,
+        cacheWrite1hCostPerToken: 1e-6,
+        cacheReadCostPerToken: 5e-8,
+      },
+    });
+    expect(haiku?.fastMultiplier).toBeUndefined();
+    expect(bundledPricing["claude-haiku-5-5"]).toMatchObject({ longContext: haiku?.longContext });
+  });
+
+  test("reads the fast-mode multiplier and ignores a malformed one", () => {
+    const base = { input_cost_per_token: 1, output_cost_per_token: 5 };
+    const fast = (v: unknown) =>
+      mapLiteLLMEntry({ ...base, provider_specific_entry: v })?.fastMultiplier;
+    expect(fast({ us: 1.1, fast: 2 })).toBe(2);
+    expect(fast({ fast: "2" })).toBeUndefined();
+    expect(fast(null)).toBeUndefined();
+  });
+});
+
+describe("loadPricing · refresh policy", () => {
+  let dir: string;
+  let prev: string | undefined;
+  let attempts: number;
+  const body = { "claude-x": { input_cost_per_token: 1, output_cost_per_token: 2 } };
+  const offline = () => {
+    attempts++;
+    return Promise.reject(new Error("offline"));
+  };
+  const online = async () => {
+    attempts++;
+    return Response.json(body);
+  };
+  beforeEach(() => {
+    prev = process.env.CC_ANALYZER_STATE_DIR;
+    dir = mkdtempSync(join(tmpdir(), "cc-pricing-"));
+    process.env.CC_ANALYZER_STATE_DIR = dir;
+    attempts = 0;
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    if (prev === undefined) delete process.env.CC_ANALYZER_STATE_DIR;
+    else process.env.CC_ANALYZER_STATE_DIR = prev;
+  });
+
+  test("a failed refresh is not retried by the next command, unless forced", async () => {
+    expect((await loadPricing({ fetchImpl: offline })).source).toBe("bundled");
+    expect((await loadPricing({ fetchImpl: offline })).source).toBe("bundled");
+    expect(attempts).toBe(1);
+    expect((await loadPricing({ fetchImpl: online, force: true })).source).toBe("remote");
+    expect(attempts).toBe(2);
+  });
+
+  test("the back-off ends after an hour", async () => {
+    await Bun.write(join(dir, "pricing-retry"), String(Date.now() - 61 * 60_000));
+    expect((await loadPricing({ fetchImpl: online })).source).toBe("remote");
+  });
+
+  test("a cache stamped in the future is stale, not fresh forever", async () => {
+    await loadPricing({ fetchImpl: online });
+    const path = join(dir, "pricing.json");
+    const cache = await Bun.file(path).json();
+    await Bun.write(path, JSON.stringify({ ...cache, fetchedAt: Date.now() + 900 * 86_400_000 }));
+    expect((await loadPricing({ fetchImpl: online })).source).toBe("remote");
   });
 });

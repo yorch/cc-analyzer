@@ -1617,6 +1617,10 @@ async function cmdPricingUpdate(): Promise<number> {
     return 1;
   }
   console.log(`Pricing loaded from ${loaded.source}: ${formatCount(count)} models.`);
+  console.log(
+    "Run `cc-analyzer index` to re-price sessions that were estimated or had no price; " +
+      "`index --rebuild` re-prices all of them.",
+  );
   return 0;
 }
 

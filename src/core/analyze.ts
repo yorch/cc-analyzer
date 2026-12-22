@@ -20,13 +20,12 @@ import {
   addTokens,
   type CostBreakdown,
   cacheTokens,
-  computeCost,
-  effectivePricing,
   ioTokens,
   isEmptyCall,
+  type PricingGap,
   type PricingTable,
+  priceCall,
   promptTokens,
-  resolveModel,
   type TokenCounts,
   zeroCost,
   zeroTokens,
@@ -206,6 +205,10 @@ export interface SessionAnalysis {
   /** Per-turn timeline. Empty when analysis ran in aggregate-only mode. */
   turns: Turn[];
   models: Record<string, ModelUsage>;
+  /** Calls that could not be priced exactly, per model and speed: what was
+   * estimated, and what counts as $0 because no price is known. Empty when
+   * every call was priced from its own model's published rates. */
+  pricingGaps: PricingGap[];
   tools: Record<string, number>;
   /** Per-tool count of tool_uses whose result was an error. */
   toolErrors: Record<string, number>;
@@ -745,6 +748,7 @@ class SessionAnalyzer {
   private readonly gitBranches = new Set<string>();
   private readonly versions = new Set<string>();
   private readonly models: Record<string, ModelUsage> = {};
+  private readonly pricingGaps = new Map<string, PricingGap>();
   private readonly tools: Record<string, number> = {};
   private readonly toolErrors: Record<string, number> = {};
   private readonly skills: Record<string, number> = {};
@@ -1404,19 +1408,11 @@ class SessionAnalyzer {
     this.webFetches += num(stu?.web_fetch_requests);
 
     const model = event.message.model;
-    const resolved = model ? resolveModel(this.pricing, model) : undefined;
-    // Tier per call, on the de-duplicated line: the long-context switch keys
-    // off one request's prompt size, never an aggregate.
-    const cost = computeCost(
-      tokens,
-      resolved ? effectivePricing(resolved.pricing, tokens) : undefined,
-    );
-    // A family-heuristic match (non-exact) is still an estimate.
-    if (resolved && !resolved.exact) cost.estimated = true;
-    // A zero-token call costs $0 under any table, so an unpriceable model on
-    // it (Claude Code's "<synthetic>" error stubs) must not flag the session's
-    // real spend as heuristic.
-    if (ioTokens(tokens) + cacheTokens(tokens) === 0) cost.estimated = false;
+    // Priced per call, on the de-duplicated line: the long-prompt tier and fast
+    // mode are both properties of one request, never of an aggregate.
+    const fast = usage?.speed === "fast";
+    const { cost, quality, resolved } = priceCall(this.pricing, model, tokens, fast);
+    if (quality !== "exact") this.addPricingGap(model ?? "(unknown)", quality, fast, cost, tokens);
 
     const stopReason = event.message.stop_reason ?? undefined;
     if (stopReason) this.countStopReason(stopReason, mid ?? key);
@@ -1455,7 +1451,8 @@ class SessionAnalyzer {
     // counts toward the skills that turn invoked.
     this.currentTurnCost += cost.total;
     if (model) {
-      let mu = this.models[model];
+      // `hasOwn`: a model named like an Object member must not find it.
+      let mu = Object.hasOwn(this.models, model) ? this.models[model] : undefined;
       if (!mu) {
         mu = { apiCalls: 0, tokens: zeroTokens(), cost: zeroCost() };
         const limit = resolved?.pricing.maxInputTokens;
@@ -1566,6 +1563,23 @@ class SessionAnalyzer {
     return entries.map(([, burst]) => burst);
   }
 
+  private addPricingGap(
+    model: string,
+    quality: PricingGap["quality"],
+    fast: boolean,
+    cost: CostBreakdown,
+    tokens: TokenCounts,
+  ): void {
+    const key = `${model}|${fast}`;
+    let gap = this.pricingGaps.get(key);
+    if (!gap) {
+      gap = { model, quality, ...(fast ? { fast } : {}), cost: 0, tokens: 0 };
+      this.pricingGaps.set(key, gap);
+    }
+    gap.cost += cost.total;
+    gap.tokens += ioTokens(tokens) + cacheTokens(tokens);
+  }
+
   finish(): SessionAnalysis {
     // The session end is the last turn boundary.
     this.closeOpenTurn();
@@ -1622,6 +1636,7 @@ class SessionAnalyzer {
       totals,
       turns: this.turns,
       models: this.models,
+      pricingGaps: [...this.pricingGaps.values()],
       tools: this.tools,
       toolErrors: this.toolErrors,
       skills: this.skills,

@@ -204,7 +204,8 @@ cc-analyzer export [--project <id>] [--session <id|path>]
                                      # reuses same builders as analyze; parquet deferred
 cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>] [--refresh] [--open]
                                      # launch the local web app
-cc-analyzer pricing update           # refresh the pricing cache
+cc-analyzer pricing update           # refresh the pricing cache; the next `index` re-prices
+                                     # sessions that were estimated or had no price
 cc-analyzer update [--check]         # self-update to the latest release (or just check)
 cc-analyzer version                  # print the version
 cc-analyzer telemetry [on|off|status]
@@ -609,7 +610,7 @@ view.
 "actionable diagnostics". A bun-free rules engine folds every portfolio signal —
 cache efficiency, compaction pressure, context tax, what-if repricing, retry
 churn, edit-test thrash, redundant file re-reads, correction-heavy prompting,
-weekly error trend, spend concentration, pricing confidence, the setup audit,
+weekly error trend, spend concentration, pricing confidence, unpriced models, the setup audit,
 subagent balance, and parse coverage — into a ranked list of explainable
 findings, warnings before infos and dollar-backed findings first within a
 severity.

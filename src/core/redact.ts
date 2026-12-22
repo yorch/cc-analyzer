@@ -58,6 +58,7 @@ export const REDACT_KEPT_STRING_KEYS: ReadonlySet<string> = new Set([
   "subagentType",
   "subagents",
   "versions",
+  "quality",
 ]);
 
 /**

@@ -159,6 +159,19 @@ describe("whatIfRepricing", () => {
     db.close();
   });
 
+  test("an alternative's long-prompt tier applies when the mix's average prompt crosses it", () => {
+    const db = openDb(":memory:");
+    // 10 calls at 1M cache-read each: far above Haiku 5.5's 100K threshold.
+    const long = { ...MIX, cacheReadTokens: 10_000_000 };
+    seed(db, "s1", { "claude-opus-5-6": { apiCalls: 10, cost: 5, tokens: long } });
+    const haiku = whatIfRepricing(db, bundledPricing).rows[0]?.alternatives.find(
+      (a) => a.model === "claude-haiku-5-5",
+    );
+    const tier = bundledPricing["claude-haiku-5-5"]?.longContext?.rates;
+    expect(haiku?.cost).toBeGreaterThan(long.cacheReadTokens * (tier?.cacheReadCostPerToken ?? 0));
+    db.close();
+  });
+
   test("an empty index yields no rows and no headline", () => {
     const db = openDb(":memory:");
     const { rows, summary } = whatIfRepricing(db, TWO_MODEL_TABLE);

@@ -48,6 +48,7 @@ import type {
   StreakSummary,
   ToolUsageRow,
   TurnDepthStats,
+  UnpricedModel,
   WebToolsProjectRow,
   WebToolsSummary,
   WhatIfRepricing,
@@ -103,6 +104,19 @@ function scopedGet<T>(
   return (projectId ? db.query(sql).get(projectId, ...params) : db.query(sql).get(...params)) as T;
 }
 
+/** Tokens per model that no price is known for (they count as $0). */
+function unpricedModels(db: Database, projectId?: string): UnpricedModel[] {
+  return scopedAll<UnpricedModel>(
+    db,
+    `SELECT json_extract(gap.value, '$.model') AS model,
+        SUM(json_extract(gap.value, '$.tokens')) AS tokens
+      FROM sessions, json_each(sessions.pricing_gaps_json) AS gap
+      WHERE json_extract(gap.value, '$.quality') = 'unpriced' ${projectScope(projectId)}
+      GROUP BY 1 ORDER BY tokens DESC, model`,
+    projectId,
+  );
+}
+
 export function portfolioSummary(db: Database, projectId?: string): PortfolioSummary {
   const r = scopedGet<{
     sessions: number;
@@ -121,7 +135,7 @@ export function portfolioSummary(db: Database, projectId?: string): PortfolioSum
         COUNT(*) AS sessions,
         COUNT(DISTINCT project_id) AS projects,
         COALESCE(SUM(cost_total), 0) AS cost,
-        COALESCE(SUM(cost_total * cost_estimated), 0) AS est_cost,
+        COALESCE(SUM(estimated_cost), 0) AS est_cost,
         COALESCE(SUM(input_tokens), 0) AS it,
         COALESCE(SUM(output_tokens), 0) AS ot,
         COALESCE(SUM(cache_write_5m + cache_write_1h), 0) AS cw,
@@ -136,6 +150,7 @@ export function portfolioSummary(db: Database, projectId?: string): PortfolioSum
     projects: r.projects,
     cost: r.cost,
     estimatedShare: r.cost > 0 ? r.est_cost / r.cost : 0,
+    unpriced: unpricedModels(db, projectId),
     inputTokens: r.it,
     outputTokens: r.ot,
     cacheWriteTokens: r.cw,
@@ -628,12 +643,12 @@ export function estimatedShareByProject(db: Database, limit = 20): EstimatedShar
         MAX(project_path) AS projectPath,
         ${GROUP_CLAUDE_DIR} AS claudeDir,
         SUM(cost_total) AS cost,
-        SUM(cost_total * cost_estimated) AS estimatedCost,
+        SUM(estimated_cost) AS estimatedCost,
         CASE WHEN SUM(cost_total) > 0
-          THEN SUM(cost_total * cost_estimated) / SUM(cost_total) ELSE 0 END AS share
+          THEN SUM(estimated_cost) / SUM(cost_total) ELSE 0 END AS share
       FROM sessions
       GROUP BY project_id
-      HAVING SUM(cost_total * cost_estimated) > 0
+      HAVING SUM(estimated_cost) > 0
       ORDER BY estimatedCost DESC LIMIT ?`,
     )
     .all(limit) as EstimatedShareRow[];

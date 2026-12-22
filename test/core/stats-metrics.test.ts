@@ -13,6 +13,7 @@ import {
   idleVsCache,
   modelMixByDay,
   parseCoverage,
+  portfolioSummary,
   runRate,
   sessionScatter,
   sidechainByProject,
@@ -149,6 +150,7 @@ describe("cacheTtlSplit / webToolUsage / estimatedShareByProject", () => {
       web_fetches: 1,
       cost_total: 8,
       cost_estimated: 1,
+      estimated_cost: 8,
     });
     insert(db, { path: "b", cost_total: 2 });
 
@@ -180,6 +182,7 @@ describe("rollup rows carry the project's claudeDir", () => {
         web_searches: 1,
         cost_total: 4,
         cost_estimated: 1,
+        estimated_cost: 4,
         sidechain_cost: 2,
       });
     }
@@ -501,5 +504,30 @@ describe("parseCoverage", () => {
       unknownEvents: 0,
       unparsedShare: 0,
     });
+  });
+});
+
+describe("portfolioSummary · estimated and unpriced usage", () => {
+  test("counts estimated dollars, not whole sessions, and totals unpriced tokens per model", () => {
+    const db = fresh();
+    const gap = (tokens: number) =>
+      JSON.stringify([
+        { model: "claude-new-6", quality: "unpriced", cost: 0, tokens },
+        { model: "claude-opus-99", quality: "estimated", cost: 1, tokens: 7 },
+      ]);
+    insert(db, {
+      path: "a",
+      cost_total: 100,
+      cost_estimated: 1,
+      estimated_cost: 1,
+      pricing_gaps_json: gap(1000),
+    });
+    insert(db, { path: "b", project_id: "p2", pricing_gaps_json: gap(500) });
+    insert(db, { path: "c" });
+    expect(portfolioSummary(db)).toMatchObject({
+      estimatedShare: 0.01,
+      unpriced: [{ model: "claude-new-6", tokens: 1500 }],
+    });
+    expect(portfolioSummary(db, "p2").unpriced).toEqual([{ model: "claude-new-6", tokens: 500 }]);
   });
 });

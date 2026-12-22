@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import bundled from "./bundled-pricing.json" with { type: "json" };
-import { pricingCachePath } from "./paths.ts";
+import { pricingCachePath, pricingFailurePath } from "./paths.ts";
 import { correctPricing, type ModelPricing, type PricingTable } from "./pricing.ts";
 
 export const LITELLM_URL =
@@ -17,12 +17,56 @@ interface LiteLLMEntry {
   cache_creation_input_token_cost?: number;
   cache_creation_input_token_cost_above_1hr?: number;
   cache_read_input_token_cost?: number;
-  input_cost_per_token_above_200k_tokens?: number;
-  output_cost_per_token_above_200k_tokens?: number;
-  cache_creation_input_token_cost_above_200k_tokens?: number;
-  cache_read_input_token_cost_above_200k_tokens?: number;
   max_input_tokens?: number;
+  /** Billing multipliers; only `fast` (fast mode) is read. */
+  provider_specific_entry?: unknown;
+  /** Long-prompt tier fields: `<rate field>_above_<N>k_tokens`. */
+  [field: `${string}_tokens`]: number | undefined;
 }
+
+/**
+ * The long-prompt tier, when the source prices one. The threshold is read from
+ * the field name (`…_above_100k_tokens`), never assumed: a tier published at a
+ * size this code had not heard of would otherwise be dropped silently. Missing
+ * companion fields fall back to Anthropic's published long-context multipliers
+ * (output 1.5x base; cache write 1.25x/2x and read 0.1x of the tier's input).
+ */
+function mapLongContext(entry: LiteLLMEntry, output: number): ModelPricing["longContext"] {
+  const fields = entry as Record<string, unknown>;
+  const sizes = Object.keys(fields)
+    .map((k) => /^input_cost_per_token_above_(\d+)k_tokens$/.exec(k)?.[1])
+    .filter((n) => n !== undefined && typeof fields[tierField(n)] === "number")
+    .map(Number);
+  if (sizes.length === 0) return undefined;
+  const k = Math.min(...sizes);
+  const rate = (field: string, fallback: number): number => {
+    const v = fields[`${field}_above_${k}k_tokens`];
+    return typeof v === "number" ? v : fallback;
+  };
+  const input = rate("input_cost_per_token", 0);
+  return {
+    threshold: k * 1000,
+    rates: {
+      inputCostPerToken: input,
+      outputCostPerToken: rate("output_cost_per_token", output * 1.5),
+      cacheWrite5mCostPerToken: rate("cache_creation_input_token_cost", input * 1.25),
+      cacheWrite1hCostPerToken: rate("cache_creation_input_token_cost_above_1hr", input * 2),
+      cacheReadCostPerToken: rate("cache_read_input_token_cost", input * 0.1),
+    },
+  };
+}
+
+const tierField = (k: string): string => `input_cost_per_token_above_${k}k_tokens`;
+
+function mapFastMultiplier(entry: LiteLLMEntry): number | undefined {
+  const specific = entry.provider_specific_entry;
+  if (typeof specific !== "object" || specific === null) return undefined;
+  const fast = (specific as { fast?: unknown }).fast;
+  return isMultiplier(fast) ? fast : undefined;
+}
+
+const isMultiplier = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v > 0;
 
 /** Map a raw LiteLLM model entry to our pricing shape, or null if unpriceable. */
 export function mapLiteLLMEntry(entry: LiteLLMEntry): ModelPricing | null {
@@ -30,23 +74,8 @@ export function mapLiteLLMEntry(entry: LiteLLMEntry): ModelPricing | null {
   const output = entry.output_cost_per_token;
   if (typeof input !== "number" || typeof output !== "number") return null;
   const maxInput = entry.max_input_tokens;
-  // Long-context tier: present only when LiteLLM prices the >200K prompt band.
-  // Missing companion fields fall back to Anthropic's published long-context
-  // multipliers (output 1.5x base; cache write 1.25x/2x and read 0.1x of the
-  // tier's input rate — the same shape as the base-rate fallbacks below).
-  const inputAbove = entry.input_cost_per_token_above_200k_tokens;
-  const above200k: ModelPricing["above200k"] =
-    typeof inputAbove === "number"
-      ? {
-          inputCostPerToken: inputAbove,
-          outputCostPerToken: entry.output_cost_per_token_above_200k_tokens ?? output * 1.5,
-          cacheWrite5mCostPerToken:
-            entry.cache_creation_input_token_cost_above_200k_tokens ?? inputAbove * 1.25,
-          cacheWrite1hCostPerToken: inputAbove * 2,
-          cacheReadCostPerToken:
-            entry.cache_read_input_token_cost_above_200k_tokens ?? inputAbove * 0.1,
-        }
-      : undefined;
+  const longContext = mapLongContext(entry, output);
+  const fastMultiplier = mapFastMultiplier(entry);
   return {
     inputCostPerToken: input,
     outputCostPerToken: output,
@@ -54,7 +83,8 @@ export function mapLiteLLMEntry(entry: LiteLLMEntry): ModelPricing | null {
     cacheWrite1hCostPerToken: entry.cache_creation_input_token_cost_above_1hr ?? input * 2,
     cacheReadCostPerToken: entry.cache_read_input_token_cost ?? input * 0.1,
     ...(Number.isFinite(maxInput) && (maxInput as number) > 0 ? { maxInputTokens: maxInput } : {}),
-    ...(above200k ? { above200k } : {}),
+    ...(longContext ? { longContext } : {}),
+    ...(fastMultiplier ? { fastMultiplier } : {}),
   };
 }
 
@@ -88,8 +118,9 @@ export interface LoadedPricing {
  * written by an older binary is then refreshed (or bundled pricing used)
  * instead of silently serving entries that lack the new data. v2 added
  * `maxInputTokens` (the context-window limit the charts draw); v3 added
- * `above200k` (the long-context tier rates). */
-export const CACHE_FORMAT_VERSION = 3;
+ * `above200k` (the long-context tier rates); v4 replaced it with `longContext`
+ * (the threshold travels with the rates) and added `fastMultiplier`. */
+export const CACHE_FORMAT_VERSION = 4;
 
 interface CacheFile {
   fetchedAt: number;
@@ -98,6 +129,21 @@ interface CacheFile {
 }
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** After a failed refresh, wait this long before trying the network again, so
+ * an offline machine pays the timeout once an hour and not on every command. */
+const RETRY_AFTER_FAILURE_MS = 60 * 60 * 1000;
+
+/** With a cached table to fall back on, don't hold a command up for long. */
+const TIMEOUT_MS = 10_000;
+const TIMEOUT_WITH_CACHE_MS = 3_000;
+
+/** Is `at` within the last `windowMs`? A stamp in the future (the clock was set
+ * back since) says nothing about age, so it never counts as recent. */
+function isRecent(at: number, windowMs: number): boolean {
+  const age = Date.now() - at;
+  return age >= 0 && age < windowMs;
+}
 
 /**
  * Load the pricing table: fresh cache -> remote fetch -> stale cache -> bundled.
@@ -128,13 +174,19 @@ async function loadPricingSource(opts: LoadPricingOptions): Promise<LoadedPricin
   const maxAgeMs = opts.maxAgeMs ?? SEVEN_DAYS_MS;
   // Bound the refresh: without a timeout, a hung network would stall every
   // command that loads pricing (analyze, index, serve, the TUI) indefinitely.
-  const fetchImpl =
-    opts.fetchImpl ?? ((url: string) => fetch(url, { signal: AbortSignal.timeout(10_000) }));
   const cachePath = pricingCachePath();
-
   const cached = await readCache(cachePath);
-  if (!opts.force && cached && Date.now() - cached.fetchedAt < maxAgeMs) {
-    return { table: withBundled(cached.table), source: "cache" };
+  const timeout = cached && !opts.force ? TIMEOUT_WITH_CACHE_MS : TIMEOUT_MS;
+  const fetchImpl =
+    opts.fetchImpl ?? ((url: string) => fetch(url, { signal: AbortSignal.timeout(timeout) }));
+  const offline = (): LoadedPricing =>
+    cached
+      ? { table: withBundled(cached.table), source: "cache" }
+      : { table: bundledPricing, source: "bundled" };
+
+  if (!opts.force) {
+    if (cached && isRecent(cached.fetchedAt, maxAgeMs)) return offline();
+    if (isRecent(await readLastFailure(), RETRY_AFTER_FAILURE_MS)) return offline();
   }
 
   try {
@@ -154,8 +206,26 @@ async function loadPricingSource(opts: LoadPricingOptions): Promise<LoadedPricin
     }
     return { table: withBundled(table), source: "remote" };
   } catch {
-    if (cached) return { table: withBundled(cached.table), source: "cache" };
-    return { table: bundledPricing, source: "bundled" };
+    await recordFailure();
+    return offline();
+  }
+}
+
+/** When the last refresh failed (epoch ms), or 0. */
+async function readLastFailure(): Promise<number> {
+  try {
+    return Number(await Bun.file(pricingFailurePath()).text()) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function recordFailure(): Promise<void> {
+  try {
+    await mkdir(dirname(pricingFailurePath()), { recursive: true });
+    await Bun.write(pricingFailurePath(), String(Date.now()));
+  } catch {
+    // Unwritable state dir: the next command simply tries the network again.
   }
 }
 
@@ -176,15 +246,20 @@ function isValidEntry(e: unknown): e is ModelPricing {
   if (typeof e !== "object" || e === null) return false;
   const p = e as Record<string, unknown>;
   if (!hasFiniteRates(p)) return false;
-  if (p.above200k !== undefined) {
-    const tier = p.above200k;
-    if (
-      typeof tier !== "object" ||
-      tier === null ||
-      !hasFiniteRates(tier as Record<string, unknown>)
+  const tier = p.longContext as { threshold?: unknown; rates?: unknown } | null | undefined;
+  if (
+    tier !== undefined &&
+    !(
+      typeof tier === "object" &&
+      tier !== null &&
+      Number.isFinite(tier.threshold) &&
+      typeof tier.rates === "object" &&
+      tier.rates !== null &&
+      hasFiniteRates(tier.rates as Record<string, unknown>)
     )
-      delete p.above200k;
-  }
+  )
+    delete p.longContext;
+  if (p.fastMultiplier !== undefined && !isMultiplier(p.fastMultiplier)) delete p.fastMultiplier;
   return true;
 }
 
