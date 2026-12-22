@@ -339,8 +339,13 @@ Remove the binary and, optionally, cc-analyzer's local state:
 
 ```sh
 rm "$(command -v cc-analyzer)"
-rm -rf ~/.config/cc-analyzer   # pricing cache + session index (safe to delete)
+rm -rf ~/.config/cc-analyzer   # all cc-analyzer state (see below)
 ```
+
+That directory (or `CC_ANALYZER_STATE_DIR`) holds the pricing cache and session
+index, which are rebuilt on demand, and also your preferences (`prefs.json`) and
+this computer's archive identity (`archive-machine-id`). If you use the
+[session archive](/guide/archive) and plan to reinstall, keep those two files.
 
 Your Claude Code data in `~/.claude` — or any other directory you pointed
 cc-analyzer at — is never touched.

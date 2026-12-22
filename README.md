@@ -60,7 +60,7 @@ never appear in it.
 
 During ordinary indexing and analysis the tool is **read-only** over Claude's
 source transcripts and configuration. Its own state
-(pricing cache, and later the session index) lives under `~/.config/cc-analyzer/`.
+(pricing cache and session index) lives under `~/.config/cc-analyzer/`.
 
 **Cost basis.** Every dollar figure is always computed the same way — tokens ×
 API rates. If you're on a flat-plan subscription (Pro/Max) rather than
@@ -758,8 +758,8 @@ The UI's pages:
   long portfolio history doesn't cram hundreds of daily points into it; the
   granularity toggle still overrides it), calendar, model-mix, activity, scatter,
   reliability, subagent, and concurrency charts.
-- **Tools** — organized into Tools, Reliability, Compactions, Skills, Agents, and
-  Environment views.
+- **Tools** — organized into Tools, Reliability, Compactions, Skills, Agents,
+  Setup, and Environment views.
 
 Every chart is interactive: hovering shows a crosshair and a themed tooltip with
 the value at that point (line/area charts snap to the nearest point, bars and
@@ -827,7 +827,7 @@ bun run build   # vite build → disposable SPA embed → bun compile
 bun run smoke   # run the built binary against a fixture session
 ```
 
-This produces a single ~63 MB executable containing the CLI, TUI, API, and web
+This produces a single self-contained executable containing the CLI, TUI, API, and web
 UI. `bun run build:web` writes the single-file SPA to `web/dist/`; the full build
 embeds it in a disposable source copy while compiling, leaving tracked source untouched.
 

@@ -34,7 +34,7 @@ cc-analyzer analyze 01a02b3c --md --redact --out ./share/
 cat ./share/cc-analyzer-01a02b3c.md | pbcopy
 ```
 
-**Web:** Open `http://127.0.0.1:4317/#/session/01a02b3c` → check **redact** → **Copy as Markdown** (or **Download MD/HTML/JSON**). The page fetches `GET /api/sessions/:id/report?format=md&redact=1&transcript=1` — loopback-only, `Content-Disposition: attachment`.
+**Web:** Open `http://127.0.0.1:4317/#/session/01a02b3c` → check **redact** → **Copy as Markdown** (or **Download MD/HTML/JSON**). The page fetches `GET /api/sessions/:id/report?format=md&redact=1` (plus `&transcript=1` when **Include transcript** is ticked) — loopback-only, `Content-Disposition: attachment`.
 
 **TUI:** `cc-analyzer` → `portfolio` → `sessions` → `↵` on the session → `e` → `f` to cycle format (`md` default) → `r` (redact on) → `w` writes `./cc-analyzer-01a02b3c.md`.
 
