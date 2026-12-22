@@ -36,7 +36,7 @@ import {
   setClaudeRootsOverride,
   splitRootList,
 } from "../core/claude-roots.ts";
-import { openDb } from "../core/db.ts";
+import { indexErrorMessage, isDamaged, openDb, replaceIfDamaged } from "../core/db.ts";
 import { buildDigestMarkdown, isDayString, withoutRenderAids } from "../core/digest.ts";
 import { buildWeeklyDigest } from "../core/digest-signals.ts";
 import {
@@ -1342,14 +1342,14 @@ function indexChangeSummary(status: { added: number; changed: number; deleted: n
 }
 
 async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
-  const db = openDb();
+  let db = openDb();
   if (check) {
     let status: Awaited<ReturnType<typeof inspectIndexStatus>>;
     try {
       status = await inspectIndexStatus(db);
     } catch (error) {
       db.close();
-      console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`error: ${indexErrorMessage(error)}`);
       return 1;
     }
     if (status.archiveUnavailable) {
@@ -1382,8 +1382,8 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
   const start = Date.now();
   let lastLogged = 0;
   let result: Awaited<ReturnType<typeof reindex>>;
-  try {
-    result = await reindex(db, {
+  const run = () =>
+    reindex(db, {
       rebuild,
       onProgress: (done, total) => {
         if (!process.stderr.isTTY) return;
@@ -1396,8 +1396,19 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
     });
   } catch (error) {
     db.close();
+  try {
+    // An incremental run may never read the damaged part, so a rebuild looks for it.
+    if (rebuild) db = replaceIfDamaged(db) ?? db;
+    try {
+      result = await run();
+    } catch (error) {
+      const fresh = isDamaged(error) ? replaceIfDamaged(db) : undefined;
+      if (!fresh) throw error;
+      db = fresh;
+      result = await run(); // once: damage to a new file is not ours to repair
+    }
     process.stderr.write("\n");
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`error: ${indexErrorMessage(error)}`);
     return 1;
   }
   const empty = isIndexEmpty(db);
@@ -1457,7 +1468,7 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
   } catch (error) {
     // A strict alias-file read failure: report it cleanly instead of a stack trace.
     db.close();
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`error: ${indexErrorMessage(error)}`);
     return 1;
   }
   if (indexStatus.archiveUnavailable) {
@@ -2049,7 +2060,7 @@ async function main(): Promise<number> {
       await maybeNotifyUpdate();
     }
   } catch (error) {
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`error: ${indexErrorMessage(error)}`);
     code = 1;
   }
   await flushTelemetry();

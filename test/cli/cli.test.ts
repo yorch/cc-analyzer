@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CACHE_FORMAT_VERSION } from "../../src/core/pricing-source.ts";
 import { VERSION } from "../../src/core/version.ts";
+import { damageTable } from "../helpers/damage.ts";
 import { samplePricing } from "../helpers/pricing.ts";
 
 // Every test here spawns a real `bun` subprocess. This is headroom, not a fix for
@@ -1000,6 +1001,35 @@ describe("setup mistakes are explained", () => {
     expect(unset.stdout).toContain(repo);
     expect((await run(["archive", "show"], env)).stdout).toContain("(not configured)");
     expect((await run(["stats"], env)).stderr).toBe("");
+  });
+
+  test("a damaged index is named by reports and replaced by index", async () => {
+    const { dir, env } = scratch("damaged");
+    const index = join(dir, "state", "index.db");
+    const corrupt = `${index}.corrupt`;
+    expect((await run(["index"], env)).code).toBe(0);
+    const good = (await run(["stats"], env)).stdout;
+
+    damageTable(index, "sessions");
+    for (const cmd of [["stats"], ["index", "--check"]]) {
+      const r = await run(cmd, env);
+      expect(r.code, cmd.join(" ")).toBe(1);
+      expect(r.stderr, cmd.join(" ")).toContain(index);
+      expect(r.stderr, cmd.join(" ")).toContain("index --rebuild");
+      expect(existsSync(corrupt)).toBe(false);
+    }
+    const repaired = await run(["index"], env);
+    expect(repaired.code).toBe(0);
+    expect(repaired.stderr).toContain(corrupt);
+    expect((await run(["stats"], env)).stdout).toBe(good);
+
+    // An incremental run does not read this table; a rebuild checks everything.
+    rmSync(corrupt);
+    damageTable(index, "usage_keys");
+    const rebuilt = await run(["index", "--rebuild"], env);
+    expect(rebuilt.code).toBe(0);
+    expect(rebuilt.stderr).toContain(corrupt);
+    expect((await run(["index", "--rebuild"], env)).stderr).not.toContain("damaged");
   });
 
   test("a setting that cannot be saved is an error", async () => {

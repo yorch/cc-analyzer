@@ -1,13 +1,20 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openDb, readSchemaVersion, SCHEMA_VERSION } from "../../src/core/db.ts";
+import {
+  indexErrorMessage,
+  openDb,
+  readSchemaVersion,
+  replaceIfDamaged,
+  SCHEMA_VERSION,
+} from "../../src/core/db.ts";
 import { loadPricing } from "../../src/core/pricing-source.ts";
 import { acquireLock, tryLock, writeStateFile } from "../../src/core/state-files.ts";
 import { setTelemetryEnabled, telemetryStatus } from "../../src/core/telemetry.ts";
 import { type TempStateDir, tempStateDir } from "../helpers/claude-dir.ts";
+import { damageTable } from "../helpers/damage.ts";
 
 setDefaultTimeout(20_000);
 
@@ -197,4 +204,45 @@ describe("openDb", () => {
     expect(notes[0]).toContain(`${index}.corrupt`);
     expect(readFileSync(`${index}.corrupt`, "utf8")).toStartWith("this is not a database");
   });
+
+  test("damage past the first pages is confirmed by SQLite before anything is moved", () => {
+    const notes: string[] = [];
+    const warn = (line: string) => notes.push(line);
+    let db = openDb(index);
+    db.exec("INSERT INTO sessions (path, claude_dir, project_id) VALUES ('p', 'c', 'i')");
+    expect(replaceIfDamaged(db, warn)).toBeUndefined();
+    expect(sessions(db)).toBe(1); // still open
+    // A locked file is not a damaged one.
+    db.exec("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;");
+    const blocked = new Database(index);
+    expect(() => replaceIfDamaged(blocked, warn)).toThrow("database is locked");
+    expect(indexErrorMessage(new Error("database is locked"), index)).toBe("database is locked");
+    blocked.close();
+    db.exec("COMMIT");
+    db.close();
+
+    damageTable(index, "sessions");
+    db = openDb(index, warn); // opening it does not meet the damage
+    expect(notes).toEqual([]);
+    let error: unknown;
+    try {
+      db.query("SELECT title FROM sessions").all();
+    } catch (e) {
+      error = e;
+    }
+    expect(indexErrorMessage(error, index)).toContain(index);
+
+    // While another process is indexing the file stays where it is.
+    const held = tryLock(`${index}.lock`);
+    expect(() => replaceIfDamaged(db, warn)).toThrow("integrity check failed");
+    held?.();
+    expect(existsSync(`${index}.corrupt`)).toBe(false);
+
+    const fresh = replaceIfDamaged(openDb(index, warn), warn) as Database;
+    expect(sessions(fresh)).toBe(0);
+    expect(replaceIfDamaged(fresh, warn)).toBeUndefined();
+    fresh.close();
+    expect(notes).toHaveLength(1);
+    expect(readFileSync(`${index}.corrupt`).includes(Buffer.alloc(4096, 0xaa))).toBe(true);
+  }, 15_000);
 });

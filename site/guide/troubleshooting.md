@@ -29,8 +29,11 @@ The settings file `~/.config/cc-analyzer/prefs.json` is damaged, so the
 configured Claude directories and archive are unknown. Fix the JSON, or start
 over with `cc-analyzer claude-dir reset`, which keeps the old file as
 `prefs.json.corrupt`, and then configure your directories and archive again.
-A damaged index needs nothing from you: it is moved to `index.db.corrupt` and
-`cc-analyzer index` builds a new one.
+
+## "The session index is damaged"
+
+Run `cc-analyzer index --rebuild`. It moves the damaged file to
+`index.db.corrupt` and builds a new one from your session files.
 
 ## "Another cc-analyzer process is indexing"
 

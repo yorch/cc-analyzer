@@ -782,7 +782,11 @@ analysis, but the guarantee is the `generation` value in `meta`: read before the
 compared and bumped inside the `BEGIN IMMEDIATE` write transaction, and a mismatch throws the pass
 away and plans again. Any other code that writes `sessions` or `usage_keys` must call
 `bumpGeneration()` in its transaction. `openDb()` sets `busy_timeout` first, migrates in one immediate
-transaction, and moves a damaged index to `index.db.corrupt` (never on `SQLITE_BUSY`). Never open and
+transaction, and moves a damaged index to `index.db.corrupt` (never on `SQLITE_BUSY`). Damage past the
+first pages only shows in a query: `cmdIndex` then calls `replaceIfDamaged()` and indexes once more
+(`index --rebuild` calls it up front), which moves the file only after `PRAGMA integrity_check`
+confirms the damage under `<index>.lock`. A lock, disk, or permission error never counts as damage.
+Every other command prints `indexErrorMessage()`, which names the file and the way out. Never open and
 close a plain descriptor on a live SQLite file: that drops this process's POSIX locks on it.
 `planScan()` in `index-status.ts` is the one reading of roots, rows, aliases, and plan that `reindex()`
 and `inspectIndexStatus()` share. Failed sessions and unreadable paths ride on `ReindexResult`, and

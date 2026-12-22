@@ -20,6 +20,7 @@ import {
   type Spawner,
 } from "../core/claude-handoff.ts";
 import type { CostBasis } from "../core/cost-framing.ts";
+import { indexErrorMessage } from "../core/db.ts";
 import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
 import { buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
@@ -138,7 +139,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
 
   // The SPA shows `error` as is; without this a thrown error is plain text.
   api.onError((err, c) =>
-    c.json({ error: err instanceof Error && err.message ? err.message : "internal error" }, 500),
+    c.json({ error: indexErrorMessage(err, db.filename) || "internal error" }, 500),
   );
 
   /** `allowWrites` covers the bind address; a request that names a non-loopback

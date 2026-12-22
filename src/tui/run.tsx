@@ -1,5 +1,5 @@
 import { render } from "ink";
-import { openDb } from "../core/db.ts";
+import { indexErrorMessage, openDb } from "../core/db.ts";
 import {
   INDEX_WAIT_MESSAGE,
   refreshIndexIfNeeded,
@@ -48,7 +48,7 @@ export async function runTui(): Promise<number> {
     await app.waitUntilExit();
     return 0;
   } catch (error) {
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`error: ${indexErrorMessage(error)}`);
     return 1;
   } finally {
     db.close();

@@ -3,7 +3,7 @@ import { hostname as machineHostname } from "node:os";
 import { Hono } from "hono";
 import { unavailableArchiveWarning } from "../core/archive.ts";
 import { type ClaudeRoot, claudeRoots } from "../core/claude-roots.ts";
-import { openDb } from "../core/db.ts";
+import { indexErrorMessage, openDb } from "../core/db.ts";
 import {
   INDEX_WAIT_MESSAGE,
   refreshIndexIfNeeded,
@@ -166,7 +166,7 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
   } catch (error) {
     // A strict alias-file read failure: report it cleanly instead of a stack trace.
     db.close();
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`error: ${indexErrorMessage(error)}`);
     return 1;
   }
   if (indexStatus.archiveUnavailable && !refreshed) {

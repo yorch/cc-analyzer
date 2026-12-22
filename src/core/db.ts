@@ -315,28 +315,83 @@ function openAndMigrate(path: string): Database {
   }
 }
 
-const isDamaged = (error: unknown): boolean => hasCode(error, "SQLITE_NOTADB", "SQLITE_CORRUPT");
+/** SQLite says the file itself is broken; never true for a lock, disk, or permission error. */
+export const isDamaged = (error: unknown): boolean =>
+  hasCode(error, "SQLITE_NOTADB", "SQLITE_CORRUPT");
+
+/** What to print for an error: a damaged index is named, with the way out. */
+export function indexErrorMessage(error: unknown, path: string = indexDbPath()): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!isDamaged(error)) return message;
+  return (
+    `the session index is damaged (${message}): ${path}. Run \`cc-analyzer index --rebuild\` to ` +
+    "replace it, or delete the file and run `cc-analyzer index`; no session data is lost."
+  );
+}
+
+/** SQLITE_CORRUPT and SQLITE_NOTADB, as integrity_check prints them inside a finding. */
+const DAMAGE_CODES = [11, 26];
+
+/**
+ * Whether SQLite itself confirms the damage. Anything that kept the check from
+ * reading the file (a lock, a disk error) throws instead of counting as damage.
+ */
+function failsIntegrityCheck(db: Database): boolean {
+  let findings: string[];
+  try {
+    findings = db
+      .query("PRAGMA integrity_check")
+      .values()
+      .map((row) => String(row[0]));
+  } catch (error) {
+    if (isDamaged(error)) return true;
+    throw error;
+  }
+  for (const finding of findings) {
+    const code = /error code=(\d+)/.exec(finding)?.[1];
+    if (code !== undefined && !DAMAGE_CODES.includes(Number(code) & 0xff)) {
+      throw new Error(`The session index could not be checked: ${finding}`);
+    }
+  }
+  return findings.join() !== "ok";
+}
 
 /**
  * Set a damaged index aside as `<path>.corrupt` and start an empty one. Runs
- * under a lock and re-opens first, so two processes that both hit the damage
- * cannot move each other's fresh index away.
+ * under a lock and checks again first, so two processes that both hit the
+ * damage cannot move each other's fresh index away.
  */
-function replaceDamagedIndex(path: string, warn: (line: string) => void): Database {
+function replaceDamagedIndex(
+  path: string,
+  warn: (line: string) => void,
+  next = "Run `cc-analyzer index` to rebuild it",
+): Database {
   const release = tryLock(`${path}.lock`, BUSY_TIMEOUT_MS);
   try {
     try {
-      return openAndMigrate(path);
+      const db = openAndMigrate(path);
+      let damaged = true;
+      try {
+        damaged = failsIntegrityCheck(db);
+      } finally {
+        if (damaged) db.close();
+      }
+      if (!damaged) return db;
+      damage = Object.assign(new Error("integrity check failed"), { code: "SQLITE_CORRUPT" });
     } catch (error) {
-      if (!isDamaged(error) || !release) throw error;
+      if (!isDamaged(error)) throw error;
+      damage = error;
     }
     for (const suffix of ["", "-wal", "-shm"]) {
       if (existsSync(path + suffix)) renameSync(path + suffix, `${path}.corrupt${suffix}`);
+    let damage: unknown;
     }
     warn(
       `warning: the session index was damaged and has been moved to ${path}.corrupt. ` +
-        "Run `cc-analyzer index` to rebuild it; no session data is lost.",
+        `${next}; no session data is lost.`,
     );
+    // Someone else is indexing, and may be writing to this very file.
+    if (!release) throw damage;
     ensurePrivateFile(path);
     return openAndMigrate(path);
   } finally {
@@ -351,6 +406,22 @@ function replaceDamagedIndex(path: string, warn: (line: string) => void): Databa
  */
 export function openDb(
   path: string = indexDbPath(),
+/**
+ * Replace the open index if it is damaged: most damage sits past the first
+ * pages, where opening the file does not meet it. Returns the new, empty index
+ * and closes `db`; undefined (and `db` still open) when SQLite finds no damage.
+ * For a caller about to index: the note says a new index is being built.
+ */
+export function replaceIfDamaged(
+  db: Database,
+  warn: (line: string) => void = (line) => console.error(line),
+): Database | undefined {
+  const path = db.filename;
+  if (path === "" || path === ":memory:" || !failsIntegrityCheck(db)) return undefined;
+  db.close();
+  return replaceDamagedIndex(path, warn, "Building a new one");
+}
+
   warn: (line: string) => void = (line) => console.error(line),
 ): Database {
   ensureStateDir();
