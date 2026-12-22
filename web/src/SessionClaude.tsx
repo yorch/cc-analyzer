@@ -188,7 +188,7 @@ export function SessionClaude({ run, id }: { run: ClaudeRun; id: string }) {
       </div>
       {readOnly && (
         <ReadOnlyNote
-          reason={readOnly}
+          access={{ reason: readOnly, port: prefs.data?.port }}
           what="Analyze with Claude Code"
           command={`cc-analyzer analyze ${shellArg(id)} --with-claude`}
         />

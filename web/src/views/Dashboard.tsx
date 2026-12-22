@@ -185,7 +185,7 @@ export function Dashboard() {
             />
             {readOnly && (
               <ReadOnlyNote
-                reason={readOnly}
+                access={readOnly}
                 what="Changing this"
                 command={`cc-analyzer cost-basis ${data.costBasis === "api" ? "subscription" : "api"}`}
               />

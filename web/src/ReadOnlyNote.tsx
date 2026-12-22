@@ -1,11 +1,21 @@
-import { READ_ONLY_TEXT, type ReadOnlyReason } from "../../src/core/read-only.ts";
+import { type ReadOnlyReason, readOnlyText } from "../../src/core/read-only.ts";
 import { api } from "./api.ts";
 import { useAsync } from "./useAsync.ts";
 
+export interface ReadOnlyAccess {
+  reason: ReadOnlyReason;
+  port?: number;
+}
+
 /** Why this browser gets read-only access, or undefined with full access. */
-export function useReadOnly(): ReadOnlyReason | undefined {
+export function useReadOnly(): ReadOnlyAccess | undefined {
   const access = useAsync(
-    () => api.prefs().then(({ readOnly }) => ({ readOnly })),
+    () =>
+      api
+        .prefs()
+        .then(({ readOnly, port }): { readOnly?: ReadOnlyAccess } =>
+          readOnly ? { readOnly: { reason: readOnly, port } } : {},
+        ),
     [],
     // Only the access state is cached: the preferences beside it can change.
     "read-only",
@@ -16,11 +26,11 @@ export function useReadOnly(): ReadOnlyReason | undefined {
 /** Sits beside a control the server would refuse: says so before the click, and
  *  how to do the same thing anyway. */
 export function ReadOnlyNote({
-  reason,
+  access,
   what,
   command,
 }: {
-  reason: ReadOnlyReason;
+  access: ReadOnlyAccess;
   /** What is off, as the start of a sentence: "Bulk export". */
   what: string;
   command?: string;
@@ -28,7 +38,7 @@ export function ReadOnlyNote({
   return (
     <details className="read-only-note">
       <summary>{what} is off in read-only mode. How to get full access</summary>
-      <p>{READ_ONLY_TEXT[reason]}</p>
+      <p>{readOnlyText(access.reason, access.port)}</p>
       {command && (
         <p>
           In a terminal: <code>{command}</code>

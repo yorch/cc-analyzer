@@ -187,7 +187,7 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
             {msg}
           </span>
         </div>
-        {readOnly && (refused || sessionId) && <ReadOnlyNote reason={readOnly} what="ZIP export" />}
+        {readOnly && (refused || sessionId) && <ReadOnlyNote access={readOnly} what="ZIP export" />}
         <p className="muted export-hint">
           Same thing in a terminal: <code>{exportCommand({ projectId, sessionId }, choice)}</code>
         </p>
