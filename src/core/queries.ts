@@ -186,7 +186,13 @@ export function resolveIndexedProject(db: Database, ref: string): ProjectRefMatc
     .query("SELECT DISTINCT project_id AS id FROM sessions WHERE project_alias = ?")
     .get(ref) as { id: string } | undefined;
   if (alias) return { status: "found", id: alias.id };
-  return resolveProjectRef(ref, ids);
+  const paths = db
+    .query(
+      `SELECT DISTINCT project_id AS id, project_path AS path FROM sessions
+      WHERE project_path IS NOT NULL`,
+    )
+    .all() as { id: string; path: string }[];
+  return resolveProjectRef(ref, ids, paths);
 }
 
 /** Sessions within a project, most recent first. */

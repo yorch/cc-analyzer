@@ -132,6 +132,29 @@ describe("resolveProjectRef", () => {
     expect(resolveProjectRef("cccccccc~-Users-me-solo", ids)).toEqual({ status: "unknown" });
   });
 
+  test("a path resolves like the id it encodes to", () => {
+    expect(resolveProjectRef("/Users/me/solo", ids)).toEqual({
+      status: "found",
+      id: "aaaaaaaa~-Users-me-solo",
+    });
+    expect(resolveProjectRef("/Users/me/proj", ids).status).toBe("ambiguous");
+    expect(resolveProjectRef("/Users/me/nope", ids)).toEqual({ status: "unknown" });
+  });
+
+  test("a recorded path reaches an id that encodes nothing (an alias group)", () => {
+    const grouped = [...ids, "alias~0123"];
+    const paths = [{ id: "alias~0123", path: "/Users/me/shared.app" }];
+    const found = { status: "found", id: "alias~0123" } as const;
+    expect(resolveProjectRef("/Users/me/shared.app", grouped, paths)).toEqual(found);
+    expect(resolveProjectRef("-Users-me-shared-app", grouped, paths)).toEqual(found);
+    // A directory of that name still wins over a recorded path.
+    const elsewhere = [{ id: "alias~0123", path: "/Users/me/solo" }];
+    expect(resolveProjectRef("-Users-me-solo", grouped, elsewhere)).toEqual({
+      status: "found",
+      id: "aaaaaaaa~-Users-me-solo",
+    });
+  });
+
   test("an unknown name is unknown", () => {
     expect(resolveProjectRef("-nope", ids)).toEqual({ status: "unknown" });
   });
