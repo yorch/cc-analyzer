@@ -20,6 +20,7 @@ import { reindex } from "../../src/core/indexer.ts";
 import { setArchivePath } from "../../src/core/prefs.ts";
 import { type TempStateDir, tempStateDir } from "../helpers/claude-dir.ts";
 import { samplePricing } from "../helpers/pricing.ts";
+import { usageMismatches } from "../helpers/sessions.ts";
 
 /**
  * A SEEDED, deterministic fuzz of the cross-file usage ledger. Each scenario
@@ -44,8 +45,16 @@ import { samplePricing } from "../helpers/pricing.ts";
  *  (g) about one round in five runs with the archive repository gone: its rows
  *      are kept, and with every file readable a few runs must leave `--check`
  *      with nothing to report although the kept rows still owe a re-analysis.
+ *  (h) after EVERY run, those with failures and rebuilds included, each row's
+ *      `session_usage` days sum to the row's own totals and no day is left
+ *      behind by a deleted row.
+ *  (i) about one call in six is malformed (names SQLite cannot tell apart,
+ *      impossible, negative or non-numeric counts, fields of another type), and
+ *      in about one round in five the database refuses the rows of one or two
+ *      files: those are reported as failed and everything above still holds.
  *
  * Tolerated on purpose (they are properties of the design, not defects):
+ *  - A file whose row is refused behaves like an unreadable one below.
  *  - While a file is unreadable its analysis fails and its old row keeps
  *    counting, so the total may be short of the ids on disk: (a) is only
  *    asserted once everything is readable and mounted again.
@@ -104,6 +113,32 @@ function rngFrom(seed: number): () => number {
   };
 }
 
+/** One of the ways another computer's (or a damaged) file can hold a call. */
+function malformed(line: string, rnd: () => number): string {
+  const e = JSON.parse(line);
+  const usage = e.message.usage;
+  const kinds = [
+    () => {
+      e.message.model = String.fromCharCode(0xd800 + Math.floor(rnd() * 8));
+    },
+    () => {
+      usage.cache_read_input_tokens = 1.7e308;
+      usage.cache_creation_input_tokens = 1.7e308;
+      delete usage.cache_creation;
+    },
+    () => {
+      usage.input_tokens = -5000;
+      usage.output_tokens = "12";
+    },
+    () => {
+      Object.assign(e, { version: 7, gitBranch: {}, cwd: ["x"] });
+      e.message.model = { id: "x" };
+    },
+  ];
+  kinds[Math.floor(rnd() * kinds.length)]?.();
+  return JSON.stringify(e);
+}
+
 let temp: string;
 let state: TempStateDir;
 const hurt: string[] = [];
@@ -135,6 +170,7 @@ test.skipIf(skipAsRoot)(
     let runs = 0;
     let races = 0;
     let absences = 0;
+    let refusals = 0;
     for (let i = 0; i < SCENARIOS; i++) {
       const seed = BASE_SEED + i;
       const rnd = rngFrom(seed);
@@ -150,6 +186,7 @@ test.skipIf(skipAsRoot)(
       // Its own stream, so adding races did not change the scenarios.
       const raceRnd = rngFrom(seed ^ 0x5bd1e995);
       const awayRnd = rngFrom(seed ^ 0x2c1b3c6d);
+      const badRnd = rngFrom(seed ^ 0x71c9a3b5);
       const fail: string[] = [];
       const log: string[] = [];
       try {
@@ -158,11 +195,12 @@ test.skipIf(skipAsRoot)(
         const line = (side: boolean) => {
           const n = nextId++;
           const ts = new Date(Date.UTC(2026, 6, 1, 10, 0, 0) + n * 1000).toISOString();
-          return ASSIST.replace('"msg_2"', `"m${n}"`)
+          const good = ASSIST.replace('"msg_2"', `"m${n}"`)
             .replace('"req-2"', `"r${n}"`)
             .replace('"uuid":"a2"', `"uuid":"a${n}"`)
             .replace(/"timestamp":"[^"]+"/, `"timestamp":"${ts}"`)
             .replace('"isSidechain":false', `"isSidechain":${side}`);
+          return badRnd() < 1 / 6 ? malformed(good, badRnd) : good;
         };
         const dirOf = (c: number) =>
           c === 0
@@ -236,6 +274,7 @@ test.skipIf(skipAsRoot)(
           unreadable: boolean,
           unmounted: boolean,
           allowRebuild = true,
+          refused: string[] = [],
         ) => {
           const before = await inspectIndexStatus(db, Date.now(), [live]);
           const rebuild = allowRebuild && rnd() < 0.2;
@@ -250,6 +289,11 @@ test.skipIf(skipAsRoot)(
           ]);
           runs++;
           if (race) races++;
+          for (const f of r.failed) {
+            if (refused.includes(f.path)) refusals++;
+            else if (!unreadable) fail.push(`${tag}: ${f.path} failed: ${f.message}`);
+          }
+          fail.push(...usageMismatches(db).map((m) => `${tag}: ${m}`));
           const predicted = before.added + before.changed;
           // The loser of a race re-plans and reports only what was left to do.
           if (!rebuild && !race) {
@@ -361,6 +405,19 @@ test.skipIf(skipAsRoot)(
             }
           }
           const unmount = rnd() < 0.12;
+          const refused: string[] = [];
+          if (badRnd() < 0.2) {
+            const left = [0, 1, 2, 3].map(parentOf);
+            for (let q = 1 + Math.floor(badRnd() * 2); q > 0; q--)
+              refused.push(left.splice(Math.floor(badRnd() * left.length), 1)[0] as string);
+            // Refused after the `sessions` row went in, so a half-written file shows.
+            db.exec(
+              `CREATE TRIGGER refuse BEFORE INSERT ON session_usage WHEN NEW.path IN
+                (${refused.map((p) => `'${p}'`).join(", ")})
+                BEGIN SELECT RAISE(ABORT, 'refused'); END`,
+            );
+            log.push(`refuse ${refused.map((p) => [0, 1, 2, 3].find((c) => parentOf(c) === p))}`);
+          }
           log.push(`round ${round}: unreadable ${victims.length} unmount ${unmount}`);
           try {
             for (const p of victims) {
@@ -372,8 +429,10 @@ test.skipIf(skipAsRoot)(
               renameSync(away.from, away.to);
             }
             for (let r = 1 + Math.floor(rnd() * 2); r > 0; r--) {
-              await step(`round ${round}`, victims.length > 0, unmount);
+              const some = victims.length > 0 || refused.length > 0;
+              await step(`round ${round}`, some, unmount, true, refused);
             }
+            db.exec("DROP TRIGGER IF EXISTS refuse");
             if (victims.length === 0 && !unmount && awayRnd() < 0.4) {
               log.push("archive away");
               absences++;
@@ -392,6 +451,7 @@ test.skipIf(skipAsRoot)(
                 fail.push(`round ${round}: stale for as long as the archive is away`);
             }
           } finally {
+            db.exec("DROP TRIGGER IF EXISTS refuse");
             if (away && existsSync(away.to)) renameSync(away.to, away.from);
             away = undefined;
             for (const p of hurt.splice(0)) {
@@ -415,6 +475,7 @@ test.skipIf(skipAsRoot)(
     expect(runs).toBeGreaterThan(SCENARIOS);
     expect(races).toBeGreaterThan(20);
     expect(absences).toBeGreaterThan(20);
+    expect(refusals).toBeGreaterThan(20);
   },
   120_000,
 );

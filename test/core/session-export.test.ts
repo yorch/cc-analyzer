@@ -47,11 +47,12 @@ describe("sessionExporter", () => {
     expect(json.transcriptTruncated).toBe(true);
   });
 
-  test("a redacted transcript carries no MCP server name, and matches the analysis aliases", () => {
+  test("a redacted transcript carries no MCP server or tool name, and matches the analysis aliases", () => {
     for (const format of ["md", "html", "json"] as const) {
       const text = render(format, true);
       expect(text).not.toContain("CANARYMCP");
-      expect(text).toContain("mcp__mcp-server-1__do");
+      expect(text).not.toContain("__do");
+      expect(text).toContain("mcp__mcp-server-1__tool-1");
     }
   });
 

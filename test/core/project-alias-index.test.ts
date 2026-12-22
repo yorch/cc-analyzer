@@ -27,6 +27,8 @@ beforeEach(async () => {
   process.env.CC_ANALYZER_STATE_DIR = join(temp, "state");
   archivePath = join(temp, "archive");
   await mkdir(archivePath, { recursive: true });
+  // Without its repository a folder is not an archive, and its aliases do not count.
+  Bun.spawnSync(["git", "init", "-q"], { cwd: archivePath });
   setArchivePath(archivePath);
   db = openDb(":memory:");
 });

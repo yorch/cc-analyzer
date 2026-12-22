@@ -1,4 +1,12 @@
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   api,
@@ -36,12 +44,20 @@ import {
 import { Card } from "../Card.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { ExportMenu } from "../ExportMenu.tsx";
-import { cacheOf, count, duration, ioOf, tokensOf, usd } from "../format.ts";
-import { link, useHashParam } from "../router.ts";
+import { cacheOf, count, duration, ioOf, plural, tokensOf, usd } from "../format.ts";
+import { link, scrollHistory, useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import { SessionCharts } from "../SessionCharts.tsx";
 import { ClaudeRunNotice, SessionClaude, useClaudeRun } from "../SessionClaude.tsx";
+import { SessionCopies } from "../SessionCopies.tsx";
 import { SessionTimeline } from "../SessionTimeline.tsx";
+import {
+  clampWindow,
+  restoredWindow,
+  showEarlier,
+  showLater,
+  windowAt,
+} from "../transcript-window.ts";
 import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
@@ -182,6 +198,13 @@ export function Session({ id }: { id: string }) {
           <code>cc-analyzer index</code> and the full session returns.
         </div>
       )}
+      {a.copies && a.copies.length > 0 && (
+        <div className="notice empty-notice" role="note">
+          <strong>This id has {plural(a.copies.length, "other copy", "other copies")}.</strong> You
+          are looking at the preferred one. To see another, open it here:
+          <SessionCopies rows={a.copies} />
+        </div>
+      )}
       {unpriced && <p className="est">{unpriced}</p>}
 
       <div className="cards">
@@ -241,7 +264,7 @@ export function Session({ id }: { id: string }) {
             onGoToTurn={goToTurn}
           />
         )}
-        {tab === "claude" && <SessionClaude run={claude} />}
+        {tab === "claude" && <SessionClaude run={claude} id={id} />}
       </ViewPanel>
     </>
   );
@@ -715,7 +738,14 @@ function Turns({
   // exists by the time the effect below looks for it. Its POSITION, not its
   // number: under a cost sort turn #480 can be the first row.
   const focusPos = focus ? rows.findIndex((t) => t.index === focus.turn) : -1;
-  const { limit, more } = useWindowed("turns", rows.length, TURNS_WINDOW, focusPos + 1);
+  // Plus a page after it: as the last row on the page it could not be scrolled
+  // to the top.
+  const { limit, more } = useWindowed(
+    "turns",
+    rows.length,
+    TURNS_WINDOW,
+    focusPos < 0 ? 0 : focusPos + TURNS_WINDOW,
+  );
   useTurnFocus(focus, handled, turnAnchorId);
   const toggle = (i: number) =>
     setOpen((prev) => {
@@ -923,8 +953,6 @@ const STEP_ICON: Record<string, string> = {
   tool: "·",
 };
 
-const TRANSCRIPT_WINDOW = 200;
-
 /** The anchor id every transcript turn divider carries, so a chart or a turn
  *  row can point the reader at where a turn's words start. Distinct from
  *  `turnAnchorId` — both tabs can be mounted in the same document. */
@@ -964,23 +992,77 @@ function Transcript({
     });
     return starts;
   }, [items]);
-  const focusPos = focus ? (turnStarts.get(focus.turn) ?? -1) : -1;
-  const { limit, more } = useWindowed("transcript", items.length, TRANSCRIPT_WINDOW, focusPos + 1);
+  const [stored, setStored] = useState(() =>
+    restoredWindow(scrollHistory.shown("transcript:from"), scrollHistory.shown("transcript:to")),
+  );
+  // A request to see a turn starts a page at that turn: everything before it
+  // stays unmounted, and the turn is at the top with its own items below it.
+  // Applied during render, so the anchor exists when `useTurnFocus` looks.
+  const [applied, setApplied] = useState(handled.current);
+  const focusPos = focus ? turnStarts.get(focus.turn) : undefined;
+  if (focus && focus !== applied && focusPos !== undefined) {
+    setApplied(focus);
+    setStored(windowAt(focusPos));
+  }
+  const { from, to } = clampWindow(stored, items.length);
+  const loaded = items.length > 0;
+  useEffect(() => {
+    if (!loaded) return;
+    scrollHistory.setShown("transcript:from", from);
+    scrollHistory.setShown("transcript:to", to);
+  }, [loaded, from, to]);
   useTurnFocus(focus, handled, transcriptTurnAnchorId);
+  // Items added above push the rest down. Put the one that was first back where
+  // the reader saw it; not every browser anchors the scroll by itself.
+  const section = useRef<HTMLElement>(null);
+  const keep = useRef<{ el: HTMLElement; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const kept = keep.current;
+    keep.current = null;
+    if (!kept) return;
+    window.scrollBy(0, kept.el.getBoundingClientRect().top - kept.top);
+    // The button is far above now, or gone: the keyboard goes on from here.
+    kept.el.focus({ preventScroll: true });
+  });
+  const earlier = () => {
+    const el = section.current?.querySelector<HTMLElement>(".transcript-item");
+    if (el) keep.current = { el, top: el.getBoundingClientRect().top };
+    setStored(showEarlier({ from, to }));
+  };
   if (loading) return <LoadingNotice>Loading transcript…</LoadingNotice>;
   if (error)
     return <ErrorNotice error={error} retry={retry} label="Couldn’t load the transcript." />;
   if (items.length === 0)
     return <EmptyNotice>The transcript of this session is empty.</EmptyNotice>;
-  const shown = items.slice(0, limit);
   return (
-    <section>
+    <section ref={section} tabIndex={-1} aria-label="Transcript">
       <p className="muted">
-        {count(items.length)} items{items.length > limit ? ` · showing ${limit}` : ""}
+        {count(items.length)} items
+        {to - from < items.length
+          ? ` · showing ${(from + 1).toLocaleString()} to ${to.toLocaleString()}`
+          : ""}
       </p>
-      {shown.map((item, i) => (
-        <div key={item.index}>
-          {turnStarts.get(item.turnIndex) === i && (
+      {from > 0 && (
+        <div className="loadmore">
+          <button type="button" onClick={earlier}>
+            Show earlier
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStored(windowAt(0));
+              section.current?.focus({ preventScroll: true });
+              section.current?.scrollIntoView({ block: "start" });
+            }}
+          >
+            Go to start
+          </button>
+          <span className="muted">{count(from)} earlier</span>
+        </div>
+      )}
+      {items.slice(from, to).map((item, i) => (
+        <div key={item.index} className="transcript-item" tabIndex={-1}>
+          {turnStarts.get(item.turnIndex) === from + i && (
             <TurnDivider
               turnIndex={item.turnIndex}
               cost={costByTurn.get(item.turnIndex)}
@@ -997,7 +1079,14 @@ function Transcript({
           </div>
         </div>
       ))}
-      {more}
+      {to < items.length && (
+        <div className="loadmore">
+          <button type="button" onClick={() => setStored(showLater({ from, to }))}>
+            Show more
+          </button>
+          <span className="muted">{count(items.length - to)} remaining</span>
+        </div>
+      )}
     </section>
   );
 }

@@ -614,13 +614,14 @@ export function turnCostShape(t: TurnPoint): TurnCostShape | undefined {
       detail: `subagent burst — ${Math.round(share(t.costSidechain) * 100)}% of this turn's cost ran in subagents`,
     };
   }
-  // One write is the healthy "write the prefix once" shape; churn needs a rewrite.
-  if (share(t.costCacheWrite) >= SHAPE_CACHE_WRITE_SHARE && t.cacheWriteCalls >= 2) {
+  // Writing new content is the healthy shape however often it happens; churn
+  // needs a call that wrote again what was already cached.
+  if (share(t.costCacheWrite) >= SHAPE_CACHE_WRITE_SHARE && t.cacheRewrites > 0) {
     return {
       kind: "cache-churn",
       label: "cache churn",
-      detail: `context churn — the cache was rewritten ${t.cacheWriteCalls} time${
-        t.cacheWriteCalls === 1 ? "" : "s"
+      detail: `context churn — the cache was rewritten ${t.cacheRewrites} time${
+        t.cacheRewrites === 1 ? "" : "s"
       } in this turn`,
     };
   }
@@ -715,7 +716,7 @@ export interface TurnPoint {
   /** Calls in this turn that wrote to the prompt cache. A healthy turn writes
    * once and reads it back; the count is what makes "the cache was rewritten
    * N times" a measurement rather than an adjective. */
-  cacheWriteCalls: number;
+  cacheRewrites: number;
   mainApiCalls: number;
   /** Wall-clock span of the turn, when both ends are timestamped. */
   wallMs?: number;
@@ -740,10 +741,10 @@ export function buildTurnSeries(analysis: SessionAnalysis): TurnPoint[] {
     const kindCounts: Record<string, number> = {};
     let toolErrors = 0;
     let costSidechain = 0;
-    let cacheWriteCalls = 0;
+    let cacheRewrites = 0;
     for (const call of turn.apiCalls) {
       if (call.isSidechain) costSidechain += call.cost.total;
-      if (call.tokens.cacheWrite5mTokens + call.tokens.cacheWrite1hTokens > 0) cacheWriteCalls += 1;
+      if (call.cacheRewrite) cacheRewrites += 1;
       for (const step of call.steps) {
         if (step.kind === "note" || step.kind === "thinking") continue;
         kindCounts[step.kind] = (kindCounts[step.kind] ?? 0) + 1;
@@ -764,7 +765,7 @@ export function buildTurnSeries(analysis: SessionAnalysis): TurnPoint[] {
       ioTokens: ioTokens(turn.tokens),
       cacheTokens: cacheTokens(turn.tokens),
       apiCalls: turn.apiCalls.length,
-      cacheWriteCalls,
+      cacheRewrites,
       mainApiCalls: turn.mainApiCalls,
       ...(wallMs !== undefined ? { wallMs } : {}),
       kindCounts,

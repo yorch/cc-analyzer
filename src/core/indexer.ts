@@ -4,11 +4,18 @@ import { analyzeSessionStream } from "./analyze.ts";
 import {
   archiveIncompleteLines,
   archiveSessions,
-  unavailableArchive,
+  isArchivedRootDir,
   unavailableArchiveWarning,
+  usedArchiveIsMissing,
 } from "./archive.ts";
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
-import { bumpGeneration, readGeneration, readSchemaVersion, SCHEMA_VERSION } from "./db.ts";
+import {
+  bumpGeneration,
+  isRowRejection,
+  readGeneration,
+  readSchemaVersion,
+  SCHEMA_VERSION,
+} from "./db.ts";
 import { type SessionInfo, sessionRowKey, sessionTree } from "./discover.ts";
 import {
   holdsArchiveRows,
@@ -21,9 +28,8 @@ import { streamSessionTree } from "./parser.ts";
 import {
   getArchiveDuringIndex,
   getArchivePath,
-  getWrittenArchivePath,
   prefsProblem,
-  readStoredArchiveMachineId,
+  recordArchivePathUsed,
 } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
 import { aliasesForProjectPath, projectAliasId } from "./project-aliases.ts";
@@ -33,7 +39,12 @@ import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
 
 export interface SessionRow {
   path: string;
+  /** The directory the session was read from; what prune and retention go by. */
   claude_dir: string;
+  /** The live root its project belongs to, when that is not `claude_dir`. */
+  project_root: string | null;
+  /** Readable name of `claude_dir` when it is an archived root. */
+  root_name: string | null;
   project_id: string;
   project_alias: string | null;
   project_path: string | null;
@@ -68,6 +79,11 @@ export interface SessionRow {
   prompt_chars: number;
   retries: number;
   compactions: number;
+  /** Calls that paid again for an already cached prefix, and what that cost. */
+  cache_rewrites: number;
+  cache_rewrite_cost: number;
+  /** `cache_rewrite_cost` plus the writes nothing read back. */
+  cache_waste: number;
   first_prompt_tokens: number | null;
   parse_lines: number;
   parse_errors: number;
@@ -101,6 +117,27 @@ export interface SessionRow {
   indexed_at: number;
 }
 
+/** One `session_usage` row: a session's usage in one local hour, by model. */
+export interface SessionUsageRow {
+  day: string;
+  hour: number;
+  model: string;
+  api_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  cache_read: number;
+  cost_input: number;
+  cost_output: number;
+  cost_cache_write: number;
+  cost_cache_read: number;
+  cost_total: number;
+  sidechain_calls: number;
+  sidechain_cost: number;
+  cache_waste: number;
+}
+
 /**
  * Local-time YYYY-MM-DD for an ISO timestamp. `day`/`month` must agree with
  * the activity heatmap, which buckets by `strftime(..., 'localtime')`.
@@ -117,6 +154,8 @@ export function toSessionRow(
   info: SessionInfo,
   now: number,
   aliases: ReadonlyMap<string, string> = new Map(),
+  /** The root `info` was found under; only an archive root says more than its path. */
+  root?: ClaudeRoot,
 ): SessionRow {
   const t = analysis.totals.tokens;
   const c = analysis.totals.cost;
@@ -125,6 +164,8 @@ export function toSessionRow(
   return {
     path: info.path,
     claude_dir: info.root,
+    project_root: root?.projectRoot ?? null,
+    root_name: root?.name ?? null,
     project_id: alias ? projectAliasId(alias) : info.projectId,
     project_alias: alias,
     project_path: analysis.projectPath ?? null,
@@ -159,6 +200,9 @@ export function toSessionRow(
     retries: analysis.retries,
     // Own main-chain compactions only — the countable rollup signal.
     compactions: analysis.compactions.filter((c) => !c.isSidechain && !c.inherited).length,
+    cache_rewrites: analysis.cacheWaste.rewrites,
+    cache_rewrite_cost: analysis.cacheWaste.rewriteCost,
+    cache_waste: analysis.cacheWaste.rewriteCost + analysis.cacheWaste.unreadCost,
     // Null (not 0) when the session made no main-chain API call — there is no
     // baseline to report, and 0 would drag every percentile down.
     first_prompt_tokens: analysis.firstPromptTokens ?? null,
@@ -197,9 +241,73 @@ export function toSessionRow(
   };
 }
 
+/**
+ * A session's usage split by the local day and hour of each call: what every
+ * spend series and the digest read, so their days sum to the row's own totals.
+ *
+ * A session with no usable timestamp at all is dated by its file, the same
+ * fallback "last activity" uses, so its money still lands on some day. And the
+ * day a session started is always present, with zeros if its first call came
+ * after midnight: the session was active then.
+ */
+export function toUsageRows(
+  analysis: SessionAnalysis,
+  info: SessionInfo,
+  now: number,
+): SessionUsageRow[] {
+  const fallbackMs = isPlausibleMs(info.mtimeMs) ? info.mtimeMs : now;
+  const rows = analysis.usageByHour.map(
+    (u): SessionUsageRow => ({
+      day: u.day ?? localDayOfMs(fallbackMs),
+      hour: u.day === null ? new Date(fallbackMs).getHours() : u.hour,
+      model: u.model,
+      api_calls: u.apiCalls,
+      input_tokens: u.tokens.inputTokens,
+      output_tokens: u.tokens.outputTokens,
+      cache_write_5m: u.tokens.cacheWrite5mTokens,
+      cache_write_1h: u.tokens.cacheWrite1hTokens,
+      cache_read: u.tokens.cacheReadTokens,
+      cost_input: u.cost.input,
+      cost_output: u.cost.output,
+      cost_cache_write: u.cost.cacheWrite,
+      cost_cache_read: u.cost.cacheRead,
+      cost_total: u.cost.total,
+      sidechain_calls: u.sidechainApiCalls,
+      sidechain_cost: u.sidechainCost,
+      cache_waste: u.cacheWaste,
+    }),
+  );
+  const start = analysis.startTime ? new Date(analysis.startTime) : undefined;
+  const startDay = start && localDayOfMs(start.getTime());
+  if (start && startDay && !rows.some((r) => r.day === startDay)) {
+    rows.push({
+      day: startDay,
+      hour: start.getHours(),
+      model: "",
+      api_calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_write_5m: 0,
+      cache_write_1h: 0,
+      cache_read: 0,
+      cost_input: 0,
+      cost_output: 0,
+      cost_cache_write: 0,
+      cost_cache_read: 0,
+      cost_total: 0,
+      sidechain_calls: 0,
+      sidechain_cost: 0,
+      cache_waste: 0,
+    });
+  }
+  return rows;
+}
+
 const COLUMNS: (keyof SessionRow)[] = [
   "path",
   "claude_dir",
+  "project_root",
+  "root_name",
   "project_id",
   "project_alias",
   "project_path",
@@ -233,6 +341,9 @@ const COLUMNS: (keyof SessionRow)[] = [
   "prompt_chars",
   "retries",
   "compactions",
+  "cache_rewrites",
+  "cache_rewrite_cost",
+  "cache_waste",
   "first_prompt_tokens",
   "parse_lines",
   "parse_errors",
@@ -272,6 +383,33 @@ function upsertStatement(db: Database) {
   return db.query(`INSERT OR REPLACE INTO sessions (${cols}) VALUES (${placeholders})`);
 }
 
+const USAGE_COLUMNS: (keyof SessionUsageRow)[] = [
+  "day",
+  "hour",
+  "model",
+  "api_calls",
+  "input_tokens",
+  "output_tokens",
+  "cache_write_5m",
+  "cache_write_1h",
+  "cache_read",
+  "cost_input",
+  "cost_output",
+  "cost_cache_write",
+  "cost_cache_read",
+  "cost_total",
+  "sidechain_calls",
+  "sidechain_cost",
+  "cache_waste",
+];
+
+function insertUsageStatement(db: Database) {
+  const placeholders = USAGE_COLUMNS.map(() => "?").join(", ");
+  return db.query(
+    `INSERT INTO session_usage (path, ${USAGE_COLUMNS.join(", ")}) VALUES (?, ${placeholders})`,
+  );
+}
+
 function rowValues(row: SessionRow): (string | number | null)[] {
   return COLUMNS.map((c) => row[c]);
 }
@@ -297,6 +435,12 @@ export interface ReindexResult {
   skipped: number;
   deleted: number;
   /**
+   * Rows whose project or root name changed though their file did not (this
+   * computer's archive identity or the configured roots did): re-stamped, not
+   * re-read, and not counted in `skipped`.
+   */
+  regrouped: number;
+  /**
    * Why archive-during-index did not copy sessions this run (an unresolved
    * archive identity, a failed commit); absent when it ran or was not
    * requested. Indexing is unaffected: it only reads the archive.
@@ -308,7 +452,10 @@ export interface ReindexResult {
   archiveUnavailable?: string;
   /** With `archiveUnavailable`: whether there were any such rows to keep. */
   archiveRowsKept?: boolean;
-  /** Sessions whose analysis failed; each keeps its previous row, if it had one. */
+  /** Sessions removed although an archive held the only copy: it is no longer
+   * configured, or no longer holds them. Absent when there were none. */
+  archivedSessionsDropped?: number;
+  /** Sessions that could not be analyzed or stored; each keeps its previous row, if it had one. */
   failed: { path: string; message: string }[];
   /** Session files and directories that could not be looked at; their rows were kept. */
   unreadable: string[];
@@ -338,6 +485,20 @@ const MAX_ATTEMPTS = 5;
 
 /** Raised inside the write transaction when the index changed since the scan was planned. */
 class IndexChangedError extends Error {}
+
+/** Files whose row the index refused, with the reason. */
+type RejectedFiles = Map<string, string>;
+
+/**
+ * Raised inside the write transaction when a file whose row was refused had
+ * claimed calls that other files were then denied: they must be analyzed again
+ * without it, or nobody would count those calls.
+ */
+class RowsRejectedError extends Error {
+  constructor(readonly rejected: RejectedFiles) {
+    super("Some sessions could not be stored in the index.");
+  }
+}
 
 /**
  * Incrementally (re)build the session index. Files whose size and mtime are
@@ -372,11 +533,16 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
       (opts.archive ?? getArchiveDuringIndex())
         ? await archiveBeforeScan(db, sourceRoots, opts)
         : {};
-    for (let attempt = 1; ; attempt++) {
+    let attempt = 1;
+    const rejected: RejectedFiles = new Map();
+    for (;;) {
       try {
-        return { ...(await scanOnce(db, sourceRoots, pricing, opts)), ...archived };
+        return { ...(await scanOnce(db, sourceRoots, pricing, opts, rejected)), ...archived };
       } catch (error) {
-        if (!(error instanceof IndexChangedError) || attempt === MAX_ATTEMPTS) throw error;
+        // Ends: every such pass adds a file, and a rejected one is not tried again.
+        if (error instanceof RowsRejectedError) {
+          for (const [path, why] of error.rejected) rejected.set(path, why);
+        } else if (!(error instanceof IndexChangedError) || attempt++ === MAX_ATTEMPTS) throw error;
       }
     }
   } finally {
@@ -391,15 +557,10 @@ async function archiveBeforeScan(
   opts: ReindexOptions,
 ): Promise<Pick<ReindexResult, "archiveSkipped" | "archiveIncomplete">> {
   try {
-    // An archive written before has gone away (an unplugged drive, an empty
-    // mount point): archiving would start a second repository in its place.
-    // `archive run` still can, when that is really wanted.
-    // Versions that did not record the written path left only the machine id.
+    // `archiveSessions` refuses this too; here it is worded as one skipped step,
+    // with what happens to the rows.
     const repo = getArchivePath();
-    const written = getWrittenArchivePath();
-    const usedBefore =
-      written === undefined ? readStoredArchiveMachineId() !== undefined : written === repo;
-    if (repo && usedBefore && (await unavailableArchive(repo))) {
+    if (repo && (await usedArchiveIsMissing(repo))) {
       const why = unavailableArchiveWarning(repo, holdsArchiveRows(db, repo));
       return { archiveSkipped: `sessions were not archived: ${why}` };
     }
@@ -413,12 +574,31 @@ async function archiveBeforeScan(
   }
 }
 
-/** One plan → analyze → write pass. Throws `IndexChangedError` when it must be redone. */
+/**
+ * Remember that the archive was read from here, so it is not replaced by a new
+ * one while it is missing, on a computer that never wrote to it as well.
+ */
+function recordArchiveRead(roots: ClaudeRoot[]): void {
+  const repo = getArchivePath();
+  if (!repo || !roots.some((root) => root.source === "archive")) return;
+  try {
+    recordArchivePathUsed(repo);
+  } catch {
+    // Unwritable settings must not stop an index run.
+  }
+}
+
+/**
+ * One plan → analyze → write pass. Throws `IndexChangedError` or
+ * `RowsRejectedError` when it must be redone.
+ */
 async function scanOnce(
   db: Database,
   sourceRoots: ClaudeRoot[],
   pricing: PricingTable,
   opts: ReindexOptions,
+  /** Files an earlier pass of this run could not store: failed from the start. */
+  rejectedBefore: ReadonlyMap<string, string>,
 ): Promise<ReindexResult> {
   const concurrency = opts.concurrency ?? 16;
   const now = Date.now();
@@ -429,11 +609,13 @@ async function scanOnce(
   // run deletes (`pruned` — their usage claims must not block this run's
   // analyses, or a session taking over from a pruned copy indexes at $0), and
   // the survivors that must be re-analyzed because a pruned row shares their key.
-  const { archiveUnavailable, existing, aliases, plan, isStale } = await planScan(
+  const { archiveUnavailable, existing, aliases, plan, isStale, regroup, roots } = await planScan(
     db,
     sourceRoots,
     pricing,
   );
+  const rootOf = new Map(roots.map((r) => [r.path, r]));
+  recordArchiveRead(roots);
   const { sessions: files, pruned, unreadable } = plan;
   const currentPaths = new Set(files.map((f) => f.path));
 
@@ -454,6 +636,8 @@ async function scanOnce(
   // changing may re-claim its own keys. `runClaims` holds only this run's keys:
   // small on incremental scans, the whole portfolio once on a full rebuild.
   const runClaims = new Map<string, string>();
+  /** Files that denied another file a call by claiming it earlier in this run. */
+  const blockers = new Set<string>();
   const priorClaim = db.query("SELECT path FROM usage_keys WHERE key = ?");
   // On a rebuild the ledger is NOT wiped up front (an interrupted run would
   // leave rows with an empty ledger and double count later). Instead the claims
@@ -483,7 +667,10 @@ async function scanOnce(
     (path: string) =>
     (key: string): boolean => {
       const mine = runClaims.get(key);
-      if (mine !== undefined) return mine === path;
+      if (mine !== undefined) {
+        if (mine !== path) blockers.add(mine);
+        return mine === path;
+      }
       const prior = keptClaims
         ? ((p) => (p === undefined ? undefined : { path: p }))(keptClaims.get(key))
         : (priorClaim.get(key) as { path: string } | undefined);
@@ -502,6 +689,8 @@ async function scanOnce(
   const failed: ReindexResult["failed"] = [];
   const rows = await mapPool(toIngest, concurrency, async (info) => {
     try {
+      const refused = rejectedBefore.get(info.path);
+      if (refused !== undefined) throw new Error(refused);
       // Stream events and skip the per-turn timeline: the index stores only
       // aggregates, so a huge session never materializes as a full array.
       // The whole session tree, not just the parent file: Claude Code writes
@@ -512,7 +701,10 @@ async function scanOnce(
         detail: false,
         claimUsage: claimFor(info.path),
       });
-      return toSessionRow(analysis, info, now, aliases.byPath);
+      return {
+        ...toSessionRow(analysis, info, now, aliases.byPath, rootOf.get(info.root)),
+        usage: toUsageRows(analysis, info, now),
+      };
     } catch (error) {
       failed.push({
         path: info.path,
@@ -528,12 +720,13 @@ async function scanOnce(
     }
   });
 
-  // No separate re-stamp pass: root qualification makes the ordinary project
-  // identity stable, while a stale alias sends just the affected files (rows whose
-  // recorded project_alias disagrees with the current map) through this same
-  // analysis/upsert path, so alias changes update row keys too.
+  // A stale alias sends the affected files (rows whose recorded project_alias
+  // disagrees with the current map) through this same analysis/upsert path. A
+  // changed root identity needs nothing from the file: `regroup` re-stamps those.
   const upsert = upsertStatement(db);
   const deleteStmt = db.query("DELETE FROM sessions WHERE path = ?");
+  const insertUsage = insertUsageStatement(db);
+  const deleteUsage = db.query("DELETE FROM session_usage WHERE path = ?");
   const deleteKeysStmt = db.query("DELETE FROM usage_keys WHERE path = ?");
   const insertKeyStmt = db.query("INSERT OR REPLACE INTO usage_keys (key, path) VALUES (?, ?)");
 
@@ -542,8 +735,26 @@ async function scanOnce(
   const debtInsert = db.query("INSERT OR REPLACE INTO reanalyze_keys (key) VALUES (?)");
   const doneDelete = db.query("DELETE FROM reanalyze_done WHERE path = ?");
   const doneInsert = db.query("INSERT OR REPLACE INTO reanalyze_done (path) VALUES (?)");
+  // `indexed_at` moves too: `serve` notices an index change by it.
+  const regroupStmt = db.query(
+    "UPDATE sessions SET project_id = ?, project_root = ?, root_name = ?, indexed_at = ? WHERE path = ?",
+  );
 
   let deleted = 0;
+  let regrouped = 0;
+  let archivedDropped = 0;
+  // Nested, so a savepoint: a row the database refuses is undone completely
+  // (the previous row, its usage and its claims stand) and stops no other file.
+  const writeRow = db.transaction(
+    (row: SessionRow & { usage: SessionUsageRow[] }, claims: Iterable<string>) => {
+      upsert.run(...rowValues(row));
+      deleteUsage.run(row.path);
+      for (const u of row.usage) insertUsage.run(row.path, ...USAGE_COLUMNS.map((c) => u[c]));
+      // Its stored claims are replaced wholesale by this run's.
+      deleteKeysStmt.run(row.path);
+      for (const key of claims) insertKeyStmt.run(key, row.path);
+    },
+  );
   const writeAll = db.transaction(() => {
     if (readSchemaVersion(db) !== SCHEMA_VERSION) {
       throw new Error(
@@ -560,8 +771,7 @@ async function scanOnce(
       db.query("DELETE FROM usage_keys").run();
       for (const [key, path] of keptClaims) insertKeyStmt.run(key, path);
     }
-    // A re-analyzed file's stored claims are replaced wholesale by this run's;
-    // a file whose analysis failed keeps its old row AND its old claims.
+    // A file that failed keeps its old row AND its old claims.
     const okPaths = new Set<string>();
     // Rows (after this run) per session key, to decide who owes re-analysis.
     const members = new Map<string, Set<string>>();
@@ -578,17 +788,17 @@ async function scanOnce(
     // per-row scan of `runClaims` is quadratic when many sessions keep both
     // copies (every sibling row would walk the whole portfolio's claims).
     const claimedBy = new Map<string, Set<string>>();
-    if (!opts.rebuild) {
-      for (const [key, path] of runClaims) {
-        const set = claimedBy.get(path);
-        if (set) set.add(key);
-        else claimedBy.set(path, new Set([key]));
-      }
+    for (const [key, path] of runClaims) {
+      const set = claimedBy.get(path);
+      if (set) set.add(key);
+      else claimedBy.set(path, new Set([key]));
     }
+    const rejected: RejectedFiles = new Map();
 
     const released = new Set<string>(); // session keys whose copies must be re-analyzed
-    for (const row of rows) {
+    for (const [i, row] of rows.entries()) {
       if (!row) continue;
+      const claims = claimedBy.get(row.path) ?? new Set<string>();
       // A rebuild cleared the ledger first, so there are no old claims to
       // compare against.
       const sibling = !opts.rebuild && (members.get(sessionRowKey(row.path))?.size ?? 0) > 1;
@@ -596,34 +806,54 @@ async function scanOnce(
       // another row of the same session exists, so single-copy sessions (the
       // overwhelming majority) skip the key comparison entirely.
       if (sibling) {
-        const now = claimedBy.get(row.path) ?? new Set<string>();
         for (const { key } of oldKeysStmt.all(row.path) as { key: string }[]) {
-          if (now.has(key)) continue;
+          if (claims.has(key)) continue;
           // No other file can have taken it this run: the row's own prior claim
           // blocked every other file from it.
           released.add(sessionRowKey(row.path));
           break;
         }
       }
-      upsert.run(...rowValues(row));
-      okPaths.add(row.path);
-      deleteKeysStmt.run(row.path);
+      try {
+        writeRow(row, claims);
+        okPaths.add(row.path);
+      } catch (error) {
+        if (!isRowRejection(error)) throw error;
+        // From here on it is a failed file like any other.
+        const message = error instanceof Error ? error.message : String(error);
+        rejected.set(row.path, message);
+        failed.push({ path: row.path, message });
+        rows[i] = null;
+        if (!existing.has(row.path)) members.get(sessionRowKey(row.path))?.delete(row.path);
+      }
     }
-    for (const [key, path] of runClaims) {
-      if (okPaths.has(path)) insertKeyStmt.run(key, path);
+    if ([...rejected.keys()].some((path) => blockers.has(path))) {
+      throw new RowsRejectedError(rejected);
+    }
+    // Rows analyzed above were written with their current identity already.
+    for (const [path, id] of regroup) {
+      if (okPaths.has(path)) continue;
+      regroupStmt.run(id.project_id, id.project_root, id.root_name, now, path);
+      regrouped++;
     }
     const prunedKeys = new Set<string>();
+    const droppedKeys = new Set<string>();
     for (const path of pruned) {
       // The deleted file's claims are freed here. Survivors of the same session
       // were re-analyzed this run with those claims available (`pruned` bypasses
       // the ledger); any that were not (a failed analysis, an unreadable
       // retained root) are recorded as debt below.
       deleteStmt.run(path);
+      deleteUsage.run(path);
       deleteKeysStmt.run(path);
       doneDelete.run(path);
-      prunedKeys.add(sessionRowKey(path));
+      const key = sessionRowKey(path);
+      prunedKeys.add(key);
+      const dir = existing.get(path)?.claude_dir ?? "";
+      if (isArchivedRootDir(dir) && !members.get(key)?.size) droppedKeys.add(key);
       deleted++;
     }
+    archivedDropped = droppedKeys.size;
     // Maintain the re-analysis debt (`reanalyze_keys`, session keys). A key is
     // OWED when (a) a pruned row shared it and some surviving row of the
     // session was not successfully re-analyzed this run, or (b) a re-analyzed
@@ -675,13 +905,16 @@ async function scanOnce(
   writeAll.immediate();
 
   const indexed = rows.filter((r) => r !== null).length;
+  const ingested = new Set(toIngest.map((f) => f.path));
   return {
     total: files.length,
     indexed,
-    skipped: files.length - toIngest.length,
+    skipped: files.filter((f) => !ingested.has(f.path) && !regroup.has(f.path)).length,
     deleted,
+    regrouped,
     failed,
     unreadable,
+    ...(archivedDropped > 0 ? { archivedSessionsDropped: archivedDropped } : {}),
     ...(archiveUnavailable
       ? { archiveUnavailable, archiveRowsKept: holdsArchiveRows(db, archiveUnavailable) }
       : {}),

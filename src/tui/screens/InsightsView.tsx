@@ -3,6 +3,7 @@ import { Box, useInput } from "ink";
 import { useEffect, useMemo, useState } from "react";
 import { formatCount, formatUSD } from "../../cli/format.ts";
 import { knownLabelPairs } from "../../cli/known-labels.ts";
+import type { CostBasis } from "../../core/cost-framing.ts";
 import {
   buildPortfolioDiagnostics,
   type PortfolioDiagnostic,
@@ -33,6 +34,7 @@ import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
 import { cells, truncate, truncateLabel, wrapText } from "../text.ts";
 import { gutter, palette, role, selection, VERDICT_COLOR } from "../theme.ts";
 import { type SortField, useSort } from "../useSort.ts";
+import { type FindingsStep, FindingsView } from "./FindingsView.tsx";
 
 const PROJECT_SORT: SortField<ProjectCacheRow>[] = [
   { key: "waste", label: "waste", value: (r) => r.waste },
@@ -59,6 +61,8 @@ interface Props {
   db: Database;
   /** Rates for the what-if repricing summary line. */
   pricing: PricingTable;
+  /** Words the findings; never changes a number. */
+  costBasis?: CostBasis;
   columns: number;
   pageSize: number;
   isActive: boolean;
@@ -67,12 +71,15 @@ interface Props {
   onOpenSession: (path: string) => void;
   /** Called on esc from the top-level project list (focus the rail). */
   onBack: () => void;
-  /** Reports whether a project is drilled into, so esc can be labeled right. */
-  onDrill?: (drilled: boolean) => void;
+  /** Reports what is open, so the App can name the keys that work there. */
+  onLevel?: (level: InsightsLevel) => void;
 }
 
+/** The hit-list itself, a project's sessions, or a step of the findings. */
+export type InsightsLevel = "projects" | "drilled" | `finding-${FindingsStep}`;
+
 /**
- * Cache-efficiency hit-list: projects ranked by un-amortized cache-write $,
+ * Cache-efficiency hit-list: projects ranked by wasted cache-write $,
  * drilling into a project's sessions. Self-contained two-level drill (like the
  * detail screen) so App only routes to it.
  */
@@ -100,12 +107,13 @@ export function InsightsView(props: Props) {
 
 function InsightsBody({
   db,
+  costBasis = "api",
   columns,
   pageSize,
   isActive,
   onOpenSession,
   onBack,
-  onDrill,
+  onLevel,
   signals,
 }: Props & { signals: ReturnType<typeof assemblePortfolioSignals> }) {
   // The portfolio signals carry every number this screen shows (cache summary,
@@ -121,13 +129,19 @@ function InsightsBody({
   const projects = useMemo(() => cacheWasteByProject(db, MAX_PROJECT_ROWS), [db]);
   const tax = signals.contextTax;
   const whatIf = signals.whatIf;
-  const diagnostics = useMemo(() => buildPortfolioDiagnostics(signals), [signals]);
+  const diagnostics = useMemo(
+    () => buildPortfolioDiagnostics(signals, costBasis),
+    [signals, costBasis],
+  );
+  const [browsing, setBrowsing] = useState(false);
+  const [findingsStep, setFindingsStep] = useState<FindingsStep>("list");
   const [drilled, setDrilled] = useState<ProjectCacheRow | null>(null);
-  const isDrilled = drilled !== null;
+  const isDrilled = drilled !== null || browsing;
+  const level = browsing ? (`finding-${findingsStep}` as const) : drilled ? "drilled" : "projects";
   useEffect(() => {
-    onDrill?.(isDrilled);
-    return () => onDrill?.(false);
-  }, [isDrilled, onDrill]);
+    onLevel?.(level);
+    return () => onLevel?.("projects");
+  }, [level, onLevel]);
   const sessions = useMemo(
     () => (drilled ? cacheWasteBySession(db, drilled.projectId) : []),
     [db, drilled],
@@ -172,7 +186,8 @@ function InsightsBody({
   const listRows = pageSize - 1 - taxRows;
   const showWhatIf =
     whatIfShown(whatIf.summary) && listRows - findingRows - 1 - caveatLines.length >= MIN_LIST_ROWS;
-  const showFindings = listRows - findingRows >= MIN_LIST_ROWS;
+  // They are the whole portfolio's, and → opens them only from the project list.
+  const showFindings = !drilled && listRows - findingRows >= MIN_LIST_ROWS;
   const listSize = Math.max(
     1,
     listRows - (showWhatIf ? 1 + caveatLines.length : 0) - (showFindings ? findingRows : 0),
@@ -187,8 +202,8 @@ function InsightsBody({
       )}
       <Text color={role.muted} wrap="truncate-end">
         cache: <Text color={role.body}>{formatUSD(summary.writeCost)}</Text> written ·{" "}
-        <Text color={role.cost}>{formatUSD(summary.waste)}</Text> un-amortized · {wastePct}% of
-        spend
+        <Text color={role.cost}>{formatUSD(summary.waste)}</Text> wasted (est.) · {wastePct}% of
+        total
       </Text>
       <ContextTaxLine
         summary={tax.summary}
@@ -200,14 +215,36 @@ function InsightsBody({
     </Box>
   );
 
+  // → is free: the list's filter takes every printable key.
+  useInput(
+    (_input, key) => {
+      if (key.rightArrow && diagnostics.length > 0) setBrowsing(true);
+    },
+    { isActive: isActive && !isDrilled },
+  );
   // No list means nobody else handles esc.
   useInput(
     (_input, key) => {
       if (key.escape) onBack();
     },
-    { isActive: isActive && projects.length === 0 },
+    { isActive: isActive && projects.length === 0 && !browsing },
+  );
+  const findings = browsing && (
+    <FindingsView
+      db={db}
+      findings={diagnostics}
+      known={known}
+      costBasis={costBasis}
+      columns={columns}
+      pageSize={pageSize}
+      isActive={isActive}
+      onOpenSession={onOpenSession}
+      onStep={setFindingsStep}
+      onBack={() => setBrowsing(false)}
+    />
   );
   if (projects.length === 0) {
+    if (findings) return findings;
     return (
       <Box flexDirection="column">
         {header}
@@ -220,14 +257,15 @@ function InsightsBody({
 
   return (
     <Box flexDirection="column">
-      {header}
+      {!browsing && header}
+      {findings}
       {/* Hidden, not unmounted, while drilled in: esc returns to the same row. */}
-      <Box flexDirection="column" display={drilled ? "none" : "flex"}>
+      <Box flexDirection="column" display={isDrilled ? "none" : "flex"}>
         <CacheHitList
           items={projects}
           columns={columns}
           pageSize={listSize}
-          isActive={isActive && !drilled}
+          isActive={isActive && !isDrilled}
           sortFields={PROJECT_SORT}
           filterText={projectLabel}
           label={projectLabel}
@@ -264,8 +302,8 @@ const MIN_LIST_ROWS = 4;
 
 /**
  * Compact portfolio findings (severity glyph + title, warnings first — the
- * engine already ranks them). Titles only; the full evidence and actions live
- * in `cc-analyzer insights` and the web Insights page.
+ * engine already ranks them). Titles only; → opens all of them with their
+ * evidence, action and sessions (`FindingsView`).
  */
 function FindingLines({
   findings,
@@ -290,7 +328,7 @@ function FindingLines({
       ))}
       {overflow > 0 && (
         <Text color={role.muted}>
-          {"  "}…{overflow} more — cc-analyzer insights
+          {"  "}…{overflow} more · → opens them all
         </Text>
       )}
     </Box>
@@ -401,7 +439,7 @@ function CacheHitList<T extends CacheMetrics>({
           onReverseSort={sort.reverse}
           filterText={filterText}
           renderItem={(r, sel) => {
-            const verdict = cacheVerdict(r.ratio);
+            const verdict = cacheVerdict(r);
             return (
               <Text wrap="truncate-end" {...selection(sel)}>
                 {gutter(sel)}

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CACHE_FORMAT_VERSION } from "../../src/core/pricing-source.ts";
 import { VERSION } from "../../src/core/version.ts";
@@ -169,6 +169,46 @@ describe("CLI dispatch & exit codes", () => {
   test("analyze with a missing session exits 1", async () => {
     const r = await run(["analyze", "does-not-exist"]);
     expect(r.code).toBe(1);
+  });
+
+  test("a bare id shared by two roots names the other copy; a path does not", async () => {
+    const roots = ["one", "two"].map((name) => join(tmpDir, "copies", name));
+    const sample = await Bun.file(fixture).text();
+    const files = roots.map((root) => {
+      mkdirSync(join(root, "projects", "p"), { recursive: true });
+      const file = join(root, "projects", "p", "twin.jsonl");
+      writeFileSync(file, sample);
+      return file;
+    });
+    const env = {
+      CC_ANALYZER_CLAUDE_DIR: roots.join(delimiter),
+      CC_ANALYZER_STATE_DIR: join(tmpDir, "copies", "state"),
+    };
+    mkdirSync(env.CC_ANALYZER_STATE_DIR, { recursive: true });
+    cpSync(join(tmpDir, "state", "pricing.json"), join(env.CC_ANALYZER_STATE_DIR, "pricing.json"));
+    // Looking up an id must not create an index as a side effect.
+    expect((await run(["analyze", "nobody"], env)).code).toBe(1);
+    expect(existsSync(join(env.CC_ANALYZER_STATE_DIR, "index.db"))).toBe(false);
+    for (const command of ["analyze", "doctor"]) {
+      const bare = await run([command, "twin", "--json"], env);
+      expect(bare.stderr).toContain("this id has another copy");
+      for (const file of files) expect(bare.stderr).toContain(file);
+      JSON.parse(bare.stdout); // the note stays off stdout
+      const exact = await run([command, files[1] as string, "--json"], env);
+      expect(exact.stderr).not.toContain("copy");
+    }
+    // `insights` can list a session whose main transcript is gone; its printed
+    // command has to open it.
+    const sub = join(roots[0] as string, "projects", "p", "gone", "subagents");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(
+      join(sub, "agent-1.jsonl"),
+      sample.replaceAll('"isSidechain":false', '"isSidechain":true'),
+    );
+    expect((await run(["index"], env)).code).toBe(0);
+    const orphan = await run(["analyze", "gone"], env);
+    expect(orphan.code).toBe(0);
+    expect(orphan.stderr).toContain("main transcript of this session is gone");
   });
 
   test("doctor reports a structurally complete session as healthy", async () => {
@@ -528,6 +568,18 @@ describe("CLI dispatch & exit codes", () => {
     expect("knownLabels" in parsed).toBe(false);
   });
 
+  test("report --redact names no project in any of its three forms", async () => {
+    const full = await run(["report", "--week", FIXTURE_WEEK, "--md"]);
+    expect(full.stdout).toContain("Private: includes project names and paths");
+    for (const form of [[], ["--md"], ["--json"]]) {
+      const r = await run(["report", "--week", FIXTURE_WEEK, "--redact", ...form]);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stdout).toContain("Project 1");
+      expect(r.stdout).not.toContain(tmpDir);
+      expect(r.stdout).not.toContain("proj-");
+    }
+  });
+
   test("report defaults to the last complete week; an empty one is not an error", async () => {
     const r = await run(["report"]);
     expect(r.code, r.stderr).toBe(0);
@@ -873,6 +925,32 @@ describe("Claude data directories", () => {
     const listed = await run(["archive", "alias", "list"], env, projectDir);
     expect(listed.stdout).toContain(projectDir);
     expect(listed.stdout).toContain("Acme App");
+  });
+
+  test("a used archive that is gone stops writes until --new is given", async () => {
+    const archiveDir = join(tmpDir, "gone-archive");
+    const env = { CC_ANALYZER_STATE_DIR: join(tmpDir, "gone-archive-state") };
+    expect((await run(["archive", "set", archiveDir], env)).code).toBe(0);
+    expect((await run(["archive", "run"], env)).code).toBe(0);
+    rmSync(archiveDir, { recursive: true });
+
+    for (const args of [
+      ["archive", "run"],
+      ["archive", "alias", "set", "/tmp/x", "X"],
+      ["archive", "alias", "remove", "/tmp/x"],
+      ["archive", "alias", "current", "X"],
+    ]) {
+      const refused = await run(args, env);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("cc-analyzer archive run --new");
+      expect(await Bun.file(join(archiveDir, ".git", "HEAD")).exists()).toBe(false);
+    }
+
+    expect((await run(["archive", "run", "--new"], env)).code).toBe(0);
+    expect(await Bun.file(join(archiveDir, ".git", "HEAD")).exists()).toBe(true);
+    // Nothing is missing any more, and the flag belongs to `run` alone.
+    expect((await run(["archive", "run", "--new"], env)).code).toBe(1);
+    expect((await run(["archive", "show", "--new"], env)).code).toBe(2);
   });
 
   test("archive alias current preserves the shell's logical PWD spelling", async () => {

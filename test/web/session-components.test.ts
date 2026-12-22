@@ -68,3 +68,49 @@ describe("Analyze with Claude Code", () => {
     expect(notice("done")).toBe("");
   });
 });
+
+describe("EvidenceLinks", () => {
+  test("links the first sessions, the whole list and the section", async () => {
+    const { EvidenceLinks } = await import(`${WEB}/EvidenceLinks.tsx`);
+    const html = (targets: object[] | undefined) =>
+      renderToStaticMarkup(createElement(EvidenceLinks, { targets }));
+    const out = html([
+      { kind: "section", section: "what-if" },
+      {
+        kind: "sessions",
+        signal: "retries",
+        tool: "Bash",
+        sessions: 64,
+        top: [{ ref: "s1~0123abcd", path: "/a", sessionId: "s1", title: "Fix CI", value: 65 }],
+      },
+    ]);
+    expect(out).toContain('href="#/session/s1~0123abcd"');
+    expect(out).toContain("65 retries");
+    expect(out).toContain('href="#/sessions?by=retries&amp;tool=Bash"');
+    expect(out).toContain("all 64 sessions by retried tool calls (Bash)");
+    expect(out).toContain('href="#/insights?at=what-if"');
+    expect(html(undefined)).toBe("");
+    // No session qualifies any more (reindexed since): the list link stays.
+    expect(html([{ kind: "sessions", signal: "cost", sessions: 0, top: [] }])).toContain(
+      "0 sessions by cost",
+    );
+  });
+});
+
+test("picking one of several same-named projects stays on the page that asked", async () => {
+  const { AmbiguousProjectNotice } = await import(`${WEB}/AsyncNotice.tsx`);
+  const { signalHref } = await import(`${WEB}/evidence-link.ts`);
+  const html = (hrefOf?: (id: string) => string) =>
+    renderToStaticMarkup(
+      createElement(AmbiguousProjectNotice, {
+        attempted: "-w-app",
+        candidates: ["aaaaaaaa~-w-app"],
+        projects: null,
+        hrefOf,
+      }),
+    );
+  expect(html()).toContain('href="#/project/aaaaaaaa~-w-app"');
+  expect(html((projectId) => signalHref("retries", { projectId, tool: "Bash" }))).toContain(
+    'href="#/sessions?by=retries&amp;project=aaaaaaaa%7E-w-app&amp;tool=Bash"',
+  );
+});

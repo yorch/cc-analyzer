@@ -56,8 +56,8 @@ export function topEntries(rec: Record<string, number>, limit = Number.POSITIVE_
  * week or month differently. */
 
 /**
- * An inclusive YYYY-MM-DD day range, matched against the `day` column (a
- * session's start day). Used by the period-scoped rollups the weekly digest
+ * An inclusive YYYY-MM-DD day range: spend matches it by the day of each API
+ * call, activity by the day its session started. Used by the period-scoped rollups the weekly digest
  * builds on, and by the digest's own period math — one name for one shape.
  */
 export interface DayRange {
@@ -143,7 +143,7 @@ export function bucketSeries(daily: DayRow[], granularity: Granularity): SeriesP
       curKey = key;
     }
     p.cost += d.cost;
-    p.sessions += d.sessions;
+    p.sessions += d.sessions - (d.repeat?.[granularity] ?? 0);
     p.ioTokens += d.ioTokens;
     p.cacheTokens += d.cacheTokens;
   }
@@ -184,6 +184,33 @@ export function fitGranularity(dayCount: number, slots: number): Granularity {
   if (dayCount <= slots) return "day";
   if (dayCount / 7 <= slots) return "week";
   return "month";
+}
+
+/** Total of one burn metric over the series: each session once, however many
+ * buckets it was active in. */
+export function seriesTotal(daily: DayRow[], metric: BurnMetric): number {
+  return daily.reduce(
+    (sum, d) =>
+      sum +
+      (metric === "sessions"
+        ? d.sessions - (d.repeat?.all ?? 0)
+        : metric === "cost"
+          ? d.cost
+          : d.ioTokens + d.cacheTokens),
+    0,
+  );
+}
+
+/**
+ * Average height of a burn chart's bars. Not `seriesTotal` over the bucket count:
+ * a session active on four days is in four bars but once in the total. A small
+ * session average keeps one decimal, since 1.5 a day is neither 1 nor 2.
+ */
+export function seriesAverage(values: number[], metric: BurnMetric): number {
+  if (values.length === 0) return 0;
+  const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
+  if (metric !== "sessions") return mean;
+  return mean < 100 ? Math.round(mean * 10) / 10 : Math.round(mean);
 }
 
 export function metricValue(p: SeriesPoint, metric: BurnMetric): number {
@@ -307,6 +334,10 @@ export interface DayRow {
   sessions: number;
   ioTokens: number;
   cacheTokens: number;
+  /** Sessions of this day that an earlier day already holds: in the same ISO
+   * week, in the same month, at all. Subtracting them counts each session once
+   * in a wider bucket or a total. Absent when there are none. */
+  repeat?: { week: number; month: number; all: number };
 }
 
 /** One weekday×hour cell of the activity heatmap (local time). */
@@ -366,8 +397,12 @@ export interface CacheMetrics {
   totalCost: number;
   /** readTokens / writeTokens; 0 when nothing was written. */
   ratio: number;
-  /** Cache-write $ that was not read back: Σ writeCost × max(0, 1 − min(1, read/write)). */
+  /** `rewriteCost` plus the cost of the other writes nothing read back. */
   waste: number;
+  /** Calls that wrote a prefix again although it had already been cached. */
+  rewrites: number;
+  /** What those rewrites cost beyond reading the prefix back. */
+  rewriteCost: number;
 }
 
 export interface ProjectCacheRow extends CacheMetrics {
@@ -395,17 +430,47 @@ export interface SessionCacheRow extends CacheMetrics {
 export interface CacheSummary {
   writeCost: number;
   readCost: number;
+  /** Rewrites of an already cached prefix plus writes nothing read back. */
   waste: number;
   totalCost: number;
 }
 
 export type CacheVerdict = "efficient" | "ok" | "leaky";
 
-/** Classify cache amortization from the read:write token ratio. */
-export function cacheVerdict(ratio: number): CacheVerdict {
-  if (ratio >= 2) return "efficient";
-  if (ratio >= 1) return "ok";
-  return "leaky";
+/** A fifth of cache-write spend wasted is a leak whatever the ratio says; a
+ * twentieth is still too much to call efficient. */
+export const CACHE_WASTE_SHARE = 0.2;
+const CACHE_EFFICIENT_WASTE_SHARE = 0.05;
+
+/** What "waste" is, for every surface that prints one. */
+export const CACHE_WASTE_NOTE =
+  "Waste is an estimate from token counts: what it cost to write an already cached prefix again " +
+  "instead of reading it, plus writes nothing ever read back.";
+
+/** What each verdict means, for the surfaces that explain it. */
+export const CACHE_VERDICT_NOTE =
+  "efficient = reads at least 2× writes, under 5% of write $ wasted and less than one rewrite " +
+  "per session; leaky = reads below writes, or 20% or more of write $ wasted; ok = in between.";
+
+/**
+ * Classify how well a session's or project's cache paid off. The read:write ratio
+ * alone would call a session efficient while it keeps rewriting its cache, since
+ * the reads in between hide it; so waste counts too, and a session with any
+ * rewrite is never "efficient" (for a project, one per session on average).
+ */
+export function cacheVerdict(
+  row: Pick<CacheMetrics, "ratio" | "waste" | "writeCost" | "rewrites"> & { sessions?: number },
+): CacheVerdict {
+  const wasted = row.writeCost > 0 ? row.waste / row.writeCost : 0;
+  if (row.ratio < 1 || wasted >= CACHE_WASTE_SHARE) return "leaky";
+  if (
+    row.ratio >= 2 &&
+    wasted < CACHE_EFFICIENT_WASTE_SHARE &&
+    row.rewrites < (row.sessions ?? 1)
+  ) {
+    return "efficient";
+  }
+  return "ok";
 }
 
 /** Aggregate tool usage across all sessions, with error counts and rate. */
@@ -477,6 +542,15 @@ export const SKILL_COST_CAVEAT =
   "Turn-scoped cost is the cost of the turns that invoked the skill (a turn invoking several " +
   "skills counts its full cost toward each); session-scoped is the whole-session upper bound. " +
   "Correlational, not causal.";
+
+/**
+ * Which day a number belongs to. Printed wherever spend and activity for one
+ * period appear together, because the two are dated differently.
+ */
+export const ATTRIBUTION_NOTE =
+  "Spend, tokens, cache and session counts go by the day of each API call, so a session running " +
+  "past midnight is split and counts as active on both days; active time, turns, tools, " +
+  "corrections and skills go by the day the session started.";
 
 /**
  * The note every indexed-cost portfolio surface prints, verbatim — once per
@@ -1018,6 +1092,13 @@ export const MIN_RANK_COHORT = 5;
  */
 export const MAX_PROJECT_ROWS = 2000;
 
+/** What a redacted export still shows. Printed in the export itself and wherever
+ *  one is chosen, so nobody has to guess what they are about to send. */
+export const REDACTED_EXPORT_NOTE =
+  "Redacted export: costs, counts, dates, session ids and the names of public models and " +
+  "built-in tools are kept. Prompts, results, paths and titles are hidden; other names are " +
+  "numbered (tool-1).";
+
 /** One comparison cohort for a session's cost rank. */
 export interface CostRankCohort {
   sessions: number;
@@ -1056,7 +1137,7 @@ export interface IdleCacheBucket {
   sessions: number;
   /** Aggregate cache read:write token ratio for the bucket. */
   ratio: number;
-  /** Share of the bucket's cache-write $ that was never read back. */
+  /** Share of the bucket's cache-write $ that was wasted. */
   wasteShare: number;
 }
 

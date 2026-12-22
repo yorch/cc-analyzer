@@ -220,6 +220,10 @@ describe("SessionDetailScreen (smoke)", () => {
       const file = join(dir, "cc-analyzer-sess-1.md");
       expect(readFileSync(file, "utf-8")).toContain("Add hello function");
       expect(statSync(file).mode & 0o777).toBe(0o600);
+      // Turning redaction on says what the file will still show.
+      expect(lastFrame()).not.toContain("Redacted export:");
+      stdin.write("r");
+      await waitForFrame(lastFrame, "Redacted export:");
       unmount();
     } finally {
       process.chdir(cwd);

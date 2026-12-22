@@ -147,12 +147,44 @@ describe("resolveProjectRef", () => {
     const found = { status: "found", id: "alias~0123" } as const;
     expect(resolveProjectRef("/Users/me/shared.app", grouped, paths)).toEqual(found);
     expect(resolveProjectRef("-Users-me-shared-app", grouped, paths)).toEqual(found);
-    // A directory of that name still wins over a recorded path.
+    // Two projects hold it: neither is silently picked.
     const elsewhere = [{ id: "alias~0123", path: "/Users/me/solo" }];
-    expect(resolveProjectRef("-Users-me-solo", grouped, elsewhere)).toEqual({
+    const both = {
+      status: "ambiguous" as const,
+      candidates: ["aaaaaaaa~-Users-me-solo", "alias~0123"],
+    };
+    expect(resolveProjectRef("-Users-me-solo", grouped, elsewhere)).toEqual(both);
+    expect(resolveProjectRef("/Users/me/solo", grouped, elsewhere)).toEqual(both);
+  });
+
+  test("a path recorded in a directory of another name is a candidate for the path, not the bare id", () => {
+    const moved = [{ id: "bbbbbbbb~-Users-me-other", path: "/Users/me/solo" }];
+    const known = [...ids, "bbbbbbbb~-Users-me-other"];
+    expect(resolveProjectRef("/Users/me/solo", known, moved).status).toBe("ambiguous");
+    expect(resolveProjectRef("-Users-me-solo", known, moved)).toEqual({
       status: "found",
       id: "aaaaaaaa~-Users-me-solo",
     });
+  });
+
+  test("archived projects are found by bare id, path and full id like live ones", () => {
+    const archived = "archive-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa-0123abcd~-Users-me-solo";
+    expect(projectIdParts(archived).dirName).toBe("-Users-me-solo");
+    expect(decodeProjectLabel(archived)).toBe("/Users/me/solo");
+    expect(resolveProjectRef("-Users-me-solo", [archived])).toEqual({
+      status: "found",
+      id: archived,
+    });
+    for (const ref of ["-Users-me-solo", "/Users/me/solo"]) {
+      const match = resolveProjectRef(ref, [...ids, archived]);
+      expect(match).toEqual({
+        status: "ambiguous",
+        candidates: ["aaaaaaaa~-Users-me-solo", archived],
+      });
+    }
+    expect(resolveProjectRef(archived, ids)).toEqual({ status: "unknown" });
+    // A directory whose own name merely starts like one is not an archive id.
+    expect(projectIdParts("archive-x~y").slug).toBeNull();
   });
 
   test("an unknown name is unknown", () => {
@@ -303,5 +335,36 @@ describe("labelProjects: alias groups spanning roots and known pairs", () => {
     const l = lab([row], [{ label: "/w/app", root: "/b/.claude" }]);
     expect(l.multiRoot).toBe(true);
     expect(l.label(row)).toBe("/w/app [a/.claude]");
+  });
+});
+
+describe("named roots", () => {
+  const ARCHIVED = "/backup/machines/m1/roots/0123abcd";
+  const rows = [
+    { name: "/w/app", root: "/home/me/.claude" },
+    { name: "/w/app", root: ARCHIVED },
+    { name: "/w/solo", root: ARCHIVED },
+  ];
+  const known = [{ label: "/w/app", root: ARCHIVED, rootName: "desk: work/.claude" }];
+  const labelled = labelProjects(
+    rows,
+    (r) => r.name,
+    (r) => r.root,
+    known,
+  );
+
+  test("the name replaces the path in tags and in the root column", () => {
+    expect(rows.map(labelled.label)).toEqual([
+      "/w/app [.claude]",
+      "/w/app [desk: work/.claude]",
+      "/w/solo",
+    ]);
+    expect(labelled.rootLabel(ARCHIVED)).toBe("desk: work/.claude");
+    expect(labelled.rootLabel("")).toBe("several roots");
+  });
+
+  test("a live root's tag never equals another root's name", () => {
+    const names = new Map([[ARCHIVED, "desk"]]);
+    expect(rootTag("/mnt/desk", ["/mnt/desk", ARCHIVED], names)).toBe("mnt/desk");
   });
 });

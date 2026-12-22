@@ -15,8 +15,14 @@ export interface ProjectInfo {
   /** Best-effort human label (authoritative path comes from session cwd). */
   label: string;
   dir: string;
-  /** The Claude data directory this project was discovered under. */
+  /** The Claude data directory this project belongs to. For this computer's
+   *  archived copy of a configured root that is the live root. */
   root: string;
+  /** Readable name of `root` when it is an archived one (`ClaudeRoot.name`). */
+  rootName?: string;
+  /** Every directory holding this project, `dir` first: a live root's and, once
+   *  old sessions exist only there, its archived copy's. */
+  dirs: string[];
   sessionCount: number;
 }
 
@@ -250,7 +256,9 @@ async function listProjectsIn(
       id: qualifyProjectId(root, name),
       label: decodeProjectLabel(name),
       dir,
+      dirs: [dir],
       root: root.path,
+      ...(root.name !== undefined && root.projectRoot === undefined ? { rootName: root.name } : {}),
       sessionCount,
     });
   }
@@ -274,7 +282,10 @@ async function listProjectsRaw(
  * is not counted in its project, live or archived, and an archive project with
  * no surviving session is left out. Redundancy is provable containment, so when
  * a backup diverged from (or outgrew) its live session both copies survive and
- * both projects count the session, exactly as the index holds two rows for it.
+ * both are counted, exactly as the index holds two rows for it.
+ *
+ * Directories with one id (a live root's and this computer's archived copy of
+ * it) are one project, whose `dir` is the live one while it exists.
  */
 export async function listProjects(roots: ClaudeRoot[] = claudeRoots()): Promise<ProjectInfo[]> {
   const projects = await listProjectsRaw(roots);
@@ -288,15 +299,22 @@ export async function listProjects(roots: ClaudeRoot[] = claudeRoots()): Promise
     anySurvivor.add(s.projectId);
     if (s.parentExists) survivors.set(s.projectId, (survivors.get(s.projectId) ?? 0) + 1);
   }
-  const bySource = new Map(roots.map((r) => [r.path, r.source]));
-  return (
-    projects
-      .map((p) => ({ ...p, sessionCount: survivors.get(p.id) ?? 0 }))
-      // Keep an archive project while ANY session survives, orphans included: an
-      // orphan-only project still has an indexed row and must stay reachable.
-      .filter((p) => bySource.get(p.root) !== "archive" || anySurvivor.has(p.id))
-      .sort((a, b) => b.sessionCount - a.sessionCount)
-  );
+  const byPath = new Map(roots.map((r) => [r.path, r]));
+  const listed = new Map<string, ProjectInfo>();
+  for (const p of projects) {
+    const root = byPath.get(p.root);
+    // Keep an archive project while ANY session survives, orphans included: an
+    // orphan-only project still has an indexed row and must stay reachable.
+    if (root?.source === "archive" && !anySurvivor.has(p.id)) continue;
+    const same = listed.get(p.id);
+    // Archive roots come after the live ones, so the first entry is the live one.
+    if (same) same.dirs.push(p.dir);
+    else {
+      const sessionCount = survivors.get(p.id) ?? 0;
+      listed.set(p.id, { ...p, root: root?.projectRoot ?? p.root, sessionCount });
+    }
+  }
+  return [...listed.values()].sort((a, b) => b.sessionCount - a.sessionCount);
 }
 
 /** Session files in an already-located project directory. */
@@ -393,8 +411,11 @@ export async function findProject(
   roots: ClaudeRoot[] = claudeRoots(),
 ): Promise<ProjectLookup> {
   const projects = await listProjects(roots);
+  // An id from before this computer's archived sessions were grouped with their
+  // live root still names the same project.
+  const former = roots.find((r) => r.archiveSlug && ref.startsWith(`${r.archiveSlug}~`));
   const match: ProjectRefMatch = resolveProjectRef(
-    ref,
+    former?.archiveSlug ? former.slug + ref.slice(former.archiveSlug.length) : ref,
     projects.map((p) => p.id),
   );
   if (match.status === "unknown") return { status: "unknown" };
@@ -714,11 +735,20 @@ export async function findSessionById(
   id: string,
   roots: ClaudeRoot[] = claudeRoots(),
 ): Promise<SessionInfo | undefined> {
+  return (await findSessionsById(id, roots))[0];
+}
+
+/** Every copy `findSessionById` chose from, its choice first, so a caller can
+ *  name the others. */
+export async function findSessionsById(
+  id: string,
+  roots: ClaudeRoot[] = claudeRoots(),
+): Promise<SessionInfo[]> {
   const projects = await listProjectsRaw(roots);
   const { sessions } = await sessionsOf(projects, roots);
   const archiveRoots = new Set(roots.filter((r) => r.source === "archive").map((r) => r.path));
-  const rank = new Map(projects.map((p, i) => [p.id, [p.sessionCount, -i] as const]));
-  const order = (s: SessionInfo) => rank.get(s.projectId) ?? [0, 0];
+  const rank = new Map(projects.map((p, i) => [p.dir, [p.sessionCount, -i] as const]));
+  const order = (s: SessionInfo) => rank.get(dirname(s.path)) ?? [0, 0];
   return sessions
     .filter((s) => s.id === id && s.parentExists)
     .sort(
@@ -726,5 +756,5 @@ export async function findSessionById(
         Number(archiveRoots.has(a.root)) - Number(archiveRoots.has(b.root)) ||
         order(b)[0] - order(a)[0] ||
         order(b)[1] - order(a)[1],
-    )[0];
+    );
 }

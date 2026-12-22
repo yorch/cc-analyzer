@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { homedir } from "node:os";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { stream } from "hono/streaming";
@@ -9,6 +10,8 @@ import type {
   InsightsResponse,
   PrefsResponse,
   SessionInsightsPayload,
+  SessionResolveResponse,
+  SessionSignalsResponse,
   StatsResponse,
   TrendsResponse,
 } from "../core/api-types.ts";
@@ -22,7 +25,7 @@ import {
 import type { CostBasis } from "../core/cost-framing.ts";
 import { indexErrorMessage } from "../core/db.ts";
 import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
-import { buildWeeklyDigest } from "../core/digest-signals.ts";
+import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
 import { exportBundle, parseFormats, zipExport } from "../core/export.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
@@ -38,14 +41,19 @@ import {
   listIndexedSessions,
   resolveIndexedProject,
   type SessionRefRow,
+  type SessionWithProject,
   searchSessions,
   sessionBasename,
+  sessionMatches,
   sessionRefs,
   sessionRowById,
 } from "../core/queries.ts";
+import { type ReadOnlyReason, readOnlyText } from "../core/read-only.ts";
 import { type SessionExportFormat, sessionExporter } from "../core/session-export.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
 import { sanitizeFilename } from "../core/session-markdown.ts";
+import { sessionsBySignal, withTopSessions } from "../core/session-signal-query.ts";
+import { isSessionSignal } from "../core/session-signals.ts";
 import {
   activityHeatmap,
   analyticsRollup,
@@ -72,7 +80,7 @@ import {
   whatIfRepricing,
 } from "../core/stats.ts";
 import { buildTranscript } from "../core/transcript.ts";
-import { isLoopbackHost } from "./loopback.ts";
+import { isRemoteRequest } from "./loopback.ts";
 
 // The dashboard/insights lists are filtered client-side, so the server must
 // return more than a top-N slice (else low-spend projects vanish from the
@@ -102,6 +110,8 @@ export interface ApiDeps {
    *  served. `runServe` passes false when bound to a non-loopback host, so a
    *  deliberately network-exposed server stays read-only. Default: true. */
   allowWrites?: boolean;
+  /** `serve --read-only`: refuse the same routes whatever the request looks like. */
+  readOnly?: boolean;
 }
 
 const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
@@ -109,10 +119,6 @@ const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
   html: "text/html; charset=utf-8",
   json: "application/json; charset=utf-8",
 };
-
-const WRITES_DISABLED_MESSAGE =
-  "This action is disabled when the web UI is reached over the network; " +
-  "run `cc-analyzer serve` on 127.0.0.1 and open it on localhost to use it.";
 
 /** Build the JSON API (routes under `/api`). Pure over its db + pricing inputs. */
 export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {}): Hono {
@@ -142,11 +148,21 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     c.json({ error: indexErrorMessage(err, db.filename) || "internal error" }, 500),
   );
 
-  /** `allowWrites` covers the bind address; a request that names a non-loopback
-   *  host (an `--allow-host` proxy in front of a loopback bind) is also remote. */
-  const writesAllowed = (c: Context): boolean => {
-    const host = c.req.header("host");
-    return allowWrites && (host === undefined || isLoopbackHost(host));
+  /** Why this request gets no writes, Claude runs or bulk export, if it doesn't. */
+  const readOnlyReason = (c: Context): ReadOnlyReason | undefined => {
+    if (deps.readOnly) return "flag";
+    if (!allowWrites) return "bind";
+    return isRemoteRequest(c.req.raw.headers) ? "network" : undefined;
+  };
+  /** `Bun.serve` hands its server to the app as the Hono env. The address the
+   *  browser used can name a proxy's port instead. */
+  const listeningPort = (c: Context): number | undefined =>
+    (c.env as { port?: number } | undefined)?.port;
+  const refuseReadOnly = (c: Context): Response | undefined => {
+    const reason = readOnlyReason(c);
+    return (
+      reason && c.json({ error: readOnlyText(reason, listeningPort(c)), readOnly: reason }, 403)
+    );
   };
 
   /** Gate for routes with side effects: refuse on a network-exposed server, and
@@ -154,7 +170,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
    *  same-origin Origin when one is sent — a cross-site form post can do
    *  neither. Requests with no Origin (curl, scripts) are allowed. */
   const guardWrite = (c: Context): Response | undefined => {
-    if (!writesAllowed(c)) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
+    const refused = refuseReadOnly(c);
+    if (refused) return refused;
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) {
       return c.json({ error: "Content-Type must be application/json" }, 415);
     }
@@ -245,9 +262,11 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     memo("signals", `${fingerprint()}:${today}`, () =>
       assemblePortfolioSignals(db, pricing, { rollup: rollup() }),
     );
-  const portfolioDiagnostics = (today: string) =>
-    memo("diagnostics", `${fingerprint()}:${today}`, () =>
-      buildPortfolioDiagnostics(signals(today)),
+  // The findings are worded for the cost basis, so it is part of the key: a
+  // flip of the preference must not serve the other basis's sentences.
+  const portfolioDiagnostics = (today: string, costBasis: CostBasis) =>
+    memo("diagnostics", `${fingerprint()}:${today}:${costBasis}`, () =>
+      buildPortfolioDiagnostics(signals(today), costBasis),
     );
 
   api.get("/api/stats", (c) => {
@@ -270,11 +289,15 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // data is untouched. It's safe as a plain, unauthenticated write because the
   // server binds to loopback by default (runServe in server.ts) and is meant
   // for a single local user; the Host-header guard in createApp applies on top.
-  const prefsPayload = (): PrefsResponse => ({
-    costBasis: getCostBasis(),
-    analysisModel: getAnalysisModel(),
-  });
-  api.get("/api/prefs", (c) => c.json(prefsPayload()));
+  const prefsPayload = (c: Context): PrefsResponse => {
+    const readOnly = readOnlyReason(c);
+    return {
+      costBasis: getCostBasis(),
+      analysisModel: getAnalysisModel(),
+      ...(readOnly ? { readOnly, port: listeningPort(c) } : {}),
+    };
+  };
+  api.get("/api/prefs", (c) => c.json(prefsPayload(c)));
   // PUT is the primary write verb (replacing the whole prefs resource); POST
   // is accepted too since a JSON body handler is trivial to share in Hono and
   // it saves SPA callers from caring which verb to use. Each field is optional
@@ -305,20 +328,22 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     }
-    return c.json(prefsPayload());
+    return c.json(prefsPayload(c));
   });
 
   api.get("/api/projects", (c) => c.json(listIndexedProjects(db) satisfies IndexedProject[]));
 
-  // Cache-efficiency insights: projects ranked by un-amortized cache-write $,
+  // Cache-efficiency insights: projects ranked by wasted cache-write $,
   // plus a portfolio summary; drill into one project's sessions. The TTL split
   // and idle-share buckets diagnose *why* writes didn't amortize. The ranked
   // portfolio diagnostics ride along: their signals include the setup audit
   // (a filesystem scan, like /api/audit), so the memo key mirrors the audit
-  // route's `fingerprint():today` — staleness rolls over at midnight.
+  // route's `fingerprint():today` — staleness rolls over at midnight — plus the
+  // cost basis the findings are worded for.
   api.get("/api/insights", (c) => {
     const today = localDayOfMs(Date.now());
-    return cachedJson(c, "insights", `${fingerprint()}:${today}`, () => {
+    const costBasis = getCostBasis();
+    return cachedJson(c, "insights", `${fingerprint()}:${today}:${costBasis}`, () => {
       const s = signals(today);
       return {
         summary: s.cache.summary,
@@ -328,7 +353,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
         projects: cacheWasteByProject(db, MAX_PROJECT_ROWS),
         ttl: s.cache.ttl,
         idleBuckets: s.cache.idleBuckets,
-        diagnostics: portfolioDiagnostics(today),
+        diagnostics: withTopSessions(db, portfolioDiagnostics(today, costBasis)),
+        costBasis,
       } satisfies InsightsResponse;
     });
   });
@@ -339,8 +365,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
    * name — an old bookmark, a hand-typed reference — resolves when exactly one
    * root holds that project; when several do, saying so beats picking one.
    */
-  const projectParam = (c: Context): { id: string } | { error: Response } => {
-    const ref = c.req.param("id") ?? "";
+  const projectParam = (
+    c: Context,
+    ref = c.req.param("id") ?? "",
+  ): { id: string } | { error: Response } => {
     const match = resolveIndexedProject(db, ref);
     if (match.status === "found") return { id: match.id };
     if (match.status === "ambiguous") {
@@ -360,6 +388,34 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.get("/api/insights/:id/sessions", (c) => {
     const p = projectParam(c);
     return "error" in p ? p.error : c.json(withRefs(cacheWasteBySession(db, p.id, 200)));
+  });
+
+  // Sessions ranked by one signal: what the findings, the Tools page and the
+  // project page link to. Not memoized: every query parameter is the client's.
+  api.get("/api/session-signals", (c) => {
+    const signal = c.req.query("signal");
+    if (!isSessionSignal(signal)) return c.json({ error: "unknown signal" }, 400);
+    const from = c.req.query("from") || undefined;
+    const to = c.req.query("to") || undefined;
+    if ((from && !isDayString(from)) || (to && !isDayString(to))) {
+      return c.json({ error: "from and to must be YYYY-MM-DD days" }, 400);
+    }
+    const project = c.req.query("project") || undefined;
+    const p = project ? projectParam(c, project) : undefined;
+    if (p && "error" in p) return p.error;
+    const report = sessionsBySignal(db, signal, {
+      projectId: p?.id,
+      tool: c.req.query("tool") || undefined,
+      version: c.req.query("version") || undefined,
+      idle: c.req.query("idle") || undefined,
+      from,
+      to,
+    });
+    return c.json({
+      ...report,
+      rows: withRefs(report.rows),
+      costBasis: getCostBasis(),
+    } satisfies SessionSignalsResponse);
   });
 
   // Time-series for the trends view: raw daily spend series (also feeds the
@@ -419,11 +475,21 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return cachedJson(c, "audit", `${fingerprint()}:${today}`, () => signals(today).audit);
   });
 
+  // One reading of an on/off query param for the export and digest routes. Anything else is
+  // refused rather than read as "off": `redact=yes` must never return a private
+  // file to someone about to share it.
+  const boolParam = (c: Context, name: string): boolean | undefined => {
+    const v = c.req.query(name)?.toLowerCase();
+    if (v === "1" || v === "true") return true;
+    return v === undefined || v === "" || v === "0" || v === "false" ? false : undefined;
+  };
+
   // Weekly digest: one period's usage with deltas against the period before,
   // plus the current-state insight snapshot (shared with /api/insights through
   // the memo above, so the two routes assemble those signals once between
   // them). `insights=0` drops that snapshot — the dashboard card renders none
-  // of it and shouldn't pay for the signal assembly on first paint.
+  // of it and shouldn't pay for the signal assembly on first paint. `redact=1`
+  // answers with the shareable form instead, findings always included.
   //
   // The period is resolved BEFORE the memo, so each ISO week gets its own slot:
   // two days of the same week share one entry, and asking for an older week
@@ -439,6 +505,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     }
     const today = localDayOfMs(Date.now());
     const period = week ? weekPeriod(week) : lastCompleteWeek(today);
+    const redact = boolParam(c, "redact");
+    if (redact === undefined) return c.json({ error: "redact takes 1/true or 0/false" }, 400);
     const withInsights = c.req.query("insights") !== "0";
     const costBasis = getCostBasis();
     // `week` is a client-supplied (if validated) day, so the slot name is the
@@ -446,18 +514,25 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     // weeks and drop the rest — a dropped week costs one rebuild, nothing more.
     const body = cachedJson(
       c,
-      `report:${period.start}:${withInsights ? "full" : "light"}`,
+      `report:${period.start}:${redact ? "redacted" : withInsights ? "full" : "light"}`,
       `${fingerprint()}:${today}:${costBasis}`,
       () =>
         // `knownLabels` is a render aid (one pair per indexed project); the SPA
         // derives the same pairs from `/api/projects` for its markdown copy.
         withoutRenderAids(
-          buildWeeklyDigest(db, pricing, {
-            week,
-            today,
-            costBasis,
-            insights: withInsights ? portfolioDiagnostics(today) : [],
-          }),
+          redact
+            ? buildRedactedDigest(db, pricing, {
+                week,
+                today,
+                costBasis,
+                signals: signals(today),
+              })
+            : buildWeeklyDigest(db, pricing, {
+                week,
+                today,
+                costBasis,
+                insights: withInsights ? portfolioDiagnostics(today, costBasis) : [],
+              }),
         ),
     );
     capSlots("report:", MAX_REPORT_SLOTS);
@@ -515,6 +590,26 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return c.json(withRefs(rows));
   });
 
+  /** Indexed rows by path, as every session list sends them. */
+  const sessionRows = (paths: string[]) =>
+    withRefs(
+      paths.flatMap((path): SessionWithProject[] => {
+        const row = indexedSessionById(db, path);
+        return row ? [row] : [];
+      }),
+    );
+
+  // What a typed id or pasted path means. An exact indexed path is one session;
+  // a bare id or a file name can be several copies, and the reader chooses.
+  api.get("/api/sessions/resolve", (c) => {
+    const raw = (c.req.query("ref") ?? "").trim().replace(/^(["'])(.*)\1$/, "$2");
+    if (raw.length > 4096) return c.json({ error: "ref too long" }, 400);
+    const input = raw.replace(/^~(?=[\\/])/, homedir());
+    return c.json({
+      sessions: sessionRows(sessionMatches(db, input)),
+    } satisfies SessionResolveResponse);
+  });
+
   // The index is a disposable cache, so an indexed path can be stale — a
   // deleted session file must 404 with a hint, not crash into a 500.
   const readSession = async (path: string) => {
@@ -556,6 +651,9 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const row = resolveSession(id);
     if (!row) return c.json(sessionNotFound, 404);
     const resolvedPath = row.path;
+    // Old links and hand-typed ids can name several copies; say which others
+    // there are. A row's own `ref` names one, so links from lists never do.
+    const copies = sessionRows(sessionMatches(db, id).filter((path) => path !== resolvedPath));
     const projectId = row.projectId;
     const parsed = await readSession(resolvedPath);
     if (!parsed) return c.json(staleIndex, 404);
@@ -577,6 +675,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       projectId,
       ref: withRefs([row])[0]?.ref,
       parentMissing: parsed.parentMissing,
+      ...(copies.length > 0 ? { copies } : {}),
       insights: {
         whatIf: sessionWhatIf(analysis.models, pricing),
         rank,
@@ -593,14 +692,6 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return c.json(buildTranscript(parsed.events));
   });
 
-  // One reading of an on/off query param for both export routes. Anything else is
-  // refused rather than read as "off": `redact=yes` must never return a private
-  // file to someone about to share it.
-  const boolParam = (c: Context, name: string): boolean | undefined => {
-    const v = c.req.query(name)?.toLowerCase();
-    if (v === "1" || v === "true") return true;
-    return v === undefined || v === "" || v === "0" || v === "false" ? false : undefined;
-  };
   const badBoolParam = { error: "redact, transcript and split take 1/true or 0/false" };
 
   // Shareable per-session export — markdown / html / json, single-file, no server needed
@@ -650,7 +741,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // then zips and streams as attachment. Mirrors the CLI `export` so the two
   // can't drift; the zip step uses the `zip` CLI available on macOS/Linux.
   api.get("/api/export", async (c) => {
-    if (!writesAllowed(c)) return c.json({ error: WRITES_DISABLED_MESSAGE }, 403);
+    const refused = refuseReadOnly(c);
+    if (refused) return refused;
     // Single-flight guard to avoid parallel large exports OOMing via /tmp + heap.
     if (isExporting) return c.json({ error: "export already in progress, try again shortly" }, 429);
     const formatRaw = c.req.query("format");
@@ -701,14 +793,6 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json(badBoolParam, 400);
     if (c.req.query("redact") && split)
       return c.json({ error: "redact and split are mutually exclusive" }, 400);
-    // Auth warning for network-exposed export (loopback-only is default; --host 0.0.0.0 disables it)
-    const host = c.req.header("host") ?? "";
-    const isLoopback = host === "" || isLoopbackHost(host);
-    if (!isLoopback) {
-      console.warn(
-        `export requested from non-loopback host ${host} — bulk export contains portfolio data; consider using ?redact=1 or restricting --host`,
-      );
-    }
     const setDownloadHeaders = (): void => {
       const suffix =
         scope.kind === "project"

@@ -12,7 +12,11 @@ import {
   weekPeriod,
 } from "../../src/core/digest.ts";
 import { formatCompactDuration, formatUSD } from "../../src/core/format-shared.ts";
-import { CORRECTION_CAVEAT, SKILL_COST_CAVEAT } from "../../src/core/stats-types.ts";
+import {
+  ATTRIBUTION_NOTE,
+  CORRECTION_CAVEAT,
+  SKILL_COST_CAVEAT,
+} from "../../src/core/stats-types.ts";
 
 describe("digest period resolution", () => {
   test("defaults to the last COMPLETE ISO week from a mid-week today", () => {
@@ -171,7 +175,7 @@ describe("buildDigestMarkdown", () => {
     expect(md).toContain(SKILL_COST_CAVEAT);
     expect(md).toContain(CORRECTION_CAVEAT);
     // Scoping honesty travels with the report, not just the docs.
-    expect(md).toContain("Sessions are attributed to their start day");
+    expect(md).toContain(ATTRIBUTION_NOTE);
     expect(md).toContain("Insights above are current state");
   });
 
@@ -287,4 +291,9 @@ describe("formatDigestDelta zero rounding", () => {
       formatDigestDelta({ current: 0, prior: 0, absolute: 0.001, share: 0.002 }, (n) => `${n}`),
     ).toBe("+0.001 (0%)");
   });
+});
+
+test("names with Markdown characters stay in their cell", () => {
+  const d = sampleDigest({ skills: [{ ...sampleDigest().skills[0], name: "a|b\\" } as never] });
+  expect(buildDigestMarkdown(d)).toContain("| a\\|b\\\\ | 4 |");
 });

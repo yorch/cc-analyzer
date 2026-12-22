@@ -1,5 +1,7 @@
 import { projectDisplayName } from "../../src/core/project-labels.ts";
 import { ApiError, ambiguousProjectCandidates, type IndexedProject } from "./api.ts";
+import { PathText } from "./PathText.tsx";
+import { rootText } from "./project-label.ts";
 import { link } from "./router.ts";
 
 export function LoadingNotice({ children }: { children: string }) {
@@ -67,10 +69,13 @@ export function AmbiguousProjectNotice({
   attempted,
   candidates,
   projects,
+  hrefOf = link.project,
 }: {
   attempted: string;
   candidates: string[];
   projects: IndexedProject[] | null;
+  /** Where a pick leads: the page asked for, with this id. Default: the project. */
+  hrefOf?: (projectId: string) => string;
 }) {
   return (
     <div className="notice disambig-notice" role="alert">
@@ -78,17 +83,23 @@ export function AmbiguousProjectNotice({
         “{attempted}” matches {candidates.length} projects.
       </strong>
       <span className="muted">
-        More than one configured Claude data directory holds a project by that name — pick one:
+        More than one Claude data directory or archived computer holds a project by that name — pick
+        one:
       </span>
       <ul className="disambig-list">
         {candidates.map((candidateId) => {
           const project = projects?.find((p) => p.projectId === candidateId);
           return (
             <li key={candidateId}>
-              <a href={link.project(candidateId)}>
-                {projectDisplayName(project?.projectPath ?? null, candidateId)}
+              <a href={hrefOf(candidateId)}>
+                {projectDisplayName(project?.projectPath, candidateId, project?.projectAlias)}
               </a>
-              {project && <span className="muted"> · {project.claudeDir}</span>}
+              {project && (
+                <span className="muted">
+                  {" · "}
+                  <PathText path={rootText(project)} />
+                </span>
+              )}
             </li>
           );
         })}
@@ -111,6 +122,7 @@ export function ProjectFetchErrorNotice({
   retry,
   projects,
   label,
+  hrefOf,
 }: {
   attempted: string;
   error: string;
@@ -118,11 +130,17 @@ export function ProjectFetchErrorNotice({
   retry: () => void;
   projects: IndexedProject[] | null;
   label: string;
+  hrefOf?: (projectId: string) => string;
 }) {
   const candidates = ambiguousProjectCandidates(errorCause);
   if (candidates) {
     return (
-      <AmbiguousProjectNotice attempted={attempted} candidates={candidates} projects={projects} />
+      <AmbiguousProjectNotice
+        attempted={attempted}
+        candidates={candidates}
+        projects={projects}
+        hrefOf={hrefOf}
+      />
     );
   }
   return <ErrorNotice error={error} retry={retry} label={label} cause={errorCause} />;

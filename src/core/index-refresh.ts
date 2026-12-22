@@ -50,6 +50,13 @@ export function reindexWarnings(result: ReindexResult | undefined): string[] {
   if (result.archiveIncomplete?.length) {
     lines.push("warning: the archive backup is incomplete.", ...result.archiveIncomplete);
   }
+  const dropped = result.archivedSessionsDropped ?? 0;
+  if (dropped > 0) {
+    lines.push(
+      `warning: ${dropped} session(s) that only an archive held left the index: that archive is ` +
+        "no longer configured or no longer holds them.",
+    );
+  }
   const failed = result.failed ?? [];
   list(
     `${failed.length} session(s) could not be indexed:`,

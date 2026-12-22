@@ -10,6 +10,7 @@ import {
 } from "../core/chart-series.ts";
 import { type CostBasis, costFramingNote, costNoun, unpricedNote } from "../core/cost-framing.ts";
 import {
+  digestPrivacyNote,
   digestSummaryRows,
   formatDigestDelta,
   isEmptyPeriod,
@@ -22,14 +23,15 @@ import {
   type PortfolioDiagnostic,
 } from "../core/portfolio-diagnostics.ts";
 import type { TokenCounts } from "../core/pricing.ts";
-import {
-  type KnownLabel,
-  labelProjects,
-  projectDisplayName,
-  rootCell,
-} from "../core/project-labels.ts";
+import { type KnownLabel, labelProjects, projectDisplayName } from "../core/project-labels.ts";
 import { buildSessionDiagnostics } from "../core/session-diagnostics.ts";
 import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "../core/session-insights.ts";
+import {
+  formatSignalValue,
+  type SessionsEvidence,
+  SIGNAL_INFO,
+  scopeLabel,
+} from "../core/session-signals.ts";
 import { SETUP_AUDIT_CAVEAT, type SetupAudit } from "../core/setup-audit.ts";
 import type {
   BashCommandRow,
@@ -42,6 +44,7 @@ import type {
   WhatIfRepricing,
 } from "../core/stats.ts";
 import {
+  ATTRIBUTION_NOTE,
   CONTEXT_GROWTH_CAVEAT,
   CORRECTION_CAVEAT,
   type CorrectionStats,
@@ -81,13 +84,6 @@ export interface RenderOptions {
    *  the index has several roots. Absent = judge by the rendered rows only. */
   known?: readonly KnownLabel[];
 }
-
-/** The distinct roots behind a ranked table: its own rows plus every known
- *  project's, so a root tag is the same whether or not the slice shows that root. */
-const rootsOf = (
-  rows: readonly { claudeDir: string }[],
-  known: readonly KnownLabel[] = [],
-): string[] => [...new Set([...rows.map((p) => p.claudeDir), ...known.map((k) => k.root)])];
 
 const ANSI = {
   reset: "\u001B[0m",
@@ -129,13 +125,15 @@ interface FindingLike {
 /**
  * Append a findings block: severity glyph + title, the evidence, then the next
  * action. `project` is the optional middle line the portfolio insights add for
- * project-scoped findings; the other surfaces omit it.
+ * project-scoped findings, `after` the lines they add below the action; the
+ * other surfaces omit both.
  */
 function pushFindings<T extends FindingLike>(
   lines: string[],
   findings: readonly T[],
   options: RenderOptions,
   project?: (finding: T) => string | null | undefined,
+  after?: (finding: T) => string[],
 ): void {
   for (const finding of findings) {
     lines.push(`${finding.severity === "warning" ? "!" : "·"} ${finding.title}`);
@@ -143,7 +141,36 @@ function pushFindings<T extends FindingLike>(
     const scope = project?.(finding);
     if (scope) lines.push(muted(`  Project: ${scope}`, options));
     lines.push(muted(`  Next: ${finding.action}`, options));
+    if (after) lines.push(...after(finding));
   }
+}
+
+/** A session reference as a shell argument. References are file names, nearly
+ *  always a UUID; anything else is quoted so the printed command is safe to paste. */
+const shellArg = (ref: string): string =>
+  /^[\w][\w.~-]*$/.test(ref) ? ref : `'${ref.replaceAll("'", "'\\''")}'`;
+
+/** The sessions a finding rests on, each as a command that opens it. Only the
+ *  first list with sessions in it: the finding names the others in its evidence. */
+function evidenceLines(finding: PortfolioDiagnostic, options: RenderOptions): string[] {
+  const target = finding.evidenceTargets?.find(
+    (t): t is SessionsEvidence => t.kind === "sessions" && (t.top?.length ?? 0) > 0,
+  );
+  if (!target?.top) return [];
+  const scope = scopeLabel(target);
+  const { title } = SIGNAL_INFO[target.signal];
+  const count = target.sessions ?? target.top.length;
+  return [
+    muted(`  ${title}${scope ? ` (${scope})` : ""}, ${target.top.length} of ${count}:`, options),
+    ...target.top.map(
+      (s) =>
+        `    cc-analyzer analyze ${shellArg(s.ref)}  ` +
+        muted(
+          `${formatSignalValue(target.signal, s)} · ${truncate(s.title ?? "(untitled)", 48)}`,
+          options,
+        ),
+    ),
+  ];
 }
 
 function totalTokens(t: TokenCounts): number {
@@ -640,6 +667,8 @@ export function renderPortfolioInsights(
 
   lines.push(reportTitle("cc-analyzer · portfolio insights", options));
   lines.push(muted("Named heuristics over the whole indexed portfolio — not a score.", options));
+  const framingNote = costFramingNote(options.costBasis ?? "api");
+  if (framingNote) lines.push(muted(framingNote, options));
 
   lines.push(`\n${section("Findings", options)}`);
   if (diagnostics.length === 0) {
@@ -661,13 +690,18 @@ export function renderPortfolioInsights(
     // `known` is every indexed project (see `knownLabelPairs`): the findings are
     // a ranked slice, so a twin in another root may not be among them.
     const labelled = labelProjects(scoped, name, (d) => d.claudeDir ?? "", known);
-    pushFindings(lines, diagnostics, options, (d) =>
-      d.projectId ? (d.claudeDir !== undefined ? labelled.label(d) : name(d)) : d.projectPath,
+    pushFindings(
+      lines,
+      diagnostics,
+      options,
+      (d) =>
+        d.projectId ? (d.claudeDir !== undefined ? labelled.label(d) : name(d)) : d.projectPath,
+      (d) => evidenceLines(d, options),
     );
     lines.push(
       muted(
-        `\n${diagnostics.length} of ${ruleCount} rules fired. Drill into sessions with ` +
-          "`cc-analyzer analyze <id>` or the web app (`cc-analyzer serve`).",
+        `\n${diagnostics.length} of ${ruleCount} rules fired. The web app (\`cc-analyzer serve\`) links every ` +
+          "finding to the full list of sessions behind it.",
         options,
       ),
     );
@@ -693,6 +727,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
   lines.push(
     muted(`${d.period.start} → ${d.period.end} · vs ${d.prior.start} → ${d.prior.end}`, options),
   );
+  lines.push(muted(digestPrivacyNote(d), options));
   const framingNote = costFramingNote(d.costBasis);
   if (framingNote) lines.push(muted(framingNote, options));
 
@@ -728,13 +763,12 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
       // a root column the moment more than one root is in play — the same
       // decision `cmdProjects` makes, applied here because the digest table
       // has room for the full column instead of a suffixed label.
-      const { multiRoot } = labelProjects(
+      const { multiRoot, rootLabel } = labelProjects(
         d.projects,
         (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
         (p) => p.claudeDir,
         d.knownLabels,
       );
-      const projectRoots = rootsOf(d.projects, d.knownLabels);
       lines.push(`\n${section("Top projects", options)}`);
       lines.push(
         table(
@@ -748,7 +782,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
               change(p.delta, formatUSD),
               truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 44),
             ];
-            return multiRoot ? [...base, truncate(rootCell(p.claudeDir, projectRoots), 24)] : base;
+            return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
           }),
           {
             align: multiRoot
@@ -784,7 +818,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
           [
             "cache",
             `${formatUSD(d.cache.writeCost)} written · ${formatUSD(d.cache.readCost)} read · ` +
-              `${formatUSD(d.cache.waste)} never read back`,
+              `about ${formatUSD(d.cache.waste)} wasted`,
           ],
           [
             "tool calls",
@@ -842,12 +876,13 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
 
   lines.push(
     `\n${muted(
-      "Sessions are attributed to their start day; insights above are current state, not " +
-        "period-scoped.",
+      `${ATTRIBUTION_NOTE} Insights above are current state, not period-scoped.`,
       options,
     )}`,
   );
-  lines.push(muted("Paste-ready markdown: cc-analyzer report --md", options));
+  lines.push(
+    muted(`Paste-ready markdown: cc-analyzer report --md${d.redacted ? " --redact" : ""}`, options),
+  );
   return lines.join("\n");
 }
 
@@ -1085,13 +1120,12 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
     // root column the moment more than one root is in play — the CLI table
     // has room for the full column instead of the suffixed label the
     // space-constrained surfaces use (see `labelProjects`'s docstring).
-    const { multiRoot } = labelProjects(
+    const { multiRoot, rootLabel } = labelProjects(
       v.byProject,
       (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
       (p) => p.claudeDir,
       options.known,
     );
-    const projectRoots = rootsOf(v.byProject, options.known);
     lines.push(`\n${section("Top projects by cost", options)}`);
     lines.push(
       table(
@@ -1105,7 +1139,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
             String(p.sessions),
             truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 52),
           ];
-          return multiRoot ? [...base, truncate(rootCell(p.claudeDir, projectRoots), 24)] : base;
+          return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
         }),
         {
           align: multiRoot
@@ -1173,13 +1207,12 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
     const ct = v.contextTax;
     const top10 = ct.byProject.slice(0, 10);
     // Same root-disambiguation decision as the other ranked project tables.
-    const { multiRoot } = labelProjects(
+    const { multiRoot, rootLabel } = labelProjects(
       top10,
       (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
       (p) => p.claudeDir,
       options.known,
     );
-    const projectRoots = rootsOf(top10, options.known);
     lines.push(`\n${section("Context tax · tokens before you type", options)}`);
     lines.push(
       table(
@@ -1194,7 +1227,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
             String(p.sessions),
             truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 44),
           ];
-          return multiRoot ? [...base, truncate(rootCell(p.claudeDir, projectRoots), 24)] : base;
+          return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
         }),
         {
           align: multiRoot

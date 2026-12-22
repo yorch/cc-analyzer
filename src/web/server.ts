@@ -26,6 +26,8 @@ export interface ServeOptions {
   host?: string;
   /** Extra `Host` names to accept (reverse proxy, custom DNS name). */
   allowHosts?: string[];
+  /** Refuse writes, Claude runs and bulk export for every request. */
+  readOnly?: boolean;
   /** Incrementally refresh the index before serving. */
   refresh?: boolean;
   /** Open the local URL in the default browser after binding. */
@@ -75,7 +77,12 @@ export function spaCsp(html: string, telemetryEndpoint?: string): string {
 export function createApp(
   db: Database,
   pricing: PricingTable,
-  opts: { loopbackOnly: boolean; bindHost?: string; allowHosts?: string[] },
+  opts: {
+    loopbackOnly: boolean;
+    bindHost?: string;
+    allowHosts?: string[];
+    readOnly?: boolean;
+  },
 ): Hono {
   const app = new Hono();
 
@@ -97,7 +104,10 @@ export function createApp(
     return c.req.path.startsWith("/api/") ? c.json({ error: message }, 403) : c.text(message, 403);
   });
 
-  app.route("/", createApi(db, pricing, { allowWrites: opts.loopbackOnly }));
+  app.route(
+    "/",
+    createApi(db, pricing, { allowWrites: opts.loopbackOnly, readOnly: opts.readOnly }),
+  );
 
   // Unknown API paths must fail as JSON, not fall through to the SPA HTML.
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
@@ -194,6 +204,7 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
     loopbackOnly,
     bindHost: hostname,
     allowHosts: opts.allowHosts,
+    readOnly: opts.readOnly,
   });
 
   const port = opts.port ?? 4317;
@@ -213,8 +224,10 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
   console.log(`cc-analyzer web UI: ${url}  (Ctrl-C to stop)`);
   if (!loopbackOnly) {
     console.error(
-      `warning: listening on ${hostname} — session transcripts are exposed to your network. Prefs writes, analyze and export are disabled on non-loopback hosts.`,
+      `warning: listening on ${hostname} — session transcripts are exposed to your network. Saving settings, Claude runs and bulk (ZIP) export are off; everything else, single-session reports included, can be read.`,
     );
+  } else if (opts.readOnly) {
+    console.log("Read-only: saving settings, Claude runs and bulk (ZIP) export are off.");
   }
   if (opts.open) {
     if (!loopbackOnly) {

@@ -6,17 +6,17 @@
  * Bun-free so the web SPA can build the same diagnostics as the CLI and TUI.
  */
 
-import type { ApiCall, SessionAnalysis } from "./analyze.ts";
+import type { SessionAnalysis } from "./analyze.ts";
 import { buildContextSeries } from "./chart-series.ts";
-import { pct } from "./format-shared.ts";
-import { isEmptyCall } from "./pricing.ts";
+import { formatUSD, pct } from "./format-shared.ts";
 import { CORRECTION_CAVEAT, THRASH_REREAD_MIN, THRASH_STREAK_MIN } from "./stats-types.ts";
 
-/** Prompt-cache rewrites become interesting after the five-minute TTL boundary. */
-const CACHE_IDLE_GAP_MS = 5 * 60_000;
-
-/** A prefix cached with the 1-hour TTL survives idle gaps up to an hour. */
-const CACHE_IDLE_GAP_1H_MS = 60 * 60_000;
+/** Rewrites no expired cache explains: three in a row are a pattern, where one or two can
+ * be a changed tool list or system prompt. A session's scattered ones are named
+ * only once they add up to a dollar and a twentieth of its cost. */
+const REWRITE_RUN_MIN = 3;
+const REWRITE_MIN_COST = 1;
+const REWRITE_COST_SHARE = 0.05;
 
 /** Edit-test thrash escalates to a warning here: four consecutive failing test
  * runs without a pass is the loop clearly repeating, not a debugging step. */
@@ -44,6 +44,8 @@ export type SessionDiagnosticCode =
   | "context-pressure"
   | "context-jump"
   | "idle-cache-rewrite"
+  | "model-switch-cache-rewrite"
+  | "sustained-cache-rewrite"
   | "post-compaction-refill"
   | "turn-cost-concentration"
   | "edit-test-thrash"
@@ -60,24 +62,6 @@ export interface SessionDiagnostic {
   action: string;
   /** Zero-based turn index when the signal belongs to one turn. */
   turnIndex?: number;
-}
-
-interface TimedCall {
-  call: ApiCall;
-  turnIndex: number;
-  ms: number;
-}
-
-function mainCallsByTime(analysis: SessionAnalysis): TimedCall[] {
-  return analysis.turns
-    .flatMap((turn) =>
-      turn.apiCalls.flatMap((call) => {
-        if (call.isSidechain || !call.timestamp || isEmptyCall(call.tokens)) return [];
-        const ms = Date.parse(call.timestamp);
-        return Number.isNaN(ms) ? [] : [{ call, turnIndex: turn.index, ms }];
-      }),
-    )
-    .sort((a, b) => a.ms - b.ms);
 }
 
 /**
@@ -151,49 +135,61 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
     }
   }
 
-  const calls = mainCallsByTime(analysis);
-  let rewriteCount = 0;
-  let rewriteTokens = 0;
-  let firstRewriteTurn: number | undefined;
-  // Most recent main-chain call that wrote cache: its TTL governs the cache the
-  // next call finds (a pure read-only call in between writes nothing, so it must
-  // not reset the TTL back to the 5m default).
-  let lastWriter: TimedCall | undefined;
-  for (let i = 0; i < calls.length; i++) {
-    const previous = calls[i - 1];
-    const current = calls[i];
-    if (!current) continue;
-    const priorWriter = lastWriter;
-    const curWrites =
-      current.call.tokens.cacheWrite5mTokens + current.call.tokens.cacheWrite1hTokens > 0;
-    if (curWrites) lastWriter = current;
-    if (!previous) continue;
-    // A 1h write keeps the cache alive for an hour, a 5m write for five minutes.
-    const wt = priorWriter?.call.tokens;
-    const ttl =
-      wt && wt.cacheWrite1hTokens > 0 && wt.cacheWrite5mTokens === 0
-        ? CACHE_IDLE_GAP_1H_MS
-        : CACHE_IDLE_GAP_MS;
-    if (current.ms - previous.ms < ttl) continue;
-    const tokens = current.call.tokens.cacheWrite5mTokens + current.call.tokens.cacheWrite1hTokens;
-    if (tokens <= 0) continue;
-    // A rewrite means the prefix was paid for again instead of read back: a
-    // healthy call after a gap reads the old prefix and writes only the new
-    // tail, so require the write to outweigh the read.
-    if (current.call.tokens.cacheReadTokens >= tokens) continue;
-    rewriteCount += 1;
-    rewriteTokens += tokens;
-    firstRewriteTurn ??= current.turnIndex;
-  }
-  if (rewriteCount > 0) {
+  // The same rewrites the index counts as cache waste, subagents included, so
+  // this page and Insights cannot tell two stories about one session.
+  const waste = analysis.cacheWaste;
+  const extra = (cost: number) =>
+    cost > 0 ? `, about ${formatUSD(cost)} more than reading them back` : "";
+  if (waste.idleRewrites > 0) {
+    const n = waste.idleRewrites;
     diagnostics.push({
       code: "idle-cache-rewrite",
-      severity: rewriteCount >= 2 ? "warning" : "info",
+      severity: n >= 2 ? "warning" : "info",
       title: "Idle gaps were followed by cache rewrites",
-      evidence: `${rewriteCount} call${rewriteCount === 1 ? "" : "s"} after an idle gap longer than the prompt-cache TTL (5 minutes, or 1 hour for 1-hour writes) re-wrote ${rewriteTokens.toLocaleString()} cache tokens instead of reading them back.`,
+      evidence: `${n} call${n === 1 ? "" : "s"} after an idle gap longer than the prompt-cache TTL (5 minutes, or 1 hour for 1-hour writes) re-wrote ${waste.idleRewriteTokens.toLocaleString()} already cached tokens${extra(waste.idleRewriteCost)}.`,
       action:
         "Finish related turns together when practical, or start fresh after a long task switch.",
-      turnIndex: firstRewriteTurn,
+      turnIndex: analysis.turns.find((t) => t.apiCalls.some((c) => c.cacheRewrite?.idle))?.index,
+    });
+  }
+
+  if (waste.switchRewrites > 0) {
+    const n = waste.switchRewrites;
+    diagnostics.push({
+      code: "model-switch-cache-rewrite",
+      severity: n >= 2 ? "warning" : "info",
+      title: "Going back to an earlier model re-wrote its cache",
+      evidence: `${n} call${n === 1 ? "" : "s"} returned to a model (or speed) whose prompt cache had expired while another one was in use, and re-wrote ${waste.switchRewriteTokens.toLocaleString()} already cached tokens${extra(waste.switchRewriteCost)}.`,
+      action:
+        "Every model has its own cache. Stay on one through a long session, or give the other model's part to a subagent or a separate session.",
+      turnIndex: analysis.turns.find((t) => t.apiCalls.some((c) => c.cacheRewrite?.switched))
+        ?.index,
+    });
+  }
+
+  const cold = waste.rewrites - waste.idleRewrites - waste.switchRewrites;
+  const coldCost = waste.rewriteCost - waste.idleRewriteCost - waste.switchRewriteCost;
+  const run = waste.worstRun;
+  if (
+    run &&
+    (run.calls >= REWRITE_RUN_MIN ||
+      coldCost >= Math.max(REWRITE_MIN_COST, analysis.totals.cost.total * REWRITE_COST_SHARE))
+  ) {
+    const where = run.turnIndex === undefined ? "" : `, starting in turn ${run.turnIndex + 1},`;
+    const written =
+      run.writeCost > 0 ? ` Their cache writes came to ${formatUSD(run.writeCost)}.` : "";
+    const rest =
+      cold > run.calls
+        ? ` The whole session had ${cold} such calls${coldCost > 0 ? ` (about ${formatUSD(coldCost)} extra)` : ""}.`
+        : "";
+    diagnostics.push({
+      code: "sustained-cache-rewrite",
+      severity: "warning",
+      title: "The cache was rewritten without an idle gap",
+      evidence: `${run.calls} call${run.calls === 1 ? "" : "s in a row"}${where} re-wrote ${run.tokens.toLocaleString()} already cached tokens${extra(run.cost)}.${written}${rest}`,
+      action:
+        "Something at the start of the prompt changed between calls. Check for tools or MCP servers that connect and disconnect, a CLAUDE.md edited mid-session, or a proxy that rewrites requests.",
+      turnIndex: run.turnIndex,
     });
   }
 
@@ -288,10 +284,10 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
       diagnostics.push({
         code: "turn-cost-concentration",
         severity: "info",
-        title: "Most spend landed in one turn",
+        title: "One turn holds most of the cost",
         evidence: `Turn ${expensive.index + 1} accounted for ${pct(share)} of session cost.`,
         action:
-          "Inspect that turn before optimizing the whole workflow; its model, context, or subagents dominate spend.",
+          "Inspect that turn before optimizing the whole workflow; its model, context, or subagents account for most of it.",
         turnIndex: expensive.index,
       });
     }

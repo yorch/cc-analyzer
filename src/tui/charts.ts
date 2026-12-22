@@ -15,6 +15,8 @@ export {
   type Granularity,
   metricValue,
   type SeriesPoint,
+  seriesAverage,
+  seriesTotal,
   weeklySeries,
 } from "../core/stats-types.ts";
 

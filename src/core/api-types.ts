@@ -5,6 +5,8 @@
 
 import type { CostBasis } from "./cost-framing.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
+import type { ReadOnlyReason } from "./read-only.ts";
+import type { SignalReport, SignalSession } from "./session-signals.ts";
 import type {
   AnalyticsRollup,
   CacheSummary,
@@ -48,6 +50,9 @@ export interface IndexedProject {
    *  projects from different roots apart in a list. '' = an alias group that
    *  spans several roots. */
   claudeDir: string;
+  /** What to call `claudeDir` when it is an archived root, whose path is only
+   *  ids: "desk: work/.claude". */
+  rootName?: string | null;
   sessions: number;
   cost: number;
   ioTokens: number;
@@ -74,6 +79,8 @@ export interface IndexedSession extends TokenSplit {
 /** A session row that also carries its project path, for cross-project listings. */
 export interface SessionWithProject extends IndexedSession {
   projectPath: string | null;
+  /** The Claude root its project lives under. Absent for an unindexed session. */
+  claudeDir?: string;
 }
 
 export interface InsightsResponse {
@@ -81,8 +88,22 @@ export interface InsightsResponse {
   projects: ProjectCacheRow[];
   ttl: CacheTtlSplit;
   idleBuckets: IdleCacheBucket[];
-  /** Ranked portfolio findings from the bun-free rules engine, warnings first. */
+  /** Ranked portfolio findings from the bun-free rules engine, warnings first,
+   *  each with the first few sessions behind it. Worded for `costBasis`. */
   diagnostics: PortfolioDiagnostic[];
+  costBasis: CostBasis;
+}
+
+/** `/api/session-signals`: the sessions ranked by one signal. */
+export interface SessionSignalsResponse extends Omit<SignalReport, "rows"> {
+  rows: (SignalSession & { ref: string })[];
+  costBasis: CostBasis;
+}
+
+/** `/api/sessions/resolve`: every indexed session a typed id or path can mean.
+ *  One is a match to open; several are copies to choose from. */
+export interface SessionResolveResponse {
+  sessions: (SessionWithProject & { ref: string })[];
 }
 export interface TrendsResponse {
   daily: DayRow[];
@@ -111,6 +132,11 @@ export interface PrefsResponse {
   costBasis: CostBasis;
   /** Persisted default model for "Analyze with Claude Code". */
   analysisModel: string;
+  /** Set when this request may not save settings, start a Claude run or export in
+   *  bulk; absent with full access. See `readOnlyText`. */
+  readOnly?: ReadOnlyReason;
+  /** Port `serve` listens on, for the instructions that go with `readOnly`. */
+  port?: number;
 }
 
 /** Server-computed session insights riding on `/api/sessions/:id`: the

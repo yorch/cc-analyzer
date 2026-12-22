@@ -19,6 +19,8 @@ export function viewPath(routeName: string): string {
       return "/tools";
     case "projects":
       return "/projects";
+    case "sessions":
+      return "/sessions";
     case "project":
       return "/project";
     case "session":

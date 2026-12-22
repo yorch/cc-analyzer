@@ -9,22 +9,29 @@
  *
  * Allowlist-minded: the redactor is a generic deep walk, not a list of fields
  * to blank. Numbers, booleans and structure survive; a *string* survives only
- * when its key is in `REDACT_KEPT_STRING_KEYS` (tool names, model ids,
- * timestamps, enum-like fields); a record's *keys* survive only for the
- * records in `REDACT_KEPT_RECORD_KEYS` (model ids, tool names, stop reasons,
- * permission modes). Everything else — including a string field added to
- * `SessionAnalysis` next year — is replaced by `REDACTED`. Records whose keys
- * are command text (`bashCommands`…) are emptied; skill names are anonymized
- * (`skill-1`, …) because they are user-authored config.
+ * when its key has a rule, and the rule decides on the value, not on trust in
+ * the key. Everything else — including a string field added to
+ * `SessionAnalysis` next year — is replaced by `REDACTED`.
  *
- * A new *record-typed* field whose keys are free text must be added to
- * `REDACT_DROPPED_KEYS` (or the anonymized set); the canary test in
- * `test/core/redact.test.ts` fails if a fixture string survives anywhere
- * outside the lists below.
+ * Names people chose become numbered ones that hold within one document:
+ * `skill-1`, `mcp-server-1`, `agent-1`, `tool-1`, `model-1`. Two names never
+ * share a number, so no row of a table is lost. What Claude Code or Anthropic
+ * named stays readable (`BUILTIN_TOOLS`, `isPublicModel()`). The same rules
+ * (`toolName`, `modelName`, …) serve a session, a bundle and the weekly digest:
+ * a kind of name that is private in one is private in all.
+ *
+ * Records are the exception to look out for, because their *keys* can be text:
+ * a record keyed by names goes in `RECORD_RULES`, one keyed by commands or paths
+ * in `REDACT_DROPPED_KEYS`. The canary tests in `test/core/redact.test.ts` fail
+ * if a planted string survives anywhere, and do not compile if `SessionAnalysis`
+ * gains a record they do not know.
  */
 
 import type { SessionAnalysis } from "./analyze.ts";
 import type { CostBasis } from "./cost-framing.ts";
+import type { WeeklyDigest } from "./digest.ts";
+import { buildPortfolioDiagnostics, type PortfolioSignals } from "./portfolio-diagnostics.ts";
+import type { PricingTable } from "./pricing.ts";
 import type { SessionHealthReport } from "./session-health.ts";
 import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
 import type { TranscriptItem } from "./transcript.ts";
@@ -35,48 +42,6 @@ export const REDACTED = "[redacted]";
 export const TRANSCRIPT_MAX_ITEMS = 600;
 export const TRANSCRIPT_MAX_BODY_CHARS = 2000;
 
-/**
- * Keys whose string values are tool/model/enum/timestamp identifiers — not
- * session text. Arrays of strings under these keys are kept too (`models`,
- * `versions`, `subagents`).
- */
-export const REDACT_KEPT_STRING_KEYS: ReadonlySet<string> = new Set([
-  "sessionId",
-  "model",
-  "models",
-  "tool",
-  "kind",
-  "label",
-  "status",
-  "role",
-  "stopReason",
-  "trigger",
-  "timestamp",
-  "startTime",
-  "endTime",
-  "permissionMode",
-  "subagentType",
-  "subagents",
-  "versions",
-  "quality",
-]);
-
-/**
- * Records whose KEYS are identifiers (model ids, tool names, enums). Keys of
- * objects are preserved by the walk (typed objects have fixed keys); this list
- * names the identifier-keyed records so the canary test can tell them apart
- * from free-text-keyed ones, which must be in `REDACT_DROPPED_KEYS`.
- */
-export const REDACT_KEPT_RECORD_KEYS: ReadonlySet<string> = new Set([
-  "models",
-  "tools",
-  "toolErrors",
-  "toolCounts",
-  "retriesByTool",
-  "stopReasons",
-  "permissionModes",
-]);
-
 /** Records keyed by free text (command heads, file paths…): emptied wholesale. */
 export const REDACT_DROPPED_KEYS: ReadonlySet<string> = new Set([
   "bashCommands",
@@ -84,14 +49,6 @@ export const REDACT_DROPPED_KEYS: ReadonlySet<string> = new Set([
   "commandHeads",
   "commandHeadErrors",
   "rereadCounts",
-]);
-
-/** Records keyed by user-authored skill names: keys become `skill-N`. */
-const SKILL_RECORD_KEYS: ReadonlySet<string> = new Set([
-  "skills",
-  "skillErrors",
-  "skillTurnCosts",
-  "slashCommands",
 ]);
 
 /** Object keys removed outright (full tool input/result bodies). */
@@ -119,6 +76,50 @@ export const BUILTIN_AGENT_TYPES: ReadonlySet<string> = new Set([
   "Glob",
 ]);
 
+/** Tools Claude Code itself ships. Any other name was chosen by someone. */
+const BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  ...["Agent", "AgentOutputTool", "Artifact", "AskUserQuestion", "Bash", "BashOutput", "Config"],
+  ...["CronCreate", "CronDelete", "CronList", "Edit", "EnterPlanMode", "EnterWorktree"],
+  ...["ExitPlanMode", "ExitWorktree", "Glob", "Grep", "KillBash", "KillShell", "LS", "LSP"],
+  ...["ListMcpResourcesTool", "ListPlugins", "ListSkills", "Monitor", "MultiEdit", "NotebookEdit"],
+  ...["NotebookRead", "PowerShell", "PushNotification", "REPL", "Read", "ReadMcpResourceDirTool"],
+  ...["ReadMcpResourceTool", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SearchPlugins"],
+  ...["SearchSkills", "SendMessage", "SendUserFile", "SendUserMessage", "Skill", "SlashCommand"],
+  ...["StructuredOutput", "SubagentHandback", "SuggestPluginInstall", "Task", "TaskCreate"],
+  ...["TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TeamCreate", "TeamDelete"],
+  ...["TodoRead", "TodoWrite", "ToolSearch", "WaitForMcpServers", "WebFetch", "WebSearch"],
+  ...["Workflow", "Write"],
+]);
+
+/** Step and transcript labels that are our own words; any other label is a tool's name. */
+const FIXED_LABELS: ReadonlySet<string> = new Set([
+  ...["You", "Assistant", "thinking", "result", "result (error)", "tool"],
+  ...["Compaction summary", "Task notification", "Agent message", "Command output"],
+  "Local command",
+]);
+
+/**
+ * A model id as Anthropic, Bedrock and Vertex publish them. Strict on purpose:
+ * an id is a free-text setting, so whatever stands before or after the published
+ * part (an account, a deployment, a gateway's own alias) was chosen by someone.
+ */
+const CLAUDE_MODEL =
+  /^(?:(?:(?:us|eu|apac|au|jp|global|us-gov)\.)?anthropic[./])?claude-(?:(?:\d{1,2}(?:[-.]\d{1,2})?-)?(?:opus|sonnet|haiku|instant|fable|mythos)(?:-\d{1,2}(?:[-.]\d{1,2})?)?|\d(?:\.\d)?)(?:-preview|-latest)?(?:-v\d{1,2})?(?:[-@]20\d{6}|@latest|@default)?(?:-v\d{1,2}(?::\d{1,2})?)?(?:\[\d{1,2}[km]\])?$/i;
+
+/** What stands where a call names no real model: Claude Code's error stubs, ours. */
+const NO_MODEL: ReadonlySet<string> = new Set(["", "<synthetic>", "(unknown)"]);
+
+/** Is this id public knowledge: a published Claude id, or one the price list has? */
+export function isPublicModel(id: string, pricing: PricingTable = {}): boolean {
+  return (
+    NO_MODEL.has(id) ||
+    CLAUDE_MODEL.test(id) ||
+    // `hasOwn`: "constructor" is not in the price list.
+    Object.hasOwn(pricing, id) ||
+    Object.hasOwn(pricing, `anthropic/${id}`)
+  );
+}
+
 /** Compaction triggers Claude Code writes. */
 export const KNOWN_COMPACT_TRIGGERS: ReadonlySet<string> = new Set(["auto", "manual"]);
 /** Anthropic API stop reasons. */
@@ -140,175 +141,209 @@ export const KNOWN_PERMISSION_MODES: ReadonlySet<string> = new Set([
   "dontAsk",
 ]);
 
-/** Enum-ish string keys validated against a known-values set (else REDACTED). */
-const ENUM_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
-  trigger: KNOWN_COMPACT_TRIGGERS,
-  stopReason: KNOWN_STOP_REASONS,
-  permissionMode: KNOWN_PERMISSION_MODES,
-};
-/** Records keyed by enum values: key validated like the string form. */
-const ENUM_RECORD_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
-  stopReasons: KNOWN_STOP_REASONS,
-  permissionModes: KNOWN_PERMISSION_MODES,
-};
-/** Records keyed by tool names (MCP server segment is anonymized). */
-const TOOL_RECORD_KEYS: ReadonlySet<string> = new Set([
-  "tools",
-  "toolErrors",
-  "toolCounts",
-  "retriesByTool",
-]);
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]{1,20})?$/;
+/** A month, a day or an ISO timestamp. */
+const DATE_PATTERN = /^\d{4}-\d\d(-\d\d([T ]\d\d:\d\d[\d:.]*(Z|[+-]\d\d:?\d\d)?)?)?$/;
 const MCP_TOOL = /^mcp__(.+?)__(.+)$/;
 
-/** Stable anonymization of user-authored names within one redaction pass. */
-interface Names {
-  skills: Map<string, string>;
-  mcp: Map<string, string>;
-  agents: Map<string, string>;
+/** Kinds of private names, with how the numbered stand-in starts. */
+const PREFIXES = {
+  skills: "skill-",
+  mcp: "mcp-server-",
+  agents: "agent-",
+  tools: "tool-",
+  models: "model-",
+  files: "file-",
+  // Names a sentence uses.
+  projects: "Project ",
+  roots: "Root ",
+} as const;
+type NameKind = keyof typeof PREFIXES;
+
+/** The stand-ins handed out so far in one document. */
+type Names = Record<NameKind, Map<string, string>> & { pricing?: PricingTable };
+
+/**
+ * Model names of one shared document. A bundle passes the same one to every file
+ * in it, so `model-1` in a CSV is `model-1` in each session.
+ */
+export type ModelNames = Pick<Names, "models" | "pricing">;
+
+/** @param ids models known beforehand, numbered in alphabetical order. */
+export function modelNames(pricing?: PricingTable, ids: Iterable<string> = []): ModelNames {
+  const names: ModelNames = { pricing, models: new Map() };
+  for (const id of [...new Set(ids)].sort()) redactModel(id, names);
+  return names;
 }
 
-function emptyNames(): Names {
-  return { skills: new Map(), mcp: new Map(), agents: new Map() };
+function emptyNames(models: ModelNames = modelNames()): Names {
+  return {
+    skills: new Map(),
+    mcp: new Map(),
+    agents: new Map(),
+    tools: new Map(),
+    files: new Map(),
+    projects: new Map(),
+    roots: new Map(),
+    ...models,
+  };
 }
 
-function alias(map: Map<string, string>, name: string, prefix: string): string {
+function alias(names: Pick<Names, NameKind>, kind: NameKind, name: string): string {
+  const map = names[kind];
   let v = map.get(name);
   if (v === undefined) {
-    v = `${prefix}-${map.size + 1}`;
+    v = `${PREFIXES[kind]}${map.size + 1}`;
     map.set(name, v);
   }
   return v;
 }
 
-/** `mcp__<server>__<tool>` -> `mcp__mcp-server-N__<tool>`; other names unchanged. */
-function anonTool(name: string, names: Names): string {
-  const m = MCP_TOOL.exec(name);
-  if (!m) return name;
-  return `mcp__${alias(names.mcp, m[1] as string, "mcp-server")}__${m[2]}`;
+/** The id itself when it is public, else its `model-N`. */
+export function redactModel(id: string, names: ModelNames): string {
+  return isPublicModel(id, names.pricing) ? id : alias(names as Names, "models", id);
 }
 
-function anonAgent(name: string, names: Names): string {
-  return BUILTIN_AGENT_TYPES.has(name) ? name : alias(names.agents, name, "agent");
+/** Both halves of `mcp__<server>__<tool>` are private; the shape stays, so it
+ *  still reads as an MCP tool. */
+function toolName(name: string, names: Names): string {
+  if (BUILTIN_TOOLS.has(name)) return name;
+  const server = MCP_TOOL.exec(name)?.[1];
+  const tool = alias(names, "tools", name);
+  return server === undefined ? tool : `mcp__${alias(names, "mcp", server)}__${tool}`;
 }
 
-function safeString(value: string, key: string, names: Names): string {
-  const enumSet = ENUM_KEYS[key];
-  if (enumSet) return enumSet.has(value) ? value : REDACTED;
-  if (key === "version" || key === "versions")
-    return VERSION_PATTERN.test(value) ? value : REDACTED;
-  if (key === "subagentType" || key === "subagents") return anonAgent(value, names);
-  return anonTool(value, names);
-}
+type Rule = (value: string, names: Names) => string;
+const keep: Rule = (value) => value;
+const matching =
+  (pattern: RegExp): Rule =>
+  (value) =>
+    pattern.test(value) ? value : REDACTED;
+const oneOf =
+  (known: ReadonlySet<string>): Rule =>
+  (value) =>
+    known.has(value) ? value : REDACTED;
+const date = matching(DATE_PATTERN);
+const version = matching(VERSION_PATTERN);
+const agentName: Rule = (v, names) => (BUILTIN_AGENT_TYPES.has(v) ? v : alias(names, "agents", v));
+const skillName: Rule = (v, names) => alias(names, "skills", v);
 
+/** String keys (of session data) whose value is kept as it is: the session's id
+ *  and words from fixed vocabularies in our own code. */
+export const REDACT_VERBATIM_KEYS = ["sessionId", "kind", "status", "role", "quality"] as const;
+
+/** What happens to a string, by its key. Strings in an array go by the array's key. */
+const SESSION_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  ...REDACT_VERBATIM_KEYS.map((key) => [key, keep] as const),
+  ["model", redactModel],
+  ["models", redactModel],
+  ["bestModel", redactModel],
+  ["tool", toolName],
+  ["label", (v, names) => (FIXED_LABELS.has(v) ? v : toolName(v, names))],
+  ["subagentType", agentName],
+  ["subagents", agentName],
+  ["version", version],
+  ["versions", version],
+  ["timestamp", date],
+  ["startTime", date],
+  ["endTime", date],
+  ["day", date],
+  ["trigger", oneOf(KNOWN_COMPACT_TRIGGERS)],
+  ["stopReason", oneOf(KNOWN_STOP_REASONS)],
+  ["permissionMode", oneOf(KNOWN_PERMISSION_MODES)],
+]);
+
+/** Records whose keys are names or enum values, by the record's key. */
+const RECORD_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  ["models", redactModel],
+  ["tools", toolName],
+  ["toolErrors", toolName],
+  ["toolCounts", toolName],
+  ["retriesByTool", toolName],
+  ["stopReasons", oneOf(KNOWN_STOP_REASONS)],
+  ["permissionModes", oneOf(KNOWN_PERMISSION_MODES)],
+  ["skills", skillName],
+  ["skillErrors", skillName],
+  ["skillTurnCosts", skillName],
+  ["slashCommands", skillName],
+]);
+
+/** Several unknown enum values share the key `REDACTED`: their counts add up. */
 function addTo(out: Record<string, unknown>, k: string, v: unknown): void {
   const prev = out[k];
   out[k] = typeof prev === "number" && typeof v === "number" ? prev + v : v;
 }
 
-function scrub(
-  value: unknown,
-  key: string,
-  names: Names,
-  safe: ReadonlySet<string> = REDACT_KEPT_STRING_KEYS,
-): unknown {
-  if (typeof value === "string") return safe.has(key) ? safeString(value, key, names) : REDACTED;
-  if (Array.isArray(value)) return value.map((v) => scrub(v, key, names, safe));
+function scrub(value: unknown, key: string, names: Names, rules = SESSION_RULES): unknown {
+  if (typeof value === "string") return rules.get(key)?.(value, names) ?? REDACTED;
+  if (Array.isArray(value)) return value.map((v) => scrub(v, key, names, rules));
   if (!isPlainObject(value)) return value; // number | boolean | null | undefined
   if (REDACT_DROPPED_KEYS.has(key)) return {};
   const out: Record<string, unknown> = {};
-  if (SKILL_RECORD_KEYS.has(key)) {
-    for (const [k, v] of Object.entries(value)) {
-      out[names.skills.get(k) ?? "skill-?"] = scrub(v, k, names, safe);
-    }
-    return out;
-  }
+  const keyRule = RECORD_RULES.get(key);
   for (const [k, v] of Object.entries(value)) {
-    if (OMITTED_KEYS.has(k)) continue;
-    const enumSet = ENUM_RECORD_KEYS[key];
-    let outKey = k;
-    if (enumSet) outKey = enumSet.has(k) ? k : REDACTED;
-    else if (TOOL_RECORD_KEYS.has(key)) outKey = anonTool(k, names);
-    addTo(out, outKey, scrub(v, k, names, safe));
+    // The key of an entry in such a record is a name, never a field: a skill
+    // called "commandHeads" must not have its value read by the field's rule.
+    if (keyRule) addTo(out, keyRule(k, names), scrub(v, "", names, rules));
+    else if (!OMITTED_KEYS.has(k)) out[k] = scrub(v, k, names, rules);
   }
   return out;
 }
 
-/** Collect MCP server / agent names so aliases are numbered deterministically. */
-function collectNames(value: unknown, key: string, mcp: Set<string>, agents: Set<string>): void {
-  if (typeof value === "string") {
-    const m = MCP_TOOL.exec(value);
-    if (m) mcp.add(m[1] as string);
-    if (key === "subagentType" || key === "subagents") agents.add(value);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const v of value) collectNames(v, key, mcp, agents);
-    return;
-  }
-  if (!isPlainObject(value)) return;
-  for (const [k, v] of Object.entries(value)) {
-    const m = MCP_TOOL.exec(k);
-    if (m && TOOL_RECORD_KEYS.has(key)) mcp.add(m[1] as string);
-    collectNames(v, k, mcp, agents);
-  }
-}
-
 /**
- * Deep-cloned copy of `analysis` safe to share: numeric metrics, structure,
- * tool names, model ids and timestamps survive; every free-text, path,
- * command, branch, title, prompt, summary and result field is replaced by
- * `REDACTED`. User-authored config names are anonymized: skills (`skill-N`),
- * MCP servers inside tool names (`mcp__mcp-server-N__tool`) and custom
- * subagent types (`agent-N`; built-ins stay). Enum-ish strings (compaction
- * trigger, stop reason, permission mode, version) survive only when they match
- * known values. Arrays of redacted strings keep their length. The input is
- * never mutated.
+ * The names in one session, numbered alphabetically. Found by a trial run of the
+ * redaction itself, so a name cannot be known to one and missed by the other.
+ * Deterministic, so two redactions of one session agree.
  */
-export function redactAnalysis(analysis: SessionAnalysis): SessionAnalysis {
-  const names = namesOf(analysis);
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(analysis as unknown as Record<string, unknown>)) {
-    out[k] = scrub(v, k, names);
-  }
-  return out as unknown as SessionAnalysis;
-}
-
-/** The alias map for one session. Deterministic, so the redacted analysis and
- *  the redacted transcript of one export name the same server the same way. */
-function namesOf(analysis: SessionAnalysis): Names {
-  const skillSet = new Set<string>();
-  for (const k of SKILL_RECORD_KEYS) {
-    const rec = (analysis as unknown as Record<string, unknown>)[k];
-    if (isPlainObject(rec)) for (const n of Object.keys(rec)) skillSet.add(n);
-  }
-  const mcpSet = new Set<string>();
-  const agentSet = new Set<string>();
-  collectNames(analysis, "", mcpSet, agentSet);
-  const names = emptyNames();
-  names.skills = new Map(
-    [...skillSet].sort().map((n, i) => [n, `skill-${i + 1}`] as [string, string]),
-  );
-  for (const n of [...mcpSet].sort()) alias(names.mcp, n, "mcp-server");
-  for (const n of [...agentSet].filter((x) => !BUILTIN_AGENT_TYPES.has(x)).sort())
-    alias(names.agents, n, "agent");
+function namesOf(analysis: SessionAnalysis, models: ModelNames): Names {
+  const found = emptyNames(modelNames(models.pricing));
+  scrub(analysis, "", found);
+  const names = emptyNames(models);
+  for (const kind of Object.keys(PREFIXES) as NameKind[])
+    for (const name of [...found[kind].keys()].sort()) alias(names, kind, name);
   return names;
 }
 
-/** Extra string keys that are dates / model ids / enums in portfolio aggregates. */
-const AGGREGATE_SAFE_KEYS: ReadonlySet<string> = new Set([
-  ...REDACT_KEPT_STRING_KEYS,
-  "firstDay",
-  "lastDay",
-  "day",
-  "month",
-  "prevMonth",
-  "week",
-  "session_id",
-  "start_time",
-  "end_time",
-  "mode",
-  "reason",
+/** The parts of a session export that hold text. */
+export interface SessionParts {
+  analysis: SessionAnalysis;
+  whatIf?: WhatIfRepricing;
+  transcript?: readonly TranscriptItem[];
+}
+
+/**
+ * Deep-cloned copy of `parts` safe to share, all with the same numbered names.
+ * Numeric metrics, structure and timestamps survive; every free-text, path,
+ * command, branch, title, prompt, summary and result field becomes `REDACTED`.
+ * Arrays of redacted strings keep their length. The input is never mutated.
+ */
+export function redactSession<T extends SessionParts>(
+  parts: T,
+  models: ModelNames = modelNames(),
+): T {
+  return scrub(parts, "", namesOf(parts.analysis, models)) as T;
+}
+
+/** `redactSession` for the analysis alone. */
+export function redactAnalysis(analysis: SessionAnalysis, models?: ModelNames): SessionAnalysis {
+  return redactSession({ analysis }, models).analysis;
+}
+
+/** Rows of the index and of the portfolio rollups. */
+const AGGREGATE_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  ...SESSION_RULES,
+  // Histogram buckets ("2-5"), ours.
+  ["label", keep],
+  ["session_id", keep],
+  ["start_time", date],
+  ["end_time", date],
+  ["firstDay", date],
+  ["lastDay", date],
+  ["month", date],
+  ["prevMonth", date],
+  ["week", date],
+  ["mode", oneOf(KNOWN_PERMISSION_MODES)],
+  ["reason", oneOf(KNOWN_STOP_REASONS)],
 ]);
 
 /**
@@ -317,8 +352,83 @@ const AGGREGATE_SAFE_KEYS: ReadonlySet<string> = new Set([
  * heads, skill names) becomes `REDACTED`. Callers should still pick the
  * sections they emit — this is the safety net, not the selection.
  */
-export function redactAggregate<T>(value: T): T {
-  return scrub(value, "", emptyNames(), AGGREGATE_SAFE_KEYS) as T;
+export function redactAggregate<T>(value: T, models?: ModelNames): T {
+  return scrub(value, "", emptyNames(models), AGGREGATE_RULES) as T;
+}
+
+/** String keys of the weekly digest and its insight signals. */
+const DIGEST_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  ["start", date],
+  ["end", date],
+  ["today", date],
+  ["week", date],
+  // Fixed vocabularies in our own code.
+  ["bucket", keep],
+  ["severity", keep],
+  ["code", keep],
+  ["costBasis", keep],
+  ["model", redactModel],
+  ["bestModel", redactModel],
+  ["tool", toolName],
+  ["version", version],
+  ["file", (v, names) => alias(names, "files", v)],
+  // '' is an alias group that spans several roots, not a name.
+  ["claudeDir", (v, names) => (v === "" ? "" : alias(names, "roots", v))],
+]);
+
+/** The digest counterpart of `scrub`: every string is looked up by its key, and
+ *  one with no rule becomes `REDACTED`. */
+function scrubDigest(value: unknown, key: string, names: Names): unknown {
+  if (typeof value === "string") return DIGEST_RULES.get(key)?.(value, names) ?? REDACTED;
+  if (Array.isArray(value)) return value.map((v) => scrubDigest(v, key, names));
+  if (!isPlainObject(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = scrubDigest(v, k, names);
+  if (typeof value.projectId === "string") {
+    // The alias is what every renderer shows; the id and the path only name it.
+    const name = alias(names, "projects", value.projectId);
+    out.projectId = name;
+    out.projectAlias = name;
+    if ("projectPath" in value) out.projectPath = null;
+  }
+  if (key === "skills" && typeof value.name === "string") out.name = skillName(value.name, names);
+  if (key === "findings" && typeof value.subject === "string") {
+    // A setup-audit finding: its texts quote names, its code says what it is.
+    if (value.code === "unused-mcp-server") out.subject = alias(names, "mcp", value.subject);
+    out.title = value.code;
+  }
+  return out;
+}
+
+/**
+ * The shareable form of a weekly digest: spend, counts, dates and public
+ * model names stay; projects, data directories, skills, tools, MCP servers and
+ * files become pseudonyms that are stable within this one document.
+ *
+ * The findings are free text that quotes such names, so they are not edited:
+ * the rules run again over redacted `signals`, which leaves nothing private for
+ * any of them to quote, however their wording changes.
+ */
+export function redactDigest(
+  digest: WeeklyDigest,
+  signals: PortfolioSignals,
+  pricing?: PricingTable,
+): WeeklyDigest {
+  const names = emptyNames(modelNames(pricing));
+  // `knownLabels` names every indexed project and serves no purpose once the
+  // names are unique by construction.
+  const { insights: _insights, knownLabels: _known, ...period } = digest;
+  const redacted = scrubDigest(period, "", names) as Omit<WeeklyDigest, "insights">;
+  return {
+    ...redacted,
+    // What a finding points at (sessions, project ids) leads nowhere outside this
+    // computer, and could only name things.
+    insights: buildPortfolioDiagnostics(
+      scrubDigest(signals, "", names) as PortfolioSignals,
+      digest.costBasis,
+    ).map(({ evidenceTargets: _targets, ...finding }) => finding),
+    redacted: true,
+  };
 }
 
 /** Cap a transcript at the shared item/body limits (never mutates the input). */
@@ -328,21 +438,10 @@ export function capTranscript(items: readonly TranscriptItem[]): TranscriptItem[
     .map((t) => ({ ...t, body: t.body.slice(0, TRANSCRIPT_MAX_BODY_CHARS) }));
 }
 
-/**
- * Transcript with every body blanked. Labels are fixed words or raw tool names,
- * and an MCP tool name carries its server's: those are anonymized with the same
- * aliases `redactAnalysis(analysis)` hands out.
- */
-export function redactTranscript(
-  items: readonly TranscriptItem[],
-  analysis: SessionAnalysis,
-): TranscriptItem[] {
-  const names = namesOf(analysis);
-  return items.map((t) => ({ ...t, label: anonTool(t.label, names), body: REDACTED }));
-}
-
 export interface SessionJsonPayloadOptions {
   redact?: boolean;
+  /** Names of private models when redacting (`modelNames`). */
+  models?: ModelNames;
   includeTranscript?: boolean;
   /** Raw (uncapped) transcript; the builder caps and, when redacting, blanks it. */
   transcript?: readonly TranscriptItem[];
@@ -362,19 +461,24 @@ export function buildSessionJsonPayload(
   analysis: SessionAnalysis,
   opts: SessionJsonPayloadOptions = {},
 ): Record<string, unknown> {
-  const redact = opts.redact === true;
-  const base = redact ? redactAnalysis(analysis) : analysis;
+  const parts: SessionParts = {
+    analysis,
+    whatIf: opts.whatIf,
+    ...(opts.includeTranscript && opts.transcript
+      ? { transcript: capTranscript(opts.transcript) }
+      : {}),
+  };
+  const shown = opts.redact === true ? redactSession(parts, opts.models) : parts;
   const payload: Record<string, unknown> = {
-    ...base,
+    ...shown.analysis,
     parseErrors: opts.parseErrors ?? 0,
     health: opts.health,
-    whatIf: opts.whatIf,
+    whatIf: shown.whatIf,
     rank: opts.rank,
     costBasis: opts.costBasis,
   };
-  if (opts.includeTranscript && opts.transcript) {
-    const capped = capTranscript(opts.transcript);
-    payload.transcript = redact ? redactTranscript(capped, analysis) : capped;
+  if (shown.transcript && opts.transcript) {
+    payload.transcript = shown.transcript;
     // A capped transcript must say so, or the file reads as the whole session.
     payload.transcriptTotal = opts.transcript.length;
     payload.transcriptTruncated =

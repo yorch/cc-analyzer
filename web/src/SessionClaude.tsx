@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText } from "./api.ts";
 import { copyText } from "./clipboard.ts";
+import { shellArg } from "./export-options.ts";
 import { usd } from "./format.ts";
+import { ReadOnlyNote } from "./ReadOnlyNote.tsx";
 import { useAsync } from "./useAsync.ts";
 
 /** One-click model choices for "Analyze with Claude Code". Mirrors
@@ -115,12 +117,13 @@ export function ClaudeRunNotice({ run, onOpen }: { run: ClaudeRun; onOpen: () =>
  * own metrics. Explicitly opt-in — nothing runs until Analyze is clicked, since
  * the run is a real (billable) Claude Code session.
  */
-export function SessionClaude({ run }: { run: ClaudeRun }) {
+export function SessionClaude({ run, id }: { run: ClaudeRun; id: string }) {
   const prefs = useAsync(() => api.prefs(), []);
   const [model, setModel] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
   // Adopt the persisted default once prefs load, before the user picks.
+  const readOnly = prefs.data?.readOnly;
   const defaultModel = prefs.data?.analysisModel ?? "sonnet";
   const selected = model ?? defaultModel;
   const options = MODEL_OPTIONS.includes(selected) ? MODEL_OPTIONS : [selected, ...MODEL_OPTIONS];
@@ -148,7 +151,7 @@ export function SessionClaude({ run }: { run: ClaudeRun }) {
           <select
             value={selected}
             onChange={(event) => onModelChange(event.target.value)}
-            disabled={running}
+            disabled={running || readOnly !== undefined}
           >
             {options.map((m) => (
               <option key={m} value={m}>
@@ -164,6 +167,7 @@ export function SessionClaude({ run }: { run: ClaudeRun }) {
         ) : (
           <button
             type="button"
+            disabled={readOnly !== undefined}
             onClick={() => {
               setCopied(null);
               run.start(selected);
@@ -182,6 +186,13 @@ export function SessionClaude({ run }: { run: ClaudeRun }) {
           {copied}
         </span>
       </div>
+      {readOnly && (
+        <ReadOnlyNote
+          access={{ reason: readOnly, port: prefs.data?.port }}
+          what="Analyze with Claude Code"
+          command={`cc-analyzer analyze ${shellArg(id)} --with-claude`}
+        />
+      )}
       {run.error && (
         <p className="muted" role="alert">
           {run.error}

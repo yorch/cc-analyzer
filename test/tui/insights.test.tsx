@@ -54,7 +54,7 @@ describe("InsightsView", () => {
     );
     await waitForFrame(lastFrame, "/p/leaky");
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("un-amortized"); // header + preview
+    expect(frame).toContain("wasted (est.)"); // header + preview
     expect(frame).toContain("/p/leaky"); // worst offender listed first
     expect(frame).toContain("leaky"); // verdict on the highlighted (leaky) project
     unmount();
@@ -139,22 +139,25 @@ describe("InsightsView", () => {
     // share and the $10 floor of the cache-waste-heavy rule, so a warning
     // finding must appear in the compact header block.
     insert(wasteful, "w-1", "p-waste", "/p/waste", 10_000, 100, 20);
-    const { lastFrame, unmount } = render(
+    const { stdin, lastFrame, unmount } = render(
       <InsightsView
         db={wasteful}
         pricing={samplePricing}
         columns={140}
         pageSize={20}
-        isActive={false}
+        isActive
         onOpenSession={noop}
         onBack={noop}
       />,
     );
-    await waitForFrame(lastFrame, "never amortized");
-    await waitForFrame(lastFrame, "never amortized");
+    await waitForFrame(lastFrame, "was wasted");
+    await waitForFrame(lastFrame, "was wasted");
     const frame = lastFrame() ?? "";
     expect(frame).toContain("! "); // warning glyph
-    expect(frame).toContain("never amortized"); // cache-waste-heavy title
+    expect(frame).toContain("was wasted"); // cache-waste-heavy title
+    // The finding's own text says which project it is about.
+    await writeUntil(stdin, "\u001b[C", lastFrame, "type to filter  2/2");
+    await writeUntil(stdin, "large", lastFrame, "Project: /p/waste");
     unmount();
     wasteful.close();
   });
@@ -202,5 +205,57 @@ describe("InsightsView", () => {
     expect(frame).toContain("claude-haiku-5-5"); // cheapest single model
     unmount();
     priced.close();
+  });
+
+  test("→ lists the findings, ↵ their sessions, ↵ opens one, esc steps back", async () => {
+    const noisy = openDb(":memory:");
+    for (let i = 0; i < 30; i++) {
+      insertSession(noisy, {
+        path: `/r/projects/p/s${i}.jsonl`,
+        title: `session ${i}`,
+        cost_total: i < 3 ? 100 : 1,
+        turns: 10,
+        correction_turns: i === 7 ? 9 : 2,
+      });
+    }
+    const opened: string[] = [];
+    let backs = 0;
+    const { stdin, lastFrame, unmount } = render(
+      <InsightsView
+        db={noisy}
+        pricing={samplePricing}
+        costBasis="subscription"
+        columns={120}
+        pageSize={24}
+        isActive
+        onOpenSession={(path) => opened.push(path)}
+        onBack={() => {
+          backs++;
+        }}
+      />,
+    );
+    // No cache activity here, so the findings open from the empty screen too.
+    await waitForFrame(lastFrame, "No cache activity");
+    await writeUntil(stdin, "\u001b[C", lastFrame, "↵ the sessions behind this");
+    expect(lastFrame()).toContain("most of the usage"); // worded for a flat plan
+    await writeUntil(stdin, "correct", lastFrame, "/ correct");
+    stdin.write("\r");
+    await waitForFrame(lastFrame, "opened by correcting the turn before");
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("67 of 300 turns (22%)");
+    expect(frame).toContain("English-only"); // the mandatory caveat
+    expect(frame).toMatch(/❯\s+9 session 7/);
+    stdin.write("\r");
+    await waitFor(() => opened.length > 0);
+    expect(opened).toEqual(["/r/projects/p/s7.jsonl"]);
+    stdin.write("\u001b");
+    await waitForFrame(lastFrame, "/ correct"); // back on the finding, filter kept
+    stdin.write("\u001b");
+    await waitForFrame(lastFrame, "type to filter");
+    stdin.write("\u001b");
+    await waitForFrame(lastFrame, "No cache activity");
+    expect(backs).toBe(0);
+    unmount();
+    noisy.close();
   });
 });

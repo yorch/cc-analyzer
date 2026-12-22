@@ -15,6 +15,7 @@ import {
   listArchiveRoots,
   listProjectAliases,
   looseArchiveDirectory,
+  missingArchive,
   resolveArchiveMachine,
   setProjectAlias,
   unavailableArchive,
@@ -38,10 +39,10 @@ import {
 } from "../core/claude-roots.ts";
 import { indexErrorMessage, isDamaged, openDb, replaceIfDamaged } from "../core/db.ts";
 import { buildDigestMarkdown, isDayString, withoutRenderAids } from "../core/digest.ts";
-import { buildWeeklyDigest } from "../core/digest-signals.ts";
+import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import {
   findProject,
-  findSessionById,
+  findSessionsById,
   listProjects,
   listSessions,
   listSessionsIn,
@@ -58,9 +59,11 @@ import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
 import { reindex } from "../core/indexer.ts";
 import { scanInventories } from "../core/inventory.ts";
 import { parseSessionTree } from "../core/parser.ts";
+import { indexDbPath } from "../core/paths.ts";
 import { buildPortfolioDiagnostics } from "../core/portfolio-diagnostics.ts";
 import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
 import {
+  archivePathWasUsed,
   getAnalysisModel,
   getArchiveDuringIndex,
   getArchiveMachineLabel,
@@ -68,6 +71,7 @@ import {
   getClaudeDirs,
   getCostBasis,
   readStoredArchiveMachineId,
+  recordArchivePathUsed,
   setArchiveDuringIndex,
   setArchiveMachineLabel,
   setArchivePath,
@@ -76,7 +80,7 @@ import {
 } from "../core/prefs.ts";
 import type { PricingTable } from "../core/pricing.ts";
 import { loadPricing } from "../core/pricing-source.ts";
-import { isPathRef, labelProjects, rootCell } from "../core/project-labels.ts";
+import { isPathRef, labelProjects } from "../core/project-labels.ts";
 import {
   indexedProjectForPath,
   isIndexEmpty,
@@ -93,6 +97,7 @@ import {
 } from "../core/session-export.ts";
 import { inspectSessionHealth, type SessionHealthReport } from "../core/session-health.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
+import { withTopSessions } from "../core/session-signal-query.ts";
 import { buildSetupAudit } from "../core/setup-audit.ts";
 import {
   analyticsRollup,
@@ -161,13 +166,15 @@ Usage:
                                        --md/--html export full markdown/HTML; --out writes to a file
                                        (directory auto-names cc-analyzer-<id>.md/.html/.json);
                                        --include-transcript appends transcript (off by default);
-                                       --redact hides prompt/transcript text for sharing
+                                       --redact makes it shareable: costs, counts, dates,
+                                       session ids, public model and built-in tool names
+                                       stay; other text is hidden, other names numbered
   cc-analyzer doctor <id|path> [--json]
                                        Check session health and recoverability
                                        (exit 0 healthy; 1 warning or damaged; 2 usage error)
   cc-analyzer index [--rebuild|--check]
                                        Build, refresh, or check the session index
-  cc-analyzer archive [show|set <path>|unset|run|index on|off]
+  cc-analyzer archive [show|set <path>|unset|run [--new]|index on|off]
                                        Archive raw session trees in a local Git repo
   cc-analyzer archive machine [set <label>|adopt <id> [--force]|keep]
                                        Show or name this computer in the archive
@@ -177,8 +184,11 @@ Usage:
                                        Portfolio or current-project analytics (needs an index)
   cc-analyzer audit [--json]           Cross-reference your installed setup with observed usage
   cc-analyzer insights [--json]        Ranked, actionable findings across the whole portfolio
-  cc-analyzer report [--week YYYY-MM-DD] [--md|--json]
-                                       Weekly digest: last complete week vs the week before
+  cc-analyzer report [--week YYYY-MM-DD] [--md|--json] [--redact]
+                                       Weekly digest: last complete week vs the week before.
+                                       It names projects, paths and skills; --redact replaces
+                                       them, keeping spend, counts, dates and the names of
+                                       public models and built-in tools
   cc-analyzer export [--project <id|path>] [--session <id|path>]
                                      [--format json,csv,md,html|all] [--out <dir>]
                                      [--redact|--split] [--include-transcript] [--zip]
@@ -186,13 +196,16 @@ Usage:
                                        Export portfolio / project / session data.
                                        Formats are mixable (default json). Folder output;
                                        --zip writes a .zip, --split emits private/ + shareable/.
+                                       --redact keeps the same things as in analyze.
                                        A non-empty --out or an existing .zip is refused;
                                        --force replaces an earlier export there, and
                                        stops if other files are in the way.
   cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>]
-                    [--refresh] [--open]
+                    [--read-only] [--refresh] [--open]
                                        Launch the local web app. --allow-host (repeatable)
-                                       accepts one more host name, e.g. a reverse proxy's
+                                       accepts one more host name, e.g. a reverse proxy's.
+                                       --read-only turns off saving settings, Claude runs
+                                       and bulk export; use it behind any proxy
   cc-analyzer pricing update           Refresh the pricing cache
   cc-analyzer update [--check]         Update to the latest release (or just check)
   cc-analyzer version                  Print the version
@@ -334,8 +347,13 @@ async function cmdArchive(
   action: string | undefined,
   operands: string[],
   force = false,
+  startNew = false,
 ): Promise<number> {
   const operand = operands[0];
+  if (startNew && action !== "run") {
+    console.error("error: --new belongs to `cc-analyzer archive run --new`.");
+    return 2;
+  }
   if (action === undefined || action === "show") {
     console.log(`Archive repository: ${getArchivePath() ?? "(not configured)"}`);
     console.log(`Archive during index: ${getArchiveDuringIndex() ? "on" : "off"}`);
@@ -442,9 +460,18 @@ async function cmdArchive(
     }
     const path = expandPath(operand);
     setArchivePath(path);
+    const missing = await unavailableArchive(path);
+    // A folder that is not there yet is simply a new archive.
+    if (missing && (archivePathWasUsed(path) || missingArchive(path).kind !== "gone")) {
+      console.log(`Archive repository set to ${path}.`);
+      console.error(`warning: ${unavailableArchiveWarning(path)}`);
+      return 0;
+    }
     console.log(
       `Archive repository set to ${path}. Run \`cc-analyzer archive run\` to archive sessions.`,
     );
+    // It holds something already: from here on its absence is not "never created".
+    if (!missing) recordArchivePathUsed(path);
     return 0;
   }
   if (action === "unset") {
@@ -538,6 +565,7 @@ async function cmdArchive(
     try {
       const result = await archiveSessions(claudeRoots(), {
         onWait: printWaiting,
+        startNew,
       });
       console.log(`Archived ${result.copied} changed session(s); ${result.unchanged} unchanged.`);
       if (result.notUpdated > 0) {
@@ -568,7 +596,7 @@ async function cmdArchive(
     }
   }
   console.error(
-    "usage: cc-analyzer archive [show|set <path>|unset|run|index on|off|machine ...|alias ...]",
+    "usage: cc-analyzer archive [show|set <path>|unset|run [--new]|index on|off|machine ...|alias ...]",
   );
   return 2;
 }
@@ -581,7 +609,7 @@ async function allSessionRoots() {
     console.error(`warning: ${unavailableArchiveWarning(unavailable)}`);
     return liveRoots;
   }
-  return [...liveRoots, ...(await listArchiveRoots())];
+  return [...liveRoots, ...(await listArchiveRoots(undefined, liveRoots))];
 }
 
 async function cmdProjects(json: boolean): Promise<number> {
@@ -605,7 +633,13 @@ async function cmdProjects(json: boolean): Promise<number> {
   const rows = await Promise.all(
     projects.map(async (p) => ({
       ...p,
-      ...(await nameProject(p, index, async () => (await listSessionsIn(p))[0])),
+      ...(await nameProject(p, index, async () => {
+        for (const dir of p.dirs) {
+          const [newest] = await listSessionsIn({ ...p, dir });
+          if (newest) return newest;
+        }
+        return undefined;
+      })),
     })),
   );
   if (json) {
@@ -618,6 +652,8 @@ async function cmdProjects(json: boolean): Promise<number> {
           alias: p.alias,
           sessions: p.sessionCount,
           claudeDir: p.root,
+          // Archived roots only: their path is just ids.
+          rootName: p.rootName ?? null,
         })),
       ),
     );
@@ -626,15 +662,15 @@ async function cmdProjects(json: boolean): Promise<number> {
   // Shared decision, table-shaped rendering: a terminal table has room for the
   // full root path in its own column, so it disambiguates there rather than
   // with the suffix the space-constrained surfaces use.
-  const { multiRoot } = labelProjects(
+  // The root column carries `rootLabel`, not the raw path: truncating full paths
+  // renders roots that share a long prefix identically — the synced-machines
+  // case the docs recommend — so the column would disambiguate nothing.
+  const { multiRoot, rootLabel } = labelProjects(
     rows,
     (p) => p.name,
     (p) => p.root,
+    rows.map((p) => ({ label: p.name, root: p.root, rootName: p.rootName })),
   );
-  // The root column carries `rootTag`, not the raw path: truncating full paths
-  // renders roots that share a long prefix identically — the synced-machines
-  // case the docs recommend — so the column would disambiguate nothing.
-  const allRoots = [...new Set(rows.map((p) => p.root))];
   console.log(
     table(
       ["sessions", "project", ...(multiRoot ? ["claude dir"] : []), "id"],
@@ -642,7 +678,7 @@ async function cmdProjects(json: boolean): Promise<number> {
       rows.map((p) => [
         String(p.sessionCount),
         truncate(p.name, multiRoot ? 60 : 80),
-        ...(multiRoot ? [truncate(rootCell(p.root, allRoots), 40)] : []),
+        ...(multiRoot ? [truncate(rootLabel(p.root), 40)] : []),
         ids.get(p.id) ?? p.id,
       ]),
       { align: ["right"] },
@@ -788,7 +824,7 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
         .filter(([, n]) => n.alias === ref || n.path === projectId)
         .map(([d]) => d),
     );
-    const candidates = (await listProjects(roots)).filter((p) => dirs.has(p.dir));
+    const candidates = (await listProjects(roots)).filter((p) => p.dirs.some((d) => dirs.has(d)));
     if (candidates.length === 1) found = { status: "found", project: candidates[0] as ProjectInfo };
     else if (candidates.length > 1) found = { status: "ambiguous", candidates };
   }
@@ -796,7 +832,7 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
     console.error(
       `error: '${projectId}' matches ${found.candidates.length} projects across your Claude ` +
         `directories. Use the full id:\n` +
-        found.candidates.map((p) => `  ${p.id}  (${p.root})`).join("\n"),
+        found.candidates.map((p) => `  ${p.id}  (${p.rootName ?? p.root})`).join("\n"),
     );
     return 2;
   }
@@ -814,17 +850,21 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
     // a same-named project in another root is not related to this one.
     const shadowed = (await scanSessions(roots)).shadowed;
     const winners = new Set<string>();
-    for (const s of await listSessionsIn(found.project)) {
-      for (const path of shadowed.get(s.path) ?? []) winners.add(path);
+    for (const dir of found.project.dirs) {
+      for (const s of await listSessionsIn({ ...found.project, dir })) {
+        for (const path of shadowed.get(s.path) ?? []) winners.add(path);
+      }
     }
     const holders = (await listProjects(roots)).filter(
-      (p) => p.id !== found.project.id && [...winners].some((w) => dirname(w) === p.dir),
+      (p) => p.id !== found.project.id && [...winners].some((w) => p.dirs.includes(dirname(w))),
     );
     if (holders.length > 0) {
       console.error(
         `No sessions to list under '${projectId}': its sessions are shown under the archived ` +
           `copy of this project instead (the copy here is contained in it).\n` +
-          holders.map((p) => `  cc-analyzer sessions ${p.id}  (${p.root})`).join("\n") +
+          holders
+            .map((p) => `  cc-analyzer sessions ${p.id}  (${p.rootName ?? p.root})`)
+            .join("\n") +
           `\nRun \`cc-analyzer projects\` to see both.`,
       );
       return 1;
@@ -887,8 +927,15 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
   if (ref.endsWith(".jsonl") || ref.includes("/")) {
     return (await Bun.file(ref).exists()) ? await sessionSourceAt(ref) : undefined;
   }
-  const found = await findSessionById(ref, await allSessionRoots());
+  const [found, ...copies] = await findSessionsById(ref, await allSessionRoots());
   if (found) {
+    if (copies.length > 0) {
+      const them = copies.length === 1 ? "another copy" : `${copies.length} other copies`;
+      console.error(
+        `note: this id has ${them}; showing ${singleLine(found.path)}. Pass a path to open another:`,
+      );
+      for (const copy of copies) console.error(`  ${singleLine(copy.path)}`);
+    }
     return {
       path: found.path,
       subagentPaths: found.subagentPaths,
@@ -896,14 +943,22 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
       parentExists: found.parentExists,
     };
   }
-  // The web UI writes `<id>~<tag>` when copies of a session share a file name;
-  // only the index can tell those apart.
-  if (!/~[0-9a-f]{8}$/.test(ref)) return undefined;
+  // Two references only the index can resolve, and both are printed by our own
+  // lists: `<id>~<tag>`, written when copies of a session share a file name, and
+  // a session whose main transcript is gone while its subagents' are left.
+  // Without an index neither can exist, and asking must not create one.
+  if (!existsSync(indexDbPath())) return undefined;
   const db = openDb();
   try {
     const path = sessionRowById(db, ref)?.path;
     const source = path === undefined ? undefined : await sessionSourceAt(path);
-    return source?.parentExists ? source : undefined;
+    if (!source || (!source.parentExists && source.subagentPaths.length === 0)) return undefined;
+    if (!source.parentExists) {
+      console.error(
+        "note: the main transcript of this session is gone; this covers what its subagents left.",
+      );
+    }
+    return source;
   } finally {
     db.close();
   }
@@ -997,7 +1052,7 @@ const KNOWN_FLAGS: Record<string, readonly string[]> = {
   stats: ["--current", "--json"],
   audit: ["--json"],
   insights: ["--json"],
-  report: ["--week", "--md", "--json"],
+  report: ["--week", "--md", "--json", "--redact"],
   export: [
     "--project",
     "--session",
@@ -1009,10 +1064,10 @@ const KNOWN_FLAGS: Record<string, readonly string[]> = {
     "--zip",
     "--force",
   ],
-  serve: ["--port", "--host", "--allow-host", "--refresh", "--open"],
+  serve: ["--port", "--host", "--allow-host", "--read-only", "--refresh", "--open"],
   pricing: [],
   update: ["--check"],
-  archive: ["--force"],
+  archive: ["--force", "--new"],
   telemetry: [],
   "cost-basis": [],
   "claude-dir": [],
@@ -1418,6 +1473,12 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
     `Indexed ${result.indexed}, skipped ${result.skipped}, deleted ${result.deleted} ` +
       `(${result.total} sessions) in ${secs}s.`,
   );
+  if (result.regrouped > 0) {
+    console.log(
+      `Updated the project of ${result.regrouped} more session${result.regrouped === 1 ? "" : "s"} ` +
+        "without reading them again (the archive or the Claude directories changed).",
+    );
+  }
   if (result.total === 0 && empty) console.error(`\n${emptyIndexMessage(true)}`);
   return 0;
 }
@@ -1434,6 +1495,16 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
     return 1;
   }
   const projectId = project?.projectId;
+  if (project) {
+    const holding = resolveIndexedProject(db, project.projectPath);
+    if (holding.status === "ambiguous") {
+      const others = holding.candidates.filter((id) => id !== projectId);
+      console.error(
+        `note: ${holding.candidates.length} projects hold ${singleLine(project.projectPath)}; ` +
+          `these numbers are ${projectId} only. Not included: ${others.join(", ")}`,
+      );
+    }
+  }
   // The shared portfolio shape comes from the same builder as /api/stats;
   // the CLI adds its terminal-only extras on top.
   const portfolio = buildPortfolioStats(db, localDayOfMs(Date.now()), { projectId });
@@ -1542,6 +1613,7 @@ function cmdAudit(json: boolean): number {
  * empty index has no signals to diagnose — refuse, like `stats` and `audit`.
  */
 async function cmdInsights(json: boolean): Promise<number> {
+  const costBasis = getCostBasis();
   const db = openDb();
   let diagnostics: ReturnType<typeof buildPortfolioDiagnostics>;
   let known: ReturnType<typeof knownLabelPairs>;
@@ -1556,14 +1628,17 @@ async function cmdInsights(json: boolean): Promise<number> {
     // The what-if signal needs live rates; `loadPricing` serves the cached table
     // (bundled snapshot offline), the same one the index was priced with.
     const { table: pricing } = await loadPricing();
-    diagnostics = buildPortfolioDiagnostics(assemblePortfolioSignals(db, pricing));
+    diagnostics = withTopSessions(
+      db,
+      buildPortfolioDiagnostics(assemblePortfolioSignals(db, pricing), costBasis),
+    );
   } finally {
     db.close();
   }
   console.log(
     json
       ? terminalJson(diagnostics)
-      : renderPortfolioInsights(diagnostics, { color: colorEnabled() }, known),
+      : renderPortfolioInsights(diagnostics, { color: colorEnabled(), costBasis }, known),
   );
   return 0;
 }
@@ -1572,6 +1647,7 @@ async function cmdInsights(json: boolean): Promise<number> {
  * Weekly digest: one week of usage, what changed against the week before, and
  * the current-state insight snapshot. `--md` prints paste-ready markdown to
  * stdout (never a file — users redirect); `--json` prints the plain digest.
+ * `--redact` gives any of the three in the shareable form.
  *
  * An empty index has nothing to report, so it exits 1 like `stats`/`insights`.
  * A period with zero sessions is NOT an error: "you didn't use Claude Code last
@@ -1581,6 +1657,7 @@ async function cmdReport(
   json: boolean,
   md: boolean,
   week: string | null | undefined,
+  redact: boolean,
 ): Promise<number> {
   if (week === null) {
     console.error("error: missing value for --week (expected a YYYY-MM-DD day inside the week).");
@@ -1602,7 +1679,8 @@ async function cmdReport(
     const { table: pricing } = await loadPricing();
     // Cost framing is read here, at the CLI's presentation boundary — the digest
     // builder never touches the prefs file.
-    digest = buildWeeklyDigest(db, pricing, { week, costBasis: getCostBasis() });
+    const build = redact ? buildRedactedDigest : buildWeeklyDigest;
+    digest = build(db, pricing, { week, costBasis: getCostBasis() });
   } finally {
     db.close();
   }
@@ -1732,9 +1810,16 @@ async function cmdExport(rest: string[]): Promise<number> {
       const ref = scope.projectId;
       const match = resolveIndexedProject(db, isPathRef(ref) ? expandPath(ref) : ref);
       if (match.status === "ambiguous") {
+        const roots = new Map(
+          knownProjectLabels(db).map((p) => [p.projectId, p.rootName ?? p.claudeDir]),
+        );
+        const named = match.candidates.map((id) => {
+          const root = roots.get(id);
+          return root ? `  ${id}  (${singleLine(root)})` : `  ${id}`;
+        });
         console.error(
           `error: project '${scope.projectId}' matches ${match.candidates.length} projects. ` +
-            `Use the full id:\n${match.candidates.map((c) => `  ${c}`).join("\n")}`,
+            `Use the full id:\n${named.join("\n")}`,
         );
         return 2;
       }
@@ -1930,7 +2015,12 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
     case "doctor":
       return cmdDoctor(positional[0], json);
     case "archive":
-      return cmdArchive(positional[0], positional.slice(1), rest.includes("--force"));
+      return cmdArchive(
+        positional[0],
+        positional.slice(1),
+        rest.includes("--force"),
+        rest.includes("--new"),
+      );
     case "index":
       if (rest.includes("--rebuild") && rest.includes("--check")) {
         console.error("error: --rebuild and --check cannot be used together.");
@@ -1950,7 +2040,7 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
         console.error("error: --md and --json cannot be used together.");
         return 2;
       }
-      return cmdReport(json, md, weekArg(rest));
+      return cmdReport(json, md, weekArg(rest), rest.includes("--redact"));
     }
     case "export":
       return cmdExport(rest);
@@ -1981,6 +2071,7 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
         port,
         host,
         allowHosts,
+        readOnly: rest.includes("--read-only"),
         refresh: rest.includes("--refresh"),
         open: rest.includes("--open"),
       });

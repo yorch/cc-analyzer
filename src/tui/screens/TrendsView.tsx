@@ -19,6 +19,8 @@ import {
   heatGrid,
   metricValue,
   RAMP,
+  seriesAverage,
+  seriesTotal,
   sparkline,
   WEEKDAY_LABELS,
 } from "../charts.ts";
@@ -270,10 +272,10 @@ function BurnPanel({
 }) {
   const series = useMemo(() => bucketSeries(daily, granularity), [daily, granularity]);
   const values = series.map((p) => metricValue(p, metric));
-  const total = values.reduce((s, v) => s + v, 0);
+  const total = seriesTotal(daily, metric);
   const peakIdx = values.reduce((best, v, i) => (v > (values[best] ?? -1) ? i : best), 0);
   const peak = values[peakIdx] ?? 0;
-  const avg = values.length ? total / values.length : 0;
+  const avg = seriesAverage(values, metric);
 
   // 13, not 12: the panel's chrome is one row taller than the old constant
   // assumed, so the whole app overflowed the terminal by a row and scrolled the
@@ -311,7 +313,7 @@ function BurnPanel({
         <Text color={role.muted}> total · peak </Text>
         <Text color={role.cost}>{fmt(metric, peak)}</Text>
         <Text color={role.muted}> ({series[peakIdx]?.label}) · </Text>
-        <Text color={role.body}>{fmt(metric, avg)}</Text>
+        <Text color={role.body}>{metric === "sessions" ? formatCount(avg) : fmt(metric, avg)}</Text>
         <Text color={role.muted}>/{granularity} avg</Text>
       </Text>
       <Box marginTop={1} flexDirection="column">

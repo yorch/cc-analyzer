@@ -455,6 +455,8 @@ export interface PricedCall {
   cost: CostBreakdown;
   quality: PricingQuality;
   resolved?: ResolvedPricing;
+  /** The rates the call was billed at (long-prompt tier or fast mode applied). */
+  rates?: ModelPricing;
 }
 
 /**
@@ -484,5 +486,5 @@ export function priceCall(
   // spend as heuristic.
   const quality = isEmptyCall(tokens) ? "exact" : qualityOf(resolved, fast);
   cost.estimated = quality !== "exact";
-  return { cost, quality, resolved };
+  return { cost, quality, resolved, rates: pricing };
 }

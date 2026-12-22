@@ -12,7 +12,10 @@ import {
   type ParseCoverageStats,
   type PluginUsageRow,
   SETUP_AUDIT_CAVEAT,
+  type SessionSignal,
   type SetupAudit,
+  SIGNAL_INFO,
+  type SignalScope,
   SKILL_COST_CAVEAT,
   type SkillUsageRow,
   type ToolUsageRow,
@@ -30,6 +33,7 @@ import {
   usePointerIndex,
 } from "../chart-hover.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
+import { sectionId, signalHref } from "../evidence-link.ts";
 import { maxOf, minOf } from "../extent.ts";
 import { count, distinctTails, plural, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
@@ -40,6 +44,7 @@ import { SortTh } from "../SortTh.tsx";
 import { areaPath, chartBox, linePath, xScale } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
 import { useProjects } from "../useProjects.ts";
+import { useSectionFocus } from "../useSectionFocus.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 import { ViewPanel, ViewTabs } from "../ViewTabs.tsx";
 
@@ -329,8 +334,16 @@ function DepthPanel({ depth }: { depth: TurnDepthStats }) {
 interface AbbreviatedCell {
   text: string;
   title: string;
+  /** Where the cell's number comes from. */
+  href?: string;
 }
 type FactsCell = string | number | AbbreviatedCell;
+/** A figure that opens the sessions it was counted over. */
+const linked = (text: string, signal: SessionSignal, scope: SignalScope): AbbreviatedCell => ({
+  text,
+  title: SIGNAL_INFO[signal].title,
+  href: signalHref(signal, scope),
+});
 const cellTitle = (c: FactsCell | undefined) => (typeof c === "object" ? c.title : undefined);
 
 /** Facts table for small rollups (modes, stop reasons, versions…). With `empty`,
@@ -363,7 +376,7 @@ function FactsTable({
               {r.map((c, i) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: fixed small column count
                 <td key={i} className={i === 0 ? "ident" : "num"} title={cellTitle(c)}>
-                  {typeof c === "object" ? c.text : c}
+                  {typeof c !== "object" ? c : c.href ? <a href={c.href}>{c.text}</a> : c.text}
                 </td>
               ))}
             </tr>
@@ -403,6 +416,12 @@ function Compactions({
         {count(s.sessions)} of {count(s.totalSessions)} sessions
         {s.sidechain > 0 && ` · ${count(s.sidechain)} in subagents`}
         {s.inherited > 0 && ` · ${count(s.inherited)} inherited from continued sessions`}
+        {s.sessions > 0 && (
+          <>
+            {" · "}
+            <a href={signalHref("compactions")}>see the sessions</a>
+          </>
+        )}
       </p>
       {rows.length > 0 ? (
         <>
@@ -410,7 +429,7 @@ function Compactions({
             head={["Project", "Compactions", "Sessions hit", "Share of sessions"]}
             rows={rows.map((p) => [
               projectLabel(p),
-              count(p.compactions),
+              linked(count(p.compactions), "compactions", { projectId: p.projectId }),
               `${count(p.sessionsWithCompaction)}/${count(p.sessions)}`,
               `${(p.share * 100).toFixed(0)}%`,
             ])}
@@ -660,7 +679,7 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         {r.total > 0 ? (
           <>
             <strong>{count(r.total)}</strong> repeated identical {r.total === 1 ? "call" : "calls"}{" "}
-            in {plural(r.sessions, "session")}
+            in <a href={signalHref("retries")}>{plural(r.sessions, "session")}</a>
           </>
         ) : (
           "none"
@@ -672,7 +691,11 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
             head={["Tool", "Retries", "Sessions"]}
             rows={retryRows
               .slice(0, RETRY_TOOL_LIMIT)
-              .map((row) => [row.tool, count(row.retries), count(row.sessions)])}
+              .map((row) => [
+                row.tool,
+                count(row.retries),
+                linked(count(row.sessions), "retries", { tool: row.tool }),
+              ])}
           />
           {retryRows.length > RETRY_TOOL_LIMIT && (
             <p className="muted spark-cap">
@@ -688,9 +711,8 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         Edit-test loops:{" "}
         {th.testThrashSessions > 0 ? (
           <>
-            <strong>{count(th.testThrashSessions)}</strong>{" "}
-            {th.testThrashSessions === 1 ? "session" : "sessions"} hit 3+ consecutive failing test
-            runs (worst streak: {count(th.worstTestFailStreak)})
+            <a href={signalHref("test-streak")}>{plural(th.testThrashSessions, "session")}</a> hit
+            3+ consecutive failing test runs (worst streak: {count(th.worstTestFailStreak)})
           </>
         ) : (
           "none detected"
@@ -699,7 +721,8 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         {th.redundantReads > 0 ? (
           <>
             <strong>{count(th.redundantReads)}</strong> across{" "}
-            {plural(th.rereadSessions, "session")} with 4 or more
+            <a href={signalHref("re-reads")}>{plural(th.rereadSessions, "session")}</a> with 4 or
+            more
           </>
         ) : (
           "none"
@@ -715,7 +738,7 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
             ])}
           />
           <p className="muted">
-            Every re-read pays the whole file into context again — hot reference files belong in a
+            Every re-read loads the whole file into context again — hot reference files belong in a
             CLAUDE.md summary or a subagent.
           </p>
         </>
@@ -726,7 +749,8 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         {co.correctionTurns > 0 ? (
           <>
             <strong>{count(co.correctionTurns)}</strong> of {plural(co.turns, "turn")} (
-            {(co.correctionShare * 100).toFixed(0)}%) across {plural(co.sessions, "session")}
+            {(co.correctionShare * 100).toFixed(0)}%) across{" "}
+            <a href={signalHref("corrections")}>{plural(co.sessions, "session")}</a>
           </>
         ) : (
           "none detected"
@@ -734,7 +758,7 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
         {" · "}Interrupted mid-flight:{" "}
         {co.interruptionTurns > 0 ? (
           <>
-            <strong>{count(co.interruptionTurns)}</strong> turns (
+            <a href={signalHref("interruptions")}>{plural(co.interruptionTurns, "turn")}</a> (
             {(co.interruptionShare * 100).toFixed(0)}%)
           </>
         ) : (
@@ -760,6 +784,7 @@ type ToolView = (typeof TOOL_VIEWS)[number];
 export function Tools() {
   const { data, error, loading, retry } = useAsync(() => api.analytics(), [], "analytics");
   const known = useProjects().data;
+  useSectionFocus();
   const [view, setView] = useHashParam<ToolView>("view", "tools", TOOL_VIEWS);
   const [query, setQuery] = useHashParam<string>("q", "");
   if (loading) return <LoadingNotice>Loading analytics…</LoadingNotice>;
@@ -937,7 +962,9 @@ export function Tools() {
               showing {VERSION_ROW_LIMIT} of {versionRows.length} versions
             </p>
           )}
-          <h2 className="section-h">Parse coverage · how much of the format we understand</h2>
+          <h2 className="section-h" id={sectionId("parse-coverage")}>
+            Parse coverage · how much of the format we understand
+          </h2>
           <ParseCoverage data={data.parseCoverage} query={query} />
           <h2 className="section-h">Git branches · by sessions</h2>
           <FactsTable

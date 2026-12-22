@@ -771,6 +771,20 @@ th.num {
   font-size: 11px;
   color: var(--red);
 }
+.cost-basis-control:has(.read-only-note) {
+  flex-wrap: wrap;
+}
+.read-only-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.read-only-note p {
+  margin: 6px 0 0;
+  max-width: 68ch;
+}
+.read-only-note code {
+  overflow-wrap: anywhere;
+}
 .seg-gap {
   display: inline-block;
   width: 14px;
@@ -803,6 +817,12 @@ th.num {
 }
 .seg button:hover:not(.active) {
   color: var(--ink);
+}
+.seg:disabled button {
+  cursor: default;
+}
+.seg:disabled button:hover:not(.active) {
+  color: var(--muted);
 }
 /* masthead color-theme control: glyph buttons, aligned right of the nav */
 .theme-toggle {
@@ -1478,6 +1498,21 @@ p.muted {
   border-color: var(--signal);
   color: var(--signal-text);
 }
+.digest-actions .seg {
+  margin: 0;
+}
+.digest-actions .seg button {
+  border: none;
+  padding: 4px 10px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.digest-actions .seg button.active {
+  color: var(--bg);
+}
+.digest-contents {
+  margin-top: 8px;
+}
 .digest-actions .status {
   color: var(--muted);
   font-size: 11px;
@@ -1585,6 +1620,25 @@ p.muted {
   background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(12px);
   scrollbar-width: thin;
+}
+/* A focused control must not end up under the sticky section tabs (tab strip
+   plus its border: 51px, 62px with the phone-sized buttons), nor under a data
+   table's sticky header. On a short screen (a zoomed desktop) the tabs would
+   eat a fifth of the page, so they scroll away instead. Sideways clearance is
+   keep-focus-visible.ts. */
+html:has(.view-nav) {
+  scroll-padding-top: 72px;
+}
+.chart-data .tablewrap {
+  scroll-padding-top: 44px;
+}
+@media (max-height: 500px) {
+  .view-nav {
+    position: static;
+  }
+  html:has(.view-nav) {
+    scroll-padding-top: 0;
+  }
 }
 .view-nav button {
   flex: 0 0 auto;
@@ -2127,6 +2181,12 @@ button.legend-item.interactive {
   height: 2px;
   border-radius: 1px;
 }
+/* The one thing in a tooltip that can be pressed (a tapped scatter point). */
+.chart-tip a {
+  display: inline-block;
+  padding-block: 6px;
+  pointer-events: auto;
+}
 .chart-tip .tip-note {
   color: var(--muted);
   font-size: 10px;
@@ -2374,6 +2434,117 @@ label:has(> input[type="checkbox"]) {
   outline: none;
 }
 
+/* Windows contrast themes replace author colors, which erased every selected
+   state, swatch, bar and heat cell. Selection uses the system highlight pair;
+   `forced-color-adjust: none` is only where the color or shade is the data (or
+   where a system color needs it to survive). Charts are SVG, which keeps its
+   series colors; their axes and guides follow the system here. */
+@media (forced-colors: active) {
+  .seg button.active,
+  .tabs [role="tab"][aria-selected="true"],
+  .view-nav button.active,
+  .masthead-nav a.active,
+  .tablewrap .skillrow.sel > td,
+  .tablewrap .skillrow.sel > td:first-child {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  /* Read-only: greyed out, with the selected option outlined. */
+  .seg:disabled button,
+  .seg:disabled button.active {
+    forced-color-adjust: none;
+    color: GrayText;
+    background: Canvas;
+  }
+  .seg:disabled button.active {
+    box-shadow: inset 0 0 0 2px GrayText;
+  }
+  /* A transparent underline is painted here, which underlined every tab. */
+  .tabs button:not([aria-selected="true"]) {
+    border-color: Canvas;
+  }
+  .skillrow.sel > td * {
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline-color: CanvasText;
+  }
+
+  /* The shade of a cell is its value: one system color at the same opacity. */
+  .heat-cell,
+  .cal-swatch {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .heat-cell.empty,
+  .cal-swatch.empty {
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px GrayText;
+  }
+  .heat-cell:hover {
+    outline-color: Highlight;
+  }
+  .cal-cell {
+    fill: Canvas;
+    stroke: GrayText;
+  }
+  .cal-cell.on {
+    fill: CanvasText;
+    stroke: none;
+  }
+  .cal-cell:hover {
+    outline-color: Highlight;
+  }
+
+  /* Here the hue names the series. */
+  .legend-swatch,
+  .chart-tip .tip-key {
+    forced-color-adjust: none;
+  }
+
+  /* A bar's length is the value; no series color needed. */
+  .bar {
+    forced-color-adjust: none;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px GrayText;
+  }
+  .bar > span {
+    background: CanvasText;
+  }
+
+  .y-grid,
+  .ctx-limit,
+  .tl-turn {
+    stroke: GrayText;
+  }
+  .tl-turn {
+    fill: GrayText;
+  }
+  .y-tick-bg {
+    fill: Canvas;
+  }
+  .y-tick,
+  .cal-month,
+  .tl-label {
+    fill: CanvasText;
+  }
+  .chart-cross,
+  .chart-cross.pinned,
+  .dot.active,
+  .scatter .dot.unlinked {
+    stroke: CanvasText;
+  }
+}
+
 /* ---------------------------------------------------------------- utilities
    Spacing utilities (token-based). Kept last so they win over component
    defaults of equal specificity (e.g. .digest-actions' own margin-top). */
@@ -2386,4 +2557,45 @@ label:has(> input[type="checkbox"]) {
 .my-2 {
   margin-top: var(--space-2);
   margin-bottom: var(--space-2);
+}
+
+/* Evidence under a finding, the ranked session list, and copies of a session. */
+.evidence {
+  margin: 6px 0;
+}
+.evidence ol,
+.session-copies {
+  margin: 0 0 5px;
+  padding-left: 20px;
+}
+.evidence li,
+.session-copies li {
+  margin-block: 2px;
+  overflow-wrap: anywhere;
+}
+.signal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+}
+.signal-controls select {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  padding: 6px 8px;
+  font: inherit;
+}
+/* Six masthead links do not fit a phone in one row, and a link scrolled out of
+   sight is a page nobody finds. */
+@media (max-width: 480px) {
+  .masthead-nav {
+    flex-wrap: wrap;
+    row-gap: 0;
+    overflow-x: visible;
+    padding-inline-end: 0;
+    mask-image: none;
+  }
 }

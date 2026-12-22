@@ -11,7 +11,7 @@ import {
 } from "../api.ts";
 import { count, distinctTails, plural, relTime, tokens, usd } from "../format.ts";
 import { PathText } from "../PathText.tsx";
-import { projectMatches, rootText } from "../project-label.ts";
+import { projectMatches, rootText, toKnown } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { SortTh } from "../SortTh.tsx";
@@ -51,7 +51,7 @@ export function Projects() {
   // computed here on possibly-empty fallback data during loading/error, same
   // pattern as Project.tsx and Dashboard.tsx.
   const projects = useProjects();
-  const insights = useAsync(() => api.insights(), [], "insights");
+  const insights = useAsync((signal) => api.insights(signal), []);
   const [query, setQuery] = useHashParam<string>("q", "");
 
   const all = projects.data ?? [];
@@ -76,6 +76,7 @@ export function Projects() {
       all,
       (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
       (p) => p.claudeDir,
+      toKnown(all),
     );
     const built: ProjectListRow[] = all.map((project) => ({
       project,
@@ -83,9 +84,10 @@ export function Projects() {
       findings: findingsByProject.get(project.projectId) ?? [],
     }));
     // The end of a root path is what tells two apart, so shorten from the front.
-    const roots = [...new Set(all.map((p) => p.claudeDir))];
+    const roots = [...new Set(all.filter((p) => !p.rootName).map((p) => p.claudeDir))];
     const tails = new Map(distinctTails(roots).map((tail, i) => [roots[i], tail]));
-    const name = (dir: string) => rootText(dir && (tails.get(dir) ?? dir));
+    const name = (p: IndexedProject) =>
+      rootText({ ...p, claudeDir: p.claudeDir && (tails.get(p.claudeDir) ?? p.claudeDir) });
     return { rows: built, projectLabel: label, multiRoot: multi, rootName: name };
   }, [all, insightsProjects, insightsDiagnostics]);
   // Same matching rule as the Dashboard/Insights/Tools filters: the displayed
@@ -159,8 +161,8 @@ export function Projects() {
                     <PathText path={projectLabel(r.project)} />
                   </a>
                   {multiRoot && (
-                    <span className="cell-sub" title={rootText(r.project.claudeDir)}>
-                      {rootName(r.project.claudeDir)}
+                    <span className="cell-sub" title={rootText(r.project)}>
+                      {rootName(r.project)}
                     </span>
                   )}
                 </td>
@@ -172,7 +174,7 @@ export function Projects() {
                   {r.cache ? (
                     <>
                       {usd(r.cache.waste)}{" "}
-                      <span className={`verdict ${cacheVerdict(r.cache.ratio)}`}>
+                      <span className={`verdict ${cacheVerdict(r.cache)}`}>
                         {r.cache.ratio.toFixed(1)}×
                       </span>
                     </>

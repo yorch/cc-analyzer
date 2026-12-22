@@ -1380,10 +1380,9 @@ describe("the CLI listings agree with the index", () => {
       [`live:${SESSION}.jsonl`, `archive:${OTHER}.jsonl`, `archive:${OTHER2}.jsonl`].sort(),
     );
 
-    const roots = [live, ...(await listArchiveRoots())];
-    const projects = await listProjects(roots);
-    const liveProject = projects.find((p) => p.root === live.path) as { id: string };
-    const archiveProject = projects.find((p) => p.root !== live.path) as { id: string };
+    // This computer's archived copy is the same project, not a second one.
+    const projects = await listProjects([live, ...(await listArchiveRoots(repo, [live]))]);
+    expect(projects.map((p) => [p.root, p.sessionCount])).toEqual([[live.path, 3]]);
 
     const listing = await cli("projects");
     expect(listing.code).toBe(0);
@@ -1391,22 +1390,17 @@ describe("the CLI listings agree with the index", () => {
       .split("\n")
       .filter((l) => l.includes("/proj"))
       .map((l) => l.trim().split(/\s+/)[0]);
-    expect(counts.sort()).toEqual(["1", "2"]);
+    expect(counts).toEqual(["3"]);
 
-    const liveList = await cli("sessions", liveProject.id);
-    expect(liveList.code).toBe(0);
-    expect(liveList.out).toContain(SESSION);
-    expect(liveList.out).not.toContain(OTHER);
-    expect(liveList.out).toContain("1 session\n");
-
-    const archiveList = await cli("sessions", archiveProject.id);
-    expect(archiveList.out).toContain(OTHER);
-    expect(archiveList.out).toContain(OTHER2);
-    expect(archiveList.out).not.toContain(SESSION);
-    expect(archiveList.out).toContain("2 sessions");
-
-    // Same totals as the index: 1 + 2 = 3 rows.
-    expect(1 + 2).toBe(rows().length);
+    // By full id, and by the id its archived half had before.
+    const former = `archive-${me()}-${projects[0]?.id}`;
+    for (const id of [projects[0]?.id as string, former, PROJECT]) {
+      const list = await cli("sessions", id);
+      expect(list.code).toBe(0);
+      for (const session of [SESSION, OTHER, OTHER2]) expect(list.out).toContain(session);
+      expect(list.out).toContain("3 sessions");
+    }
+    expect(rows().length).toBe(3);
   }, 90_000);
 });
 
@@ -1415,6 +1409,7 @@ describe("`sessions <project>` explains an emptied live project", () => {
     await archiveSessions([live]);
     // The live file is cut down to a prefix of its backup: the archive copy is the one shown.
     put(liveSession(), `${FIXTURE.split("\n")[0]}\n`);
+    rmSync(join(state.dir, "archive-machine-id")); // not known to be this computer's: a project apart
     mkdirSync(join(live.path, "projects", "-Users-empty"), { recursive: true });
     const roots = [live, ...(await listArchiveRoots())];
     const projects = await listProjects(roots);
@@ -1471,6 +1466,7 @@ describe("`sessions <project>` explains an emptied live project", () => {
     const twoLive = join(live.path, "projects", "-Users-two", `${OTHER}.jsonl`);
     put(twoLive, transcript("t"), 1000);
     await archiveSessions([live]);
+    rmSync(join(state.dir, "archive-machine-id")); // not known to be this computer's: projects apart
     put(twoLive, `${FIXTURE.split("\n")[0]}\n`);
     put(liveSession(), `${FIXTURE.split("\n")[0]}\n`);
     const second = join(temp, "claude2");

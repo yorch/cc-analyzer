@@ -18,18 +18,46 @@
  */
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { nextTip, type Tip, type TipEvent } from "./chart-pin.ts";
 import { CHART_PAD, CHART_W } from "./trend-charts.tsx";
 
-/** A resolved hover over an index-based chart: which point. The anchor x is
- *  intentionally *not* stored — a shared cursor drives two charts whose scales
- *  differ, so each render site recomputes x on its own scale via `activeAt`. */
-export interface IndexHover {
-  i: number;
-}
+/** A resolved hover over an index-based chart: which point, and whether a
+ *  click or tap pinned it. The anchor x is intentionally *not* stored — a shared
+ *  cursor drives two charts whose scales differ, so each render site recomputes
+ *  x on its own scale via `activeAt`. */
+export type IndexHover = Tip<{ i: number }>;
 
 /** Controlled-state seam: pass a lifted `useState` tuple to share one hover
  *  across charts (the context/cache session charts sync this way). */
-export type HoverController = [IndexHover | null, (h: IndexHover | null) => void];
+export type HoverController = [IndexHover | null, TipSetter<{ i: number }>];
+
+export type TipSetter<T> = (update: (prev: Tip<T> | null) => Tip<T> | null) => void;
+
+const sameIndex = (a: { i: number }, b: { i: number }) => a.i === b.i;
+
+/** Which tooltip each handled click belongs to. Charts sharing a cursor share
+ *  its setter, so a tap on one is not "outside" the other. */
+const chartClicks = new WeakMap<Event, unknown>();
+
+/** Mark a click as one the chart behind `setter` handled. */
+export function claimClick(e: React.MouseEvent, setter: unknown) {
+  chartClicks.set(e.nativeEvent, setter);
+}
+
+/** Release a pinned tooltip on a click anywhere but its own chart. A click, not
+ *  a pointerdown: a touch scroll starts with the latter and must not dismiss. */
+export function useOutsideClick(open: boolean, setter: unknown, close: () => void) {
+  const latest = useRef(close);
+  latest.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => {
+      if (chartClicks.get(e) !== setter) latest.current();
+    };
+    window.addEventListener("click", onClick);
+    return () => window.removeEventListener("click", onClick);
+  }, [open, setter]);
+}
 
 /** Clamp `v` into [lo, hi]. */
 export const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
@@ -86,7 +114,8 @@ export const barLocate =
  * drive a lifted state instead of the hook's own — that is how two charts
  * sharing an axis show one synchronized cursor. `unpin()` releases a pin (and
  * clears the hover), for callers that must drop it on a state change such as a
- * brush-zoom or a series switch.
+ * brush-zoom or a series switch. `claim` marks a click on the chart that must
+ * not pin (the end of a drag). The rules themselves are `nextTip`.
  */
 export function usePointerIndex(
   n: number,
@@ -97,59 +126,43 @@ export function usePointerIndex(
   hover: IndexHover | null;
   pinned: boolean;
   unpin: () => void;
+  claim: (e: React.MouseEvent) => void;
   bind: {
     onPointerMove: (e: React.PointerEvent<SVGSVGElement>) => void;
     onPointerLeave: () => void;
     onPointerDown: (e: React.PointerEvent<SVGSVGElement>) => void;
-    onClick: (e: React.PointerEvent<SVGSVGElement>) => void;
+    onClick: (e: React.MouseEvent<SVGSVGElement>) => void;
   };
 } {
   const own = useState<IndexHover | null>(null);
   const [hover, setHover] = controller ?? own;
-  // Pinning freezes the tooltip so it can be read (or two compared) without
-  // holding the pointer still. Disabled under a shared controller, where the
-  // synced sibling's pointer-leave would clear a pin the other chart set.
-  const [pinned, setPinned] = useState(false);
-  const pinnable = !controller;
-  const update = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (n === 0) return;
-    // A pinned tooltip is frozen at its point: pointer moves don't shift it.
-    if (pinnable && pinned) return;
+  const apply = (event: TipEvent<{ i: number }>) =>
+    setHover((prev) => nextTip(prev, event, sameIndex));
+  const pointAt = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (n === 0) return undefined;
     const px = viewBoxX(e, width);
-    if (px === null) return;
-    const i = locate(px);
-    // Skip the state write when the snapped index hasn't changed, so a slow
-    // drag across one point's span doesn't rerender on every pixel.
-    if (hover && hover.i === i) return;
-    setHover({ i });
+    return px === null ? undefined : { i: locate(px) };
   };
-  const unpin = () => {
-    if (pinnable && pinned) setPinned(false);
-    setHover(null);
+  const move = (e: React.PointerEvent<SVGSVGElement>) => {
+    const at = pointAt(e);
+    if (at) apply({ type: "move", at });
   };
+  const unpin = () => apply({ type: "dismiss" });
   useEscape(hover !== null, unpin);
+  useOutsideClick(hover?.pinned === true, setHover, unpin);
   return {
     hover,
-    pinned: pinnable && pinned,
+    pinned: hover?.pinned === true,
     unpin,
+    claim: (e) => claimClick(e, setHover),
     bind: {
-      onPointerMove: update,
+      onPointerMove: move,
       // A tap/drag on touch reads the value too — pointerdown seeds it.
-      onPointerDown: update,
-      onPointerLeave: () => {
-        if (!(pinnable && pinned)) setHover(null);
-      },
+      onPointerDown: move,
+      onPointerLeave: () => apply({ type: "leave" }),
       onClick: (e) => {
-        if (!pinnable) return;
-        // Toggle: a click pins the point under the pointer; clicking again (or
-        // on the pinned point) releases and clears.
-        if (pinned) {
-          setHover(null);
-          setPinned(false);
-          return;
-        }
-        update(e);
-        setPinned(true);
+        claimClick(e, setHover);
+        apply({ type: "tap", at: pointAt(e) });
       },
     },
   };
@@ -159,6 +172,10 @@ export function usePointerIndex(
  * Pointer tracking for a 2-D scatter: the nearest point by straight-line
  * distance, so the reader only has to be closest, not dead-center on an 8px
  * dot (the interaction spec's nearest-point layer).
+ *
+ * A mouse reads by hovering and opens a dot's link by clicking it. Touch and
+ * pen cannot hover, and a 3.5px dot navigated away before its value could be
+ * read, so their tap pins the tooltip instead (it carries the link).
  */
 export function usePointerNearest<T>(
   points: readonly T[],
@@ -168,29 +185,36 @@ export function usePointerNearest<T>(
   height: number,
 ): {
   hover: number | null;
+  pinned: boolean;
   bind: {
     onPointerMove: (e: React.PointerEvent<SVGSVGElement>) => void;
     onPointerLeave: () => void;
     onPointerDown: (e: React.PointerEvent<SVGSVGElement>) => void;
+    onClick: (e: React.MouseEvent<SVGSVGElement>) => void;
   };
 } {
-  const [hover, setHover] = useState<number | null>(null);
+  const [tip, setTip] = useState<IndexHover | null>(null);
+  const apply = (event: TipEvent<{ i: number }>) =>
+    setTip((prev) => nextTip(prev, event, sameIndex));
   // The nearest-point search is O(points); coalesce moves to one scan per
   // animation frame so a fast drag over a large scatter can't run the loop
   // dozens of times between paints.
   const frame = useRef(0);
   const pending = useRef<{ px: number; py: number } | null>(null);
+  const pointer = useRef("mouse");
+  const cancel = () => {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    pending.current = null;
+  };
   useEffect(
     () => () => {
       if (frame.current) cancelAnimationFrame(frame.current);
     },
     [],
   );
-  const scan = () => {
-    frame.current = 0;
-    const at = pending.current;
-    if (!at || points.length === 0) return;
-    let best = -1;
+  const nearest = (at: { px: number; py: number }) => {
+    let best: number | undefined;
     let bestD = Number.POSITIVE_INFINITY;
     for (let i = 0; i < points.length; i++) {
       const p = points[i] as T;
@@ -202,33 +226,60 @@ export function usePointerNearest<T>(
         best = i;
       }
     }
-    setHover((prev) => (prev === best ? prev : best));
+    return best === undefined ? undefined : { i: best };
   };
-  const update = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (points.length === 0) return;
+  const scan = () => {
+    frame.current = 0;
+    const at = pending.current && nearest(pending.current);
+    if (at) apply({ type: "move", at });
+  };
+  const toViewBox = (e: React.MouseEvent<SVGSVGElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) return;
-    pending.current = {
+    if (r.width === 0 || r.height === 0) return null;
+    return {
       px: ((e.clientX - r.left) / r.width) * width,
       py: ((e.clientY - r.top) / r.height) * height,
     };
-    if (!frame.current) frame.current = requestAnimationFrame(scan);
   };
-  const leave = () => {
-    if (frame.current) {
-      cancelAnimationFrame(frame.current);
-      frame.current = 0;
-    }
-    pending.current = null;
-    setHover(null);
+  const update = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (points.length === 0) return;
+    pending.current = toViewBox(e);
+    if (pending.current && !frame.current) frame.current = requestAnimationFrame(scan);
   };
-  useEscape(hover !== null, leave);
+  const dismiss = () => {
+    cancel();
+    apply({ type: "dismiss" });
+  };
+  // A new series under a pin would put it on an unrelated session.
+  const [prevPoints, setPrevPoints] = useState(points);
+  if (points !== prevPoints) {
+    setPrevPoints(points);
+    setTip(null);
+  }
+  useEscape(tip !== null, dismiss);
+  useOutsideClick(tip?.pinned === true, setTip, dismiss);
   return {
-    hover,
+    hover: tip?.i ?? null,
+    pinned: tip?.pinned === true,
     bind: {
       onPointerMove: update,
-      onPointerDown: update,
-      onPointerLeave: leave,
+      onPointerDown: (e) => {
+        pointer.current = e.pointerType;
+        update(e);
+      },
+      onPointerLeave: () => {
+        cancel();
+        apply({ type: "leave" });
+      },
+      onClick: (e) => {
+        claimClick(e, setTip);
+        if (pointer.current === "mouse") return;
+        // Keeps a tapped dot's link from navigating.
+        e.preventDefault();
+        cancel();
+        const at = toViewBox(e);
+        apply({ type: "tap", at: at ? nearest(at) : undefined });
+      },
     },
   };
 }
@@ -270,6 +321,11 @@ export function ActiveDot({ cx, cy, cls = "" }: { cx: number; cy: number; cls?: 
   return <circle className={`dot active ${cls}`} cx={cx} cy={cy} r={4.5} />;
 }
 
+/** Heads a pinned tooltip: it stays until released. */
+function PinNote() {
+  return <span className="tip-pin">📌 pinned — tap or click it again to release</span>;
+}
+
 /**
  * The themed tooltip. `y` anchors it off the top or bottom of the box, for a
  * chart too tall to carry it at the top (the timeline). Positioned as an HTML overlay inside a `.chart-wrap`
@@ -304,7 +360,7 @@ export function ChartTip({
       style={{ ...style, ...(y && "bottom" in y ? { top: "auto" } : {}), ...y }}
       role="presentation"
     >
-      {pinned ? <span className="tip-pin">📌 pinned — click to release</span> : null}
+      {pinned ? <PinNote /> : null}
       {children}
     </div>
   );

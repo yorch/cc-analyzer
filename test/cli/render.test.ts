@@ -252,7 +252,7 @@ describe("renderSessionSummary · turns table", () => {
   });
 
   test("names why a turn was expensive, with the shape legend under the table", () => {
-    // One turn whose cost is almost all cache writes: the prefix kept changing.
+    // The second call writes again what the first had just cached.
     const a = analyzeSession(
       [
         promptEvent("u0", at(0), "rewrite the config"),
@@ -272,7 +272,7 @@ describe("renderSessionSummary · turns table", () => {
     const out = renderSessionSummary(a);
     expect(out).toContain("shape");
     expect(out).toContain("cache churn");
-    expect(out).toContain("the cache was rewritten 2 times");
+    expect(out).toContain("the cache was rewritten 1 time in");
   });
 
   test("attributes context growth to the issuing call, with the caveat verbatim", () => {
@@ -344,6 +344,45 @@ describe("renderPortfolioInsights project labels", () => {
     claudeDir,
   });
   const plain = { color: false } as const;
+
+  test("a finding prints its sessions as commands, with the value and what is left", () => {
+    const top = (ref: string, value: number, title: string | null) => ({
+      ref,
+      path: `/x/${ref}.jsonl`,
+      sessionId: ref,
+      title,
+      value,
+    });
+    const out = renderPortfolioInsights(
+      [
+        {
+          ...finding("aaaaaaaa~-work-app", undefined),
+          evidenceTargets: [
+            { kind: "section", section: "what-if" },
+            {
+              kind: "sessions",
+              signal: "retries",
+              tool: "Bash",
+              sessions: 64,
+              top: [top("s1~0123abcd", 65, "Fix \u001b[31mCI"), top("odd; rm x", 1, null)],
+            },
+          ],
+        },
+      ],
+      plain,
+    );
+    expect(out).toContain("Sessions with the most retried tool calls (Bash), 2 of 64:");
+    expect(out).toContain("cc-analyzer analyze s1~0123abcd  65 retries · Fix");
+    expect(out).toContain("cc-analyzer analyze 'odd; rm x'  1 retry · (untitled)");
+  });
+
+  test("the subscription note prints once, and only on that basis", () => {
+    const note = "Flat-plan subscription";
+    const f = [finding("aaaaaaaa~-work-app", undefined)];
+    expect(renderPortfolioInsights(f, plain)).not.toContain(note);
+    const sub = renderPortfolioInsights(f, { ...plain, costBasis: "subscription" });
+    expect(sub.split(note)).toHaveLength(2);
+  });
 
   test("two roots holding the same project name read name [root]", () => {
     const out = renderPortfolioInsights(

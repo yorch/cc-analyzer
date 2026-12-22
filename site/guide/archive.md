@@ -48,6 +48,14 @@ is a different computer.
 
 The index reads archived sessions by default and counts each session's cost once, whichever computer holds it. Sessions are matched by project and session id, not by computer. A copy in the archive is left out only when another copy already holds everything in it, so a computer's archived copy of a session it still has live is not counted. If two copies differ, for example because the session was continued on another computer, both are kept: the session can then appear more than once and inflate activity counts. Its cost is still counted once, except briefly while a copy is unreadable (see Known limits below). See [How archived copies are matched](#how-archived-copies-are-matched).
 
+### Which project an archived session belongs to
+
+Claude Code deletes old transcripts after a while. The archived copies of this computer's own sessions then take their place in the *same* project, so a project keeps its full history on one page. This needs a recorded [machine identity](#_5-machine-identity-and-recovery) and the same Claude data directory still configured. Without either, the archived sessions are listed as a separate project until it is resolved; the totals are the same.
+
+Sessions of other computers stay in projects of their own, even when the path is the same. Give the paths one [alias](#_3-give-the-same-project-one-name-on-each-computer) to combine them. Their Claude directory is shown by the name of the computer, for example `Work laptop: .claude`. The name comes from that computer's `machine.json`, so it appears once that computer has run `archive run` with this version, you have pulled, and you have run `cc-analyzer index`. Until then a short id stands in for it.
+
+When several projects hold the same path, `cc-analyzer sessions <path>`, `export --project <path>`, and the web app list all of them and ask you to pick one.
+
 `cc-analyzer archive show` lists the computers recorded in the archive. Each computer should appear once. A second directory for the same computer does not double its sessions in the index, but it keeps a second copy of its transcripts in the archive; see [Machine identity](#_5-machine-identity-and-recovery).
 
 ## 3. Give the same project one name on each computer
@@ -110,14 +118,24 @@ If archiving fails, indexing still runs and prints why. A file that cannot be co
 
 ### When the archive is not available
 
-If the archive directory is missing or empty, for example because its drive is not connected, reports and indexing carry on. The sessions and aliases already indexed from it stay as they were, a warning names the path, and nothing is archived. If the index was rebuilt in the meantime, for example by an upgrade, there is nothing left to keep: the warning says so, and the sessions found only in the archive return with the first `index` after it is back. To stop using the archive:
+If the archive directory is missing or empty, for example because its drive is not connected, reports and indexing carry on. The sessions and aliases already indexed from it stay as they were, a warning names the path, and nothing is archived. `archive run` and `archive alias set`, `current`, and `remove` stop with an error and write nothing, because a new, empty archive in that place would hide the real one. Reconnect the drive and run the command again. If the index was rebuilt in the meantime, for example by an upgrade, there is nothing left to keep: the warning says so, and the sessions found only in the archive return with the first `index` after it is back.
+
+If the archive is really gone, or you want an empty one at the same path, say so:
+
+```sh
+cc-analyzer archive run --new
+```
+
+`--new` is needed only where an archive was used before. The first `archive run` at a new path does not need it, and it refuses a directory that already holds files.
+
+To stop using the archive:
 
 ```sh
 cc-analyzer archive unset
 cc-analyzer index
 ```
 
-This turns off archiving during index as well. The repository itself is not touched, but the next index drops the sessions that were read only from it.
+This turns off archiving during index as well. The repository itself is not touched, but the next index drops the sessions that were read only from it. To use it again, run `cc-analyzer archive set <path>` with the same path, then `cc-analyzer index`.
 
 ### Exact copies on Windows
 
@@ -170,7 +188,7 @@ git -C ~/cc-archive checkout -- machines/<id>/project-aliases.json
 
 ## 5. Machine identity and recovery
 
-Each computer has a machine id, a UUID generated once and stored in cc-analyzer's state directory. `archive run` archives under that id, in `machines/<id>/roots/...`, and records the id, a label, and the hostnames it has archived from in `machines/<id>/machine.json`. An alias edit writes the same record in the same commit as its alias file. The label defaults to the hostname. To name the computer:
+Each computer has a machine id, a UUID generated once and stored in cc-analyzer's state directory. `archive run` archives under that id, in `machines/<id>/roots/...`, and records the id, a label, the hostnames it has archived from, and the paths of its Claude directories in `machines/<id>/machine.json`. An alias edit writes the same record in the same commit as its alias file. The label defaults to the hostname. To name the computer:
 
 ```sh
 cc-analyzer archive machine set "Work laptop"
@@ -181,9 +199,9 @@ cc-analyzer archive machine
 
 The id keeps one computer from appearing as two. If the state directory is lost (cleared, a fresh install, or a home directory restored from backup), the computer has no id. Earlier versions minted a new one and archived every session again under it, so the old directory looked like a different computer. In one 167-session portfolio, session and turn counts doubled while cost and API-call counts stayed correct, because usage is de-duplicated across files. The result was inflated activity numbers and a cost-per-session average that was too low, with nothing on screen to explain it. Sessions are now matched by session id, so a duplicate directory holding the same sessions no longer inflates the portfolio's session counts.
 
-cc-analyzer never guesses which archived computer is this one. Without a local id it mints a throwaway id in memory and does not save it, so the problem is reported again on every run until you resolve it. Two computers can share a hostname and a data-directory path; a wrong guess would make two computers archive into one machine directory, mixing their raw transcripts in Git history. A wrong identity does not change any number the index shows.
+cc-analyzer never guesses which archived computer is this one. Without a local id it mints a throwaway id in memory and does not save it, so the problem is reported again on every run until you resolve it. Two computers can share a hostname and a data-directory path; a wrong guess would make two computers archive into one machine directory, mixing their raw transcripts in Git history. A wrong identity does not change any total the index shows.
 
-When the archive already holds other machines, `cc-analyzer archive machine` and every `archive run` attempt report it on every run, listing each machine with its full id. A machine whose recorded hostnames include this computer's is marked as a suggestion; it is a hint, not a decision. `archive run` refuses, because it writes raw transcripts into permanent Git history. Reading does not depend on which id this computer holds, so `index`, `projects`, and `sessions` give the same numbers either way. The one place it shows up is archive-during-index (`archive index on`): an `index` that cannot copy because of the unresolved identity prints a warning and skips the copy, and the TUI and `serve` print the same warning at startup. Resolve it one of two ways:
+When the archive already holds other machines, `cc-analyzer archive machine` and every `archive run` attempt report it on every run, listing each machine with its full id. A machine whose recorded hostnames include this computer's is marked as a suggestion; it is a hint, not a decision. `archive run` refuses, because it writes raw transcripts into permanent Git history. Reading does not depend on which id this computer holds, so every total stays the same either way. It shows up in two places. This computer's archived sessions are listed as a separate project instead of joining the live one. The other is archive-during-index (`archive index on`): an `index` that cannot copy because of the unresolved identity prints a warning and skips the copy, and the TUI and `serve` print the same warning at startup. Resolve it one of two ways:
 
 ```sh
 # This computer is one of the listed machines (copy the full id)
@@ -197,7 +215,7 @@ cc-analyzer archive machine keep
 
 `keep` leaves every listed directory in place. If one of them is this computer, its transcripts are archived a second time under the new id, with no further warning, so `keep` requires `--force` when a listed machine records this computer's hostname, and restates what it passed over.
 
-Neither `adopt` nor `keep` needs an index rebuild: the index does not depend on which id a computer holds, so the rows already indexed stay valid. Upgrading to the version that introduced session-level matching rebuilds the index once on its own.
+Neither `adopt` nor `keep` needs an index rebuild. After `adopt`, the next `cc-analyzer index` moves this computer's archived sessions into their live projects without reading them again. Upgrading to the version that introduced session-level matching rebuilds the index once on its own.
 
 A stray `machines/<id>` directory can still appear, for example from a merge, a hand edit, or an earlier version. Only directories named with a UUID count as machines, for identity and for discovery alike, so a differently named directory is ignored rather than indexed as a second copy. To remove a duplicate UUID directory after adopting, then commit and push:
 

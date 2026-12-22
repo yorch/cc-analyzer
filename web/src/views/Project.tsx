@@ -11,10 +11,12 @@ import {
   errorText,
   type HotFileRow,
   type IndexedSession,
+  SIGNAL_INFO,
   type ToolUsageRow,
   type TurnDepthStats,
 } from "../api.ts";
 import { ExportMenu } from "../ExportMenu.tsx";
+import { signalHref } from "../evidence-link.ts";
 import { plural, relTime, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
 import { PathText } from "../PathText.tsx";
@@ -43,6 +45,18 @@ const HOT_FILE_SORT: Accessors<HotFileRow> = {
   file: (file) => file.file,
 };
 const PROJECT_VIEWS = ["overview", "sessions", "trends", "files"] as const;
+/** The signals worth asking one project's sessions about; the list page it
+ *  opens can switch to any other. */
+const PROJECT_SIGNALS = [
+  "cache-waste",
+  "retries",
+  "test-streak",
+  "re-reads",
+  "corrections",
+  "compactions",
+  "context-tax",
+  "tool-errors",
+] as const;
 type ProjectView = (typeof PROJECT_VIEWS)[number];
 
 export function Project({ id }: { id: string }) {
@@ -123,7 +137,7 @@ export function Project({ id }: { id: string }) {
           {project && project.compactions > 0
             ? ` · ${plural(project.compactions, "compaction")}`
             : ""}
-          {multiRoot && project ? ` · ${rootText(project.claudeDir)}` : ""}
+          {multiRoot && project ? ` · ${rootText(project)}` : ""}
         </span>
         <ExportMenu projectId={id} />
       </header>
@@ -188,6 +202,19 @@ export function Project({ id }: { id: string }) {
             value={query}
             onChange={setQuery}
           />
+          {sessions.length > 0 && (
+            <p className="muted">
+              Rank them by{" "}
+              {PROJECT_SIGNALS.map((signal, i) => (
+                <span key={signal}>
+                  {i > 0 && " · "}
+                  <a href={signalHref(signal, { projectId: id })}>
+                    {SIGNAL_INFO[signal].name.toLowerCase()}
+                  </a>
+                </span>
+              ))}
+            </p>
+          )}
           <div className="tablewrap">
             <table>
               <thead>

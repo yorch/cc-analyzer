@@ -15,8 +15,9 @@
  * `audit.today`).
  */
 
-import { unpricedNote } from "./cost-framing.ts";
+import { type CostBasis, costWords, unpricedNote } from "./cost-framing.ts";
 import { formatUSD, pct } from "./format-shared.ts";
+import type { EvidenceTarget } from "./session-signals.ts";
 import type { SetupAudit } from "./setup-audit.ts";
 import type {
   AnalyticsRollup,
@@ -32,6 +33,7 @@ import type {
   WhatIfRepricing,
 } from "./stats-types.ts";
 import {
+  CACHE_WASTE_SHARE,
   COMPACTION_MIN_SESSIONS,
   CONTEXT_TAX_MIN_SESSIONS,
   CORRECTION_CAVEAT,
@@ -74,6 +76,8 @@ export interface PortfolioDiagnostic {
   title: string;
   evidence: string;
   action: string;
+  /** Where the numbers in `evidence` can be seen, most direct first. */
+  evidenceTargets?: EvidenceTarget[];
   /** Project the signal is scoped to (or points at), when it is one project's. */
   projectId?: string;
   projectAlias?: string;
@@ -97,7 +101,7 @@ export interface PortfolioSignals {
     summary: CacheSummary;
     ttl: CacheTtlSplit;
     idleBuckets: IdleCacheBucket[];
-    /** Ranked worst-first by un-amortized write $, as `cacheWasteByProject` returns. */
+    /** Ranked worst-first by wasted write $, as `cacheWasteByProject` returns. */
     projects: ProjectCacheRow[];
   };
   /** `compactionUsage()`. */
@@ -126,9 +130,8 @@ export interface PortfolioSignals {
  * error. */
 export const CACHE_LEAKY_MIN_WRITE_COST = 5;
 
-/** A fifth of cache-write spend never read back is a real inefficiency, but
+/** `CACHE_WASTE_SHARE` of cache-write spend wasted is a real inefficiency, but
  * only once the absolute number clears a floor — 20% of $2 is noise. */
-export const CACHE_WASTE_SHARE = 0.2;
 export const CACHE_WASTE_MIN_COST = 10;
 
 /** Idle-bucket comparison needs a handful of sessions per bucket, and the
@@ -277,7 +280,12 @@ interface Ranked extends PortfolioDiagnostic {
  * correlational signal used (idle share × cache waste) carries its caveat in
  * the finding text.
  */
-export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioDiagnostic[] {
+export function buildPortfolioDiagnostics(
+  signals: PortfolioSignals,
+  /** Wording only: which findings fire, and their numbers, never depend on it. */
+  costBasis: CostBasis = "api",
+): PortfolioDiagnostic[] {
+  const words = costWords(costBasis);
   const {
     stats,
     rollup,
@@ -303,10 +311,11 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
       title: "Cache writes are not being read back",
       evidence:
         `Portfolio read:write token ratio is ${ratio.toFixed(1)}× — ` +
-        `${formatUSD(cache.summary.writeCost)} paid to write cache, ${formatUSD(cache.summary.waste)} of it never read back.`,
+        `${formatUSD(cache.summary.writeCost)} ${words.writtenToCache}, about ${formatUSD(cache.summary.waste)} of it wasted.`,
       action:
         "Batch related work so the cache amortizes: avoid long idle gaps mid-task and finish " +
         `related turns together — the prompt cache expires after ${cacheLifetime(cache.ttl)}.`,
+      evidenceTargets: [{ kind: "sessions", signal: "cache-waste" }],
       impact: cache.summary.waste,
     });
   }
@@ -321,14 +330,21 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
     findings.push({
       code: "cache-waste-heavy",
       severity: "warning",
-      title: "A large share of cache-write spend never amortized",
+      title: "A large share of cache writes was wasted",
       evidence:
-        `${formatUSD(cache.summary.waste)} of ${formatUSD(cache.summary.writeCost)} cache-write spend ` +
-        `(${pct(cache.summary.waste / cache.summary.writeCost)}) was never read back` +
+        `About ${formatUSD(cache.summary.waste)} of ${formatUSD(cache.summary.writeCost)} ${words.cacheWriteSpend} ` +
+        `(${pct(cache.summary.waste / cache.summary.writeCost)}) went to writing an already cached ` +
+        "prefix again or was never read back" +
         (top ? `; the top wasting project alone accounts for ${formatUSD(top.waste)}.` : "."),
       action:
-        "Start with the worst project in the cache hit-list: its sessions rebuild cache they " +
-        "then abandon — shorter, more focused sessions usually fix it.",
+        "Start with the worst project in the cache hit-list and open its worst session: the " +
+        "session's findings say whether idle gaps or a changing prompt made it rewrite its cache.",
+      evidenceTargets: [
+        ...(top
+          ? [{ kind: "sessions", signal: "cache-waste", projectId: top.projectId } as const]
+          : []),
+        { kind: "sessions", signal: "cache-waste" },
+      ],
       ...(top
         ? {
             projectId: top.projectId,
@@ -367,6 +383,10 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
           "Idle-heavy sessions rewrite their cache after the 5-minute TTL expires — close out " +
           "or split long-lived sessions instead of leaving them open. Correlational, not causal: " +
           "idle share and cache behavior are both properties of the same sessions.",
+        evidenceTargets: [
+          { kind: "sessions", signal: "cache-waste", idle: high.bucket },
+          { kind: "section", section: "idle-cache" },
+        ],
         impact: 0,
       });
     }
@@ -389,6 +409,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         action:
           "Trim that project's CLAUDE.md and default context, split work into smaller " +
           "sessions, or delegate bulk reading to subagents (they use their own context windows).",
+        evidenceTargets: [{ kind: "sessions", signal: "compactions", projectId: worst.projectId }],
         projectId: worst.projectId,
         projectAlias: worst.projectAlias ?? undefined,
         projectPath: worst.projectPath ?? undefined,
@@ -415,13 +436,13 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         title: "Sessions in one project start with a heavy context tax",
         evidence:
           `Median ${tok(heavy.medianTokens)} tokens (p90 ${tok(heavy.p90Tokens)}) on the first ` +
-          `API call across ${plural(heavy.sessions, "session")} — a floor every session pays ` +
-          "before you type.",
+          `API call across ${plural(heavy.sessions, "session")} — a floor every session ${words.taxFloor}.`,
         action:
           "Audit that project's CLAUDE.md size, MCP servers, and startup hooks." +
           (unusedServers.length > 0
             ? ` The setup audit already flags unused MCP servers (${unusedServers.join(", ")}) — their tool schemas are part of this tax.`
             : ""),
+        evidenceTargets: [{ kind: "sessions", signal: "context-tax", projectId: heavy.projectId }],
         projectId: heavy.projectId,
         projectAlias: heavy.projectAlias ?? undefined,
         projectPath: heavy.projectPath ?? undefined,
@@ -444,14 +465,18 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
       findings.push({
         code: "model-downshift-opportunity",
         severity: "info",
-        title: "The same tokens priced on one cheaper model save real money",
+        title: words.downshiftTitle,
         evidence:
-          `Routing every repriced token to ${s.bestModel} would have cost ${formatUSD(s.bestCost)} ` +
-          `instead of ${formatUSD(s.actualCost)} — ${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
+          `${words.downshiftEvidence(s.bestModel, formatUSD(s.bestCost), formatUSD(s.actualCost))} — ` +
+          `${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
         action:
           "A judgment call, not a directive: this replays your actual token counts at other " +
           "rates — a different model produces different tokens, and quality is not priced in. " +
-          "Try the cheaper model on routine work and compare.",
+          words.downshiftAction,
+        evidenceTargets: [
+          { kind: "section", section: "what-if" },
+          { kind: "sessions", signal: "cost" },
+        ],
         impact: savings,
       });
     }
@@ -476,6 +501,10 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         action:
           "A repeated identical call is usually a tool fighting its input — open the sessions " +
           "with the most retries and read the failing calls before tweaking anything else.",
+        evidenceTargets: [
+          { kind: "sessions", signal: "retries", tool: top.tool },
+          { kind: "sessions", signal: "retries" },
+        ],
         impact: 0,
       });
     }
@@ -513,6 +542,15 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
             "Something recently started failing: check for a changed tool, a new MCP server, " +
             "moved paths, or permission rules — the weekly error chart on the Trends page shows " +
             "when it began.",
+          evidenceTargets: [
+            { kind: "section", section: "tool-error-trend" },
+            {
+              kind: "sessions",
+              signal: "tool-errors",
+              from: recent[0]?.week,
+              to: shiftDay(recent[recent.length - 1]?.week ?? "", 6),
+            },
+          ],
           impact: 0,
         });
       }
@@ -530,13 +568,14 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
       findings.push({
         code: "spend-concentration",
         severity: "info",
-        title: "A few sessions carry most of the spend",
+        title: `A few sessions carry most of the ${words.spend}`,
         evidence:
           `The most expensive 10% of ${plural(dist.sessions, "session")} carry ` +
-          `${pct(dist.topDecileShare)} of total spend (portfolio total ${formatUSD(summary.cost)}).`,
+          `${pct(dist.topDecileShare)} of ${words.totalSpend} (portfolio total ${formatUSD(summary.cost)}).`,
         action:
           "Open the most expensive sessions and read their per-session diagnostics — " +
           "optimizing anything outside that top slice moves little.",
+        evidenceTargets: [{ kind: "sessions", signal: "cost" }],
         impact: 0,
       });
     }
@@ -547,7 +586,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
     findings.push({
       code: "estimated-pricing-share",
       severity: "info",
-      title: "A large share of computed spend used heuristic pricing",
+      title: `A large share of the computed ${words.spend} used heuristic pricing`,
       evidence:
         `${pct(summary.estimatedShare)} of the ${formatUSD(summary.cost)} total was priced by the ` +
         "model-family heuristic rather than an exact rate match.",
@@ -555,6 +594,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         "Run `cc-analyzer pricing update`, then `cc-analyzer index`: sessions whose models now " +
         "have a published price are re-priced. Until then, expect the affected totals to drift " +
         "from the true numbers.",
+      evidenceTargets: [{ kind: "sessions", signal: "estimated" }],
       impact: 0,
     });
   }
@@ -572,6 +612,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         action:
           "Run `cc-analyzer pricing update`, then `cc-analyzer index`: sessions whose models now " +
           "have a price are re-priced. If it stays, the pricing source does not list the model yet.",
+        evidenceTargets: [{ kind: "sessions", signal: "unpriced" }],
         impact: 0,
       });
     }
@@ -590,6 +631,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         action:
           "Run `cc-analyzer audit` (or open the web Tools → Setup tab) for the full " +
           "cross-reference of what's installed against what sessions actually use.",
+        evidenceTargets: [{ kind: "section", section: "setup" }],
         impact: 0,
       });
     }
@@ -603,13 +645,17 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
       findings.push({
         code: "sidechain-imbalance",
         severity: "info",
-        title: "Subagents account for most of the spend",
+        title: `Subagents account for most of the ${words.spend}`,
         evidence:
           `${formatUSD(sc.cost)} of ${formatUSD(sc.totalCost)} (${pct(sc.share)}) ran on subagent ` +
           `sidechains, over ${tok(sc.calls)} API calls.`,
         action:
           "Verify the delegation earns its keep: every subagent re-reads context into its own " +
-          "window. Spot-check the biggest sessions' sidechain spend before delegating more.",
+          "window. Spot-check the biggest sessions' subagent share before delegating more.",
+        evidenceTargets: [
+          { kind: "sessions", signal: "subagents" },
+          { kind: "section", section: "subagents" },
+        ],
         impact: 0,
       });
     } else if (sc.cost === 0 && summary.sessions >= SIDECHAIN_NONE_MIN_SESSIONS) {
@@ -617,10 +663,14 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         code: "sidechain-imbalance",
         severity: "info",
         title: "Subagents are never used",
-        evidence: `0 of ${plural(summary.sessions, "session")} spent anything on a subagent sidechain.`,
+        evidence: `0 of ${plural(summary.sessions, "session")} ran a subagent.`,
         action:
           "Subagents can offload bulk reading and exploration from the main context window " +
           "(reducing compactions and cache churn) — worth trying on large tasks.",
+        evidenceTargets: [
+          { kind: "sessions", signal: "cost" },
+          { kind: "section", section: "subagents" },
+        ],
         impact: 0,
       });
     }
@@ -648,6 +698,10 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
           "Update cc-analyzer (`cc-analyzer update`) — the session format may have moved ahead " +
           "of this parser version. Unparsed lines are excluded from every metric, so totals for " +
           "those sessions read low until the parser catches up.",
+        evidenceTargets: [
+          { kind: "sessions", signal: "unparsed", version: newest.version },
+          { kind: "section", section: "parse-coverage" },
+        ],
         impact: 0,
       });
     }
@@ -674,6 +728,7 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
           "When a test fails twice in a row, step back and read the failure output carefully " +
           "or bisect — repeated blind edit-test cycles burn tokens; consider asking for a " +
           "different approach.",
+        evidenceTargets: [{ kind: "sessions", signal: "test-streak" }],
         impact: 0,
       });
     }
@@ -696,7 +751,8 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
             : "."),
         action:
           "Put hot reference files in CLAUDE.md summaries or delegate bulk reading to " +
-          "subagents — every re-read pays the whole file into context again.",
+          "subagents — every re-read loads the whole file into context again.",
+        evidenceTargets: [{ kind: "sessions", signal: "re-reads" }],
         impact: 0,
       });
     }
@@ -720,7 +776,13 @@ export function buildPortfolioDiagnostics(signals: PortfolioSignals): PortfolioD
         action:
           "Invest in first prompts: more context, constraints, and acceptance criteria up " +
           "front. When a turn misfires, /clear plus a fresh, fuller prompt usually beats " +
-          "iterating on the misfire — corrected turns pay for the work twice.",
+          "iterating on the misfire — a corrected turn does the same work twice.",
+        evidenceTargets: [
+          { kind: "sessions", signal: "corrections" },
+          ...(co.interruptionTurns > 0
+            ? [{ kind: "sessions", signal: "interruptions" } as const]
+            : []),
+        ],
         impact: 0,
       });
     }

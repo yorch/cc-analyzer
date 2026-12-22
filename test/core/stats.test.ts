@@ -86,18 +86,35 @@ beforeAll(() => {
 });
 
 describe("cacheVerdict", () => {
+  const verdict = (
+    ratio: number,
+    over: { waste?: number; rewrites?: number; sessions?: number } = {},
+  ) => cacheVerdict({ ratio, writeCost: 10, waste: 0, rewrites: 0, ...over });
+
   test("thresholds on the read:write ratio", () => {
-    expect(cacheVerdict(3)).toBe("efficient");
-    expect(cacheVerdict(2)).toBe("efficient");
-    expect(cacheVerdict(1.5)).toBe("ok");
-    expect(cacheVerdict(1)).toBe("ok");
-    expect(cacheVerdict(0.5)).toBe("leaky");
-    expect(cacheVerdict(0)).toBe("leaky");
+    expect(verdict(3)).toBe("efficient");
+    expect(verdict(2)).toBe("efficient");
+    expect(verdict(1.5)).toBe("ok");
+    expect(verdict(1)).toBe("ok");
+    expect(verdict(0.5)).toBe("leaky");
+    expect(verdict(0)).toBe("leaky");
+  });
+
+  test("a high ratio does not hide wasted writes or rewrites", () => {
+    expect(verdict(8, { waste: 2, rewrites: 4 })).toBe("leaky");
+    expect(verdict(8, { waste: 0.5 })).toBe("ok");
+    expect(verdict(8, { waste: 0.01, rewrites: 1 })).toBe("ok");
+    // One rewrite in a project of 50 sessions is not a verdict on the project.
+    expect(verdict(8, { waste: 0.01, rewrites: 1, sessions: 50 })).toBe("efficient");
+  });
+
+  test("no cache writes at all never divides by zero", () => {
+    expect(cacheVerdict({ ratio: 5, writeCost: 0, waste: 0, rewrites: 0 })).toBe("efficient");
   });
 });
 
 describe("cacheWasteByProject", () => {
-  test("ranks by un-amortized write $, excludes no-cache projects", () => {
+  test("ranks by wasted write $, excludes no-cache projects", () => {
     const rows = cacheWasteByProject(db);
     expect(rows.map((r) => r.projectId)).toEqual(["p-leaky", "p-mix", "p-eff"]);
     expect(rows.find((r) => r.projectId === "p-none")).toBeUndefined();

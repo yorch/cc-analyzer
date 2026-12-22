@@ -12,18 +12,24 @@
  * `digest-signals.ts`. The SPA imports this module directly, so it can build
  * the exact same markdown the CLI prints — no extra endpoint.
  *
- * Scoping honesty: every period-scoped number here is *session-day-scoped* —
- * a session counts toward the period containing its start day (the `day`
- * column), with all of its cost, even if it ran past midnight. That is the
- * only attribution the index supports, and the rendered footer says so.
+ * Scoping honesty: spend counts in the period its API calls were made in,
+ * activity in the period its session started in. See `digest-signals.ts`; the
+ * rendered footer says so.
  */
 
 import { type CostBasis, costFramingNote, costNoun } from "./cost-framing.ts";
 import { formatCompactDuration, formatSignedCount, formatUSD } from "./format-shared.ts";
+import { mdProse, mdTable, mdText } from "./markdown.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
-import { type KnownLabel, labelProjects, projectDisplayName, rootCell } from "./project-labels.ts";
+import { type KnownLabel, labelProjects, projectDisplayName } from "./project-labels.ts";
 import type { CacheSummary, DayRange } from "./stats-types.ts";
-import { CORRECTION_CAVEAT, SKILL_COST_CAVEAT, shiftDay, weekOf } from "./stats-types.ts";
+import {
+  ATTRIBUTION_NOTE,
+  CORRECTION_CAVEAT,
+  SKILL_COST_CAVEAT,
+  shiftDay,
+  weekOf,
+} from "./stats-types.ts";
 
 /* ——— Period math ————————————————————————————————————————————————————
  * Periods are inclusive `DayRange`s (YYYY-MM-DD, oldest day first) — the same
@@ -178,6 +184,8 @@ export interface WeeklyDigest {
   insights: PortfolioDiagnostic[];
   /** Display-only framing preference; never changes a number, only its wording. */
   costBasis: CostBasis;
+  /** True for the shareable form `redactDigest` (redact.ts) returns. */
+  redacted?: boolean;
   /**
    * Render aid, NOT data: every indexed project's (label, root) pair, built by
    * `digest-signals.ts` (which has the db). `projects` is a top-5 slice, so the
@@ -196,6 +204,16 @@ export interface WeeklyDigest {
 export function withoutRenderAids(d: WeeklyDigest): Omit<WeeklyDigest, "knownLabels"> {
   const { knownLabels: _aid, ...rest } = d;
   return rest;
+}
+
+/** What a digest holds, in its own words: every rendering prints one of these,
+ *  because the text gets pasted where its origin is no longer visible. */
+export function digestPrivacyNote(d: Pick<WeeklyDigest, "redacted">): string {
+  return d.redacted
+    ? "Redacted for sharing: project, skill, tool, MCP server and file names and private model ids " +
+        "are replaced. Spend, counts, dates and public model names are kept."
+    : "Private: includes project names and paths, skill names, and file and server names in the insights. " +
+        "To share it, use `cc-analyzer report --redact`.";
 }
 
 /** Sessions in the period, the number the "nothing happened" branch keys off. */
@@ -274,16 +292,6 @@ export function digestSummaryRows(d: WeeklyDigest, labels: DigestSummaryLabels):
   ];
 }
 
-const row = (cells: string[]): string => `| ${cells.join(" | ")} |`;
-
-function mdTable(headers: string[], align: ("left" | "right")[], rows: string[][]): string {
-  const sep = headers.map((_, i) => (align[i] === "right" ? "---:" : "---"));
-  return [row(headers), row(sep), ...rows.map(row)].join("\n");
-}
-
-/** Escape the one character that would break a markdown table cell. */
-const cell = (s: string): string => s.replaceAll("|", "\\|");
-
 /**
  * Render a digest as paste-ready markdown. Deterministic and side-effect free
  * — the CLI (`cc-analyzer report --md`) and the web "copy as markdown" button
@@ -301,6 +309,8 @@ export function buildDigestMarkdown(
   out.push(`## Claude Code weekly digest — ${d.period.start} → ${d.period.end}`);
   out.push("");
   out.push(`Compared with ${d.prior.start} → ${d.prior.end}.`);
+  out.push("");
+  out.push(`_${digestPrivacyNote(d)}_`);
   const framing = costFramingNote(d.costBasis);
   if (framing) {
     out.push("");
@@ -346,15 +356,12 @@ export function buildDigestMarkdown(
       // Two roots can hold a project for the same cwd, so the table gets a
       // root column the moment more than one root is in play — same rule the
       // terminal renderer and `cmdProjects` apply.
-      const { multiRoot } = labelProjects(
+      const { multiRoot, rootLabel } = labelProjects(
         d.projects,
         (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
         (p) => p.claudeDir,
         known,
       );
-      const projectRoots = [
-        ...new Set([...d.projects.map((p) => p.claudeDir), ...(known ?? []).map((k) => k.root)]),
-      ];
       out.push("### Top projects");
       out.push("");
       out.push(
@@ -367,12 +374,12 @@ export function buildDigestMarkdown(
             : ["left", "right", "right", "right"],
           d.projects.map((p) => {
             const base = [
-              cell(projectDisplayName(p.projectPath, p.projectId, p.projectAlias)),
+              mdText(projectDisplayName(p.projectPath, p.projectId, p.projectAlias)),
               formatUSD(p.cost),
               String(p.sessions),
               formatDigestDelta(p.delta, formatUSD),
             ];
-            return multiRoot ? [...base, cell(rootCell(p.claudeDir, projectRoots))] : base;
+            return multiRoot ? [...base, mdText(rootLabel(p.claudeDir))] : base;
           }),
         ),
       );
@@ -387,7 +394,7 @@ export function buildDigestMarkdown(
           ["Model", "Calls", "Cost", "Prior"],
           ["left", "right", "right", "right"],
           d.models.map((m) => [
-            cell(m.model),
+            mdText(m.model),
             formatSignedCount(m.calls),
             formatUSD(m.cost),
             formatUSD(m.priorCost),
@@ -401,7 +408,7 @@ export function buildDigestMarkdown(
     out.push("");
     out.push(
       `- Writes ${formatUSD(d.cache.writeCost)}, reads ${formatUSD(d.cache.readCost)}, ` +
-        `un-amortized ${formatUSD(d.cache.waste)} (written but never read back).`,
+        `about ${formatUSD(d.cache.waste)} of the writes wasted (cached again, or never read back).`,
     );
     out.push("");
 
@@ -440,7 +447,7 @@ export function buildDigestMarkdown(
           ["Skill", "Invocations", "Turns", "Turn $"],
           ["left", "right", "right", "right"],
           d.skills.map((s) => [
-            cell(s.name),
+            mdText(s.name),
             formatSignedCount(s.invocations),
             formatSignedCount(s.attributedTurns),
             formatUSD(s.attributedCost),
@@ -459,19 +466,24 @@ export function buildDigestMarkdown(
     out.push("No findings — the portfolio looks healthy by every rule.");
   } else {
     for (const f of d.insights) {
-      out.push(`- **${f.severity === "warning" ? "!" : "·"} ${f.title}** — ${f.evidence}`);
-      out.push(`  - Next: ${f.action}`);
+      out.push(
+        `- **${f.severity === "warning" ? "!" : "·"} ${mdProse(f.title)}** — ${mdText(f.evidence)}`,
+      );
+      out.push(`  - Next: ${mdProse(f.action)}`);
     }
   }
   out.push("");
   out.push("---");
   out.push("");
   out.push(
-    "Sessions are attributed to their start day, so a session that runs past midnight counts " +
-      "entirely in the period it began. Insights above are current state across the whole " +
-      "portfolio, not period-scoped.",
+    `${ATTRIBUTION_NOTE} Insights above are current state across the whole portfolio, not ` +
+      "period-scoped.",
   );
   out.push("");
-  out.push("Generated by `cc-analyzer report`.");
+  out.push(
+    d.redacted
+      ? "Generated by `cc-analyzer report --redact`."
+      : "Generated by `cc-analyzer report`.",
+  );
   return out.join("\n");
 }

@@ -416,7 +416,7 @@ function ReliabilityPanel({
       ))}
       {thrash.redundantReads > 0 && (
         <Text color={role.muted}>
-          {"".padEnd(13)}every re-read pays the whole file into context again
+          {"".padEnd(13)}every re-read loads the whole file into context again
         </Text>
       )}
       <Box marginTop={1} flexDirection="column">

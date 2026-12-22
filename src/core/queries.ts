@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { IndexedProject, IndexedSession, SessionWithProject } from "./api-types.ts";
+import { ownCompactions } from "./compactions.ts";
 import { type ProjectRefMatch, resolveProjectRef } from "./project-labels.ts";
 
 /** SQL fragments summing the two token buckets shown next to cost. */
@@ -17,13 +18,24 @@ export const LAST_ACTIVITY_MS =
   "COALESCE(CAST(ROUND((julianday(end_time) - 2440587.5) * 86400000) AS INTEGER), mtime_ms)";
 
 /**
+ * SQL expression for the Claude root a session belongs to. For this computer's
+ * archived copy of a configured root that is the live root (`project_root`), not
+ * the archive directory it was read from (`claude_dir`).
+ */
+export const ROW_CLAUDE_DIR = "COALESCE(project_root, claude_dir)";
+
+/**
  * SQL expression for a `GROUP BY project_id` query's Claude root. Unaliased
  * ids are root-qualified, but an alias group (`alias~sha256`) merges rows from
  * several roots, so the root is reported only when the group has exactly one
- * distinct `claude_dir`; '' means "spans several roots".
+ * distinct root; '' means "spans several roots".
  */
-export const GROUP_CLAUDE_DIR =
-  "CASE WHEN COUNT(DISTINCT claude_dir) = 1 THEN MAX(claude_dir) ELSE '' END";
+export const GROUP_CLAUDE_DIR = `CASE WHEN COUNT(DISTINCT ${ROW_CLAUDE_DIR}) = 1
+  THEN MAX(${ROW_CLAUDE_DIR}) ELSE '' END`;
+
+/** Beside `GROUP_CLAUDE_DIR`: the readable name of that root when it is an
+ *  archived one (NULL otherwise). Meaningless when the root is ''. */
+const GROUP_ROOT_NAME = "MAX(CASE WHEN project_root IS NULL THEN root_name END)";
 
 export type { IndexedProject, IndexedSession, SessionWithProject };
 
@@ -42,6 +54,7 @@ function canonicalPath(path: string): string {
 
 /** Session columns shared by the cross-project queries below. */
 const SESSION_COLUMNS = `session_id AS sessionId,
+  ${ROW_CLAUDE_DIR} AS claudeDir,
   path,
   title,
   project_path AS projectPath,
@@ -69,18 +82,22 @@ export function listIndexedProjects(db: Database): IndexedProject[] {
         MAX(project_alias) AS projectAlias,
         MAX(project_path) AS projectPath,
         ${GROUP_CLAUDE_DIR} AS claudeDir,
+        ${GROUP_ROOT_NAME} AS rootName,
         COUNT(*) AS sessions,
         SUM(cost_total) AS cost,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens,
-        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs,
-        COALESCE(SUM(compactions), 0) AS compactions
+        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs
       FROM sessions
       GROUP BY project_id
       ORDER BY lastActivityMs DESC`,
     )
-    .all() as IndexedProject[];
-  return rows;
+    .all() as Omit<IndexedProject, "compactions">[];
+  const compactions = new Map<string, number>();
+  for (const { projectId, own } of ownCompactions(db)) {
+    compactions.set(projectId, (compactions.get(projectId) ?? 0) + own.length);
+  }
+  return rows.map((row) => ({ ...row, compactions: compactions.get(row.projectId) ?? 0 }));
 }
 
 /** Raw naming fields of one indexed project; surfaces derive their base label. */
@@ -90,6 +107,8 @@ export interface KnownProject {
   projectPath: string | null;
   /** '' = alias group spanning several roots. */
   claudeDir: string;
+  /** Readable name of an archived root (see `KnownLabel.rootName`). */
+  rootName: string | null;
 }
 
 /**
@@ -103,7 +122,8 @@ export function knownProjectLabels(db: Database): KnownProject[] {
       `SELECT project_id AS projectId,
         MAX(project_alias) AS projectAlias,
         MAX(project_path) AS projectPath,
-        ${GROUP_CLAUDE_DIR} AS claudeDir
+        ${GROUP_CLAUDE_DIR} AS claudeDir,
+        ${GROUP_ROOT_NAME} AS rootName
       FROM sessions
       GROUP BY project_id`,
     )
@@ -122,14 +142,15 @@ export function indexedProjectForPath(
   const cwd = canonicalPath(workingDirectory);
   const rows = db
     .query(
-      `SELECT project_id AS projectId, project_path AS projectPath
+      `SELECT project_id AS projectId, project_path AS projectPath,
+        MIN(project_root IS NULL AND root_name IS NOT NULL) AS archiveOnly
       FROM sessions
       WHERE project_path IS NOT NULL
       GROUP BY project_id, project_path`,
     )
-    .all() as IndexedProjectMatch[];
+    .all() as (IndexedProjectMatch & { archiveOnly: number })[];
 
-  return rows
+  const [best] = rows
     .filter((row) => {
       const rel = relative(canonicalPath(row.projectPath), cwd);
       return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
@@ -137,10 +158,13 @@ export function indexedProjectForPath(
     .sort(
       (a, b) =>
         canonicalPath(b.projectPath).length - canonicalPath(a.projectPath).length ||
-        // Several roots can hold a project for the same cwd; break the tie on id
-        // so `stats --current` picks the same one every run rather than at random.
+        // Several roots can hold a project for the same cwd: a live one is the
+        // directory we are in, an archived one another computer's. Then by id, so
+        // `stats --current` picks the same one every run rather than at random.
+        a.archiveOnly - b.archiveOnly ||
         a.projectId.localeCompare(b.projectId),
-    )[0];
+    );
+  return best && { projectId: best.projectId, projectPath: best.projectPath };
 }
 
 /**
@@ -166,7 +190,31 @@ export function resolveIndexedProject(db: Database, ref: string): ProjectRefMatc
       WHERE project_path IS NOT NULL`,
     )
     .all() as { id: string; path: string }[];
-  return resolveProjectRef(ref, ids, paths);
+  const match = resolveProjectRef(ref, ids, paths);
+  return match.status === "unknown" ? resolveArchivedProjectId(db, ref) : match;
+}
+
+/**
+ * An id that names a project by its place in the archive
+ * (`archive-<machine>-<slug>~<dir>`), used before those sessions were grouped
+ * with their live root (or under an alias): the project they are in now. Looked
+ * up through the rows read from that directory, so it can never name another
+ * computer's project that happens to share the slug.
+ */
+function resolveArchivedProjectId(db: Database, ref: string): ProjectRefMatch {
+  const parts = ref.match(/^archive-([0-9a-f-]{36})-([^~]+)~(.+)$/);
+  if (!parts) return { status: "unknown" };
+  const dir = `/machines/${parts[1]}/roots/${parts[2]}/projects/${parts[3]}/`;
+  const ids = (
+    db
+      .query(
+        `SELECT DISTINCT project_id AS id FROM sessions
+        WHERE instr(replace(path, '\\', '/'), ?) > 0`,
+      )
+      .all(dir) as { id: string }[]
+  ).map((r) => r.id);
+  if (ids.length > 1) return { status: "ambiguous", candidates: ids };
+  return ids[0] === undefined ? { status: "unknown" } : { status: "found", id: ids[0] };
 }
 
 /** Sessions within a project, most recent first. */
@@ -324,4 +372,37 @@ export function sessionRowById(db: Database, id: string): SessionRefRow | undefi
     .query(`${select} WHERE path LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' ${order}`)
     .get(baseA, baseB, baseA, baseB) as SessionRefRow | undefined;
   return named ?? exact ?? undefined;
+}
+
+/**
+ * Paths of every indexed session a typed id or path can mean, newest first. One
+ * for an indexed path or a tagged ref; for a bare id or file name, every row
+ * whose file has that name, or failing that every row with that `session_id`
+ * (so the continuations of a session are not offered as copies of it). What `sessionRowById` chose from. It must pick one row for a link to open;
+ * this lets a surface say that there were others instead of picking silently.
+ * Input is matched against indexed values only, never read as a file.
+ */
+export function sessionMatches(db: Database, input: string): string[] {
+  const select = "SELECT path FROM sessions";
+  const isIndexed = (path: string) => db.query(`${select} WHERE path = ?`).get(path) !== null;
+  if (isIndexed(input)) return [input];
+  // A subagent transcript belongs to the session whose directory it sits in.
+  const parent = input.match(/^(.+)[\\/]subagents[\\/][^\\/]+$/)?.[1];
+  if (parent && isIndexed(`${parent}.jsonl`)) return [`${parent}.jsonl`];
+  const id = sessionBasename(parent ?? input);
+  if (!id) return [];
+  if (/~[0-9a-f]{8}$/.test(id)) {
+    const path = sessionRowById(db, id)?.path;
+    if (path) return [path];
+  }
+  const like = escapeLike(id);
+  const rows = db
+    .query(
+      `${select} WHERE session_id = ? OR path LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\'
+      ORDER BY mtime_ms DESC, path`,
+    )
+    .all(id, `%/${like}.jsonl`, `%\\\\${like}.jsonl`) as { path: string }[];
+  const paths = rows.map((r) => r.path);
+  const named = paths.filter((p) => sessionBasename(p).toLowerCase() === id.toLowerCase());
+  return named.length > 0 ? named : paths;
 }
