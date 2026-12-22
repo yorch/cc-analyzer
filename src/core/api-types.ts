@@ -48,6 +48,9 @@ export interface IndexedProject {
    *  projects from different roots apart in a list. '' = an alias group that
    *  spans several roots. */
   claudeDir: string;
+  /** What to call `claudeDir` when it is an archived root, whose path is only
+   *  ids: "desk: work/.claude". */
+  rootName?: string | null;
   sessions: number;
   cost: number;
   ioTokens: number;
@@ -74,6 +77,8 @@ export interface IndexedSession extends TokenSplit {
 /** A session row that also carries its project path, for cross-project listings. */
 export interface SessionWithProject extends IndexedSession {
   projectPath: string | null;
+  /** The Claude root its project lives under. Absent for an unindexed session. */
+  claudeDir?: string;
 }
 
 export interface InsightsResponse {

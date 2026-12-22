@@ -185,8 +185,9 @@ describe("projectMatches as the Projects filter (lone untagged rows)", () => {
 
 describe("rootText", () => {
   test("an alias group spanning roots reads 'several roots', never blank", () => {
-    expect(rootText("")).toBe("several roots");
-    expect(rootText("/mnt/work/.claude")).toBe("/mnt/work/.claude");
+    expect(rootText({ claudeDir: "" })).toBe("several roots");
+    expect(rootText({ claudeDir: "/mnt/work/.claude" })).toBe("/mnt/work/.claude");
+    expect(rootText({ claudeDir: "/a/machines/x/roots/y", rootName: "desk" })).toBe("desk");
   });
 });
 

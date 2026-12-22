@@ -14,16 +14,17 @@ import {
 } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import type { ClaudeRoot } from "./claude-roots.ts";
+import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
 import { fileCoveredBy, listAllSessions, type SessionInfo } from "./discover.ts";
 import { stateDir } from "./paths.ts";
 import {
   ARCHIVE_MACHINE_ID_PATTERN,
+  archivePathWasUsed,
   getArchiveMachineLabel,
   getArchivePath,
   readStoredArchiveMachineId,
+  recordArchivePathUsed,
   setArchiveMachineId,
-  setWrittenArchivePath,
 } from "./prefs.ts";
 import {
   MAX_ALIAS_UPDATED_AT,
@@ -34,7 +35,9 @@ import {
   readProjectAliases,
   writeMachineAliases,
 } from "./project-aliases.ts";
+import { rootTag } from "./project-labels.ts";
 import { acquireLock, isLooseMode } from "./state-files.ts";
+import { singleLine } from "./terminal-text.ts";
 
 export interface ArchiveResult {
   copied: number;
@@ -63,6 +66,11 @@ export interface ArchiveMachine {
   id: string;
   label: string;
   hostnames: string[];
+  /**
+   * The Claude directory each `roots/<slug>` was copied from, so other computers
+   * can name it. Absent in records written by 0.28 and older, which also drop it.
+   */
+  roots?: Record<string, string>;
 }
 
 /**
@@ -74,6 +82,8 @@ export interface ArchiveMachineEntry {
   id: string;
   label?: string;
   hostnames: string[];
+  /** Original path per `roots/<slug>`, when the record has any. */
+  roots?: Record<string, string>;
   identified: boolean;
 }
 
@@ -123,6 +133,20 @@ const MAX_LISTED = 5;
 /** Raised when archiving would have to guess which archived computer this is. */
 export class ArchiveIdentityError extends Error {}
 
+/** Raised instead of starting a new repository where a used one is missing right now. */
+export class ArchiveMissingError extends Error {
+  constructor(repo: string) {
+    super(
+      `the archive repository is not available: ${repo}\n` +
+        "It was used before, so nothing was written: a new, empty archive in its place would hide " +
+        "the sessions and aliases the real one holds.\n" +
+        "If it is on a removable or network drive, reconnect it and try again.\n" +
+        "If it is gone, or you want a new, empty archive there: cc-analyzer archive run --new\n" +
+        "To use another folder: cc-analyzer archive set <path>",
+    );
+  }
+}
+
 /**
  * Read every `machines/<id>/machine.json`. Tolerant: this is a file humans and
  * merges can touch, so a missing or malformed one is skipped, never thrown.
@@ -150,7 +174,19 @@ async function readMachineRecord(machinesDir: string, dir: string): Promise<Arch
       ? rec.hostnames.filter((h): h is string => typeof h === "string" && h.length > 0)
       : [];
     const label = typeof rec.label === "string" && rec.label.trim() ? rec.label : rec.id;
-    return { version: 1, id: rec.id, label, hostnames };
+    const roots = Object.fromEntries(
+      Object.entries(typeof rec.roots === "object" && rec.roots !== null ? rec.roots : {}).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === "string" && entry[1].trim() !== "",
+      ),
+    );
+    return {
+      version: 1,
+      id: rec.id,
+      label,
+      hostnames,
+      ...(Object.keys(roots).length > 0 ? { roots } : {}),
+    };
   } catch {
     // Missing or malformed: shrink the list instead of failing.
     return null;
@@ -175,7 +211,13 @@ export async function listArchiveMachineEntries(
     const record = await readMachineRecord(machinesDir, dir);
     entries.push(
       record
-        ? { id: dir, label: record.label, hostnames: record.hostnames, identified: true }
+        ? {
+            id: dir,
+            label: record.label,
+            hostnames: record.hostnames,
+            ...(record.roots ? { roots: record.roots } : {}),
+            identified: true,
+          }
         : { id: dir, hostnames: [], identified: false },
     );
   }
@@ -345,8 +387,16 @@ export async function adoptArchiveMachine(
   setArchiveMachineId(id);
 }
 
-/** Write/refresh this machine's record, unioning hostnames. Returns whether the file changed. */
-async function writeMachineRecord(repo: string, id: string, host: string): Promise<boolean> {
+/**
+ * Write/refresh this machine's record, unioning hostnames and source roots.
+ * Returns whether the file changed.
+ */
+async function writeMachineRecord(
+  repo: string,
+  id: string,
+  host: string,
+  sourceRoots: ClaudeRoot[] = [],
+): Promise<boolean> {
   const existing = (await readArchiveMachines(repo)).find((m) => m.id === id);
   // Never add this host to a record that names other hosts only: archiving
   // from here must not launder a --force adoption into a recorded fact, or the
@@ -354,11 +404,18 @@ async function writeMachineRecord(repo: string, id: string, host: string): Promi
   const recorded = existing?.hostnames ?? [];
   const hostnames =
     recorded.length > 0 && !recorded.includes(host) ? recorded : [...new Set([...recorded, host])];
+  const roots = {
+    ...existing?.roots,
+    ...Object.fromEntries(sourceRoots.map((root) => [root.slug, root.path])),
+  };
   const record: ArchiveMachine = {
     version: 1,
     id,
     label: getArchiveMachineLabel(),
     hostnames: [...hostnames].sort(),
+    ...(Object.keys(roots).length > 0
+      ? { roots: Object.fromEntries(Object.entries(roots).sort(([a], [b]) => (a < b ? -1 : 1))) }
+      : {}),
   };
   const body = `${JSON.stringify(record, null, 2)}\n`;
   const file = join(repo, "machines", id, MACHINE_FILE);
@@ -427,7 +484,18 @@ async function canonicalPath(path: string): Promise<string> {
   }
 }
 
-async function ensureRepository(path: string): Promise<void> {
+/** Whether an archive used before is missing right now, so a new one must not take its place. */
+export async function usedArchiveIsMissing(repo: string): Promise<boolean> {
+  return archivePathWasUsed(repo) && (await unavailableArchive(repo)) !== undefined;
+}
+
+/**
+ * Create the repository on first use. One that was used before and is missing
+ * now (an unplugged drive, an empty mount point) is refused unless `startNew`.
+ * `path` is the configured one, the spelling its use is recorded under.
+ */
+async function ensureRepository(path: string, startNew = false): Promise<void> {
+  if (!startNew && (await usedArchiveIsMissing(path))) throw new ArchiveMissingError(path);
   // Private when new; a directory the user already made keeps its mode.
   await mkdir(path, { recursive: true, mode: 0o700 });
   // The archive must BE a repository root, never a directory inside some other
@@ -725,6 +793,8 @@ const ARCHIVE_LOCK_WAIT_MS = 10 * 60 * 1000;
 export interface ArchiveOptions {
   /** Called once when another process holds the archive and this one has to wait. */
   onWait?: () => void;
+  /** Start a new, empty archive where one used before is missing (`archive run --new`). */
+  startNew?: boolean;
 }
 
 /**
@@ -753,10 +823,13 @@ export async function archiveSessions(
   roots: ClaudeRoot[],
   options: ArchiveOptions = {},
 ): Promise<ArchiveResult> {
-  return await withArchiveLock(options, () => archiveSessionsLocked(roots));
+  return await withArchiveLock(options, () => archiveSessionsLocked(roots, options.startNew));
 }
 
-async function archiveSessionsLocked(roots: ClaudeRoot[]): Promise<ArchiveResult> {
+async function archiveSessionsLocked(
+  roots: ClaudeRoot[],
+  startNew = false,
+): Promise<ArchiveResult> {
   const configuredPath = getArchivePath();
   if (!configuredPath)
     throw new Error("No archive repository configured. Run `cc-analyzer archive set <path>`.");
@@ -772,7 +845,13 @@ async function archiveSessionsLocked(roots: ClaudeRoot[]): Promise<ArchiveResult
       throw new Error(`Archive repository must not overlap a Claude data directory: ${repo}`);
     }
   }
-  await ensureRepository(repo);
+  if (startNew && !(await unavailableArchive(repo))) {
+    throw new Error(
+      `${repo} already holds files, so there is nothing to start anew. ` +
+        "Run `cc-analyzer archive run` without --new.",
+    );
+  }
+  await ensureRepository(repo, startNew);
   const leftovers = await requireCleanRepository(repo, readStoredArchiveMachineId());
   let machine = await resolveArchiveMachine(repo);
   if (machine.source === "unidentified") {
@@ -790,7 +869,7 @@ async function archiveSessionsLocked(roots: ClaudeRoot[]): Promise<ArchiveResult
   }
   const machineId = machine.id;
   await ensureAttributes(repo);
-  await writeMachineRecord(repo, machineId, hostname());
+  await writeMachineRecord(repo, machineId, hostname(), roots);
   const sessions = await listAllSessions(roots);
   let copied = 0;
   let unchanged = 0;
@@ -814,7 +893,7 @@ async function archiveSessionsLocked(roots: ClaudeRoot[]): Promise<ArchiveResult
         ? "Archive files from an interrupted run"
         : "Update archive machine metadata",
   );
-  setWrittenArchivePath(configuredPath);
+  recordArchivePathUsed(repo);
   return {
     copied,
     unchanged,
@@ -989,7 +1068,9 @@ export function unavailableArchiveWarning(repo: string, rowsKept?: boolean): str
   return (
     `the archive repository is not available: ${repo}. ${effect}` +
     "If it is on a removable or network drive, reconnect it. " +
-    "If it does not exist yet, `cc-analyzer archive run` creates it. " +
+    (archivePathWasUsed(repo)
+      ? "To start a new, empty archive there instead: `cc-analyzer archive run --new`. "
+      : "If it does not exist yet, `cc-analyzer archive run` creates it. ") +
     "To stop using it: `cc-analyzer archive unset`."
   );
 }
@@ -997,13 +1078,18 @@ export function unavailableArchiveWarning(repo: string, rowsKept?: boolean): str
 /**
  * Build stable archive roots in Claude's normal on-disk layout.
  *
- * Every machine's every root is returned: nothing here depends on which
- * computer is "this one". A backup copy of a session that still exists live is
- * dropped per session by `dedupeSessions` (discover.ts), so an identity mistake
- * can never hide a session. An unavailable repository yields none; see
+ * Every machine's every root is returned: which computer is "this one" decides
+ * only which project a root's sessions belong to (`archiveRoot`), never whether
+ * they are read. A backup copy of a session that still exists live is dropped
+ * per session by `dedupeSessions` (discover.ts), so an identity mistake can
+ * never hide a session. An unavailable repository yields none; see
  * `unavailableArchive` for what callers must then keep.
  */
-export async function listArchiveRoots(repo = getArchivePath()): Promise<ClaudeRoot[]> {
+export async function listArchiveRoots(
+  repo = getArchivePath(),
+  /** The live roots in effect, which this computer's own archived roots join. */
+  liveRoots: ClaudeRoot[] = claudeRoots(),
+): Promise<ClaudeRoot[]> {
   if (!repo) return [];
   const machinesDir = archiveMachinesDir(repo);
   // Filtered by the SAME pattern `listArchiveMachineEntries` uses. The two must
@@ -1014,6 +1100,7 @@ export async function listArchiveRoots(repo = getArchivePath()): Promise<ClaudeR
     ARCHIVE_MACHINE_ID_PATTERN.test(d),
   );
   const roots: ClaudeRoot[] = [];
+  const own = readStoredArchiveMachineId();
   for (const machine of machines.sort()) {
     const rootsDir = join(machinesDir, machine, "roots");
     const sourceRoots = await readdir(rootsDir).catch(() => []);
@@ -1021,8 +1108,81 @@ export async function listArchiveRoots(repo = getArchivePath()): Promise<ClaudeR
       const path = join(rootsDir, sourceRoot);
       const projects = await stat(join(path, "projects")).catch(() => null);
       if (!projects?.isDirectory()) continue;
-      roots.push({ path, slug: `archive-${machine}-${sourceRoot}`, source: "archive" });
+      roots.push(archiveRoot(path, machine, sourceRoot, own, liveRoots));
     }
   }
-  return roots;
+  const names = await archiveRootNames(repo, roots);
+  return roots.map((root) => ({ ...root, name: names.get(root.path) }));
+}
+
+/**
+ * How an archived root is identified. THE RULE: a root of this computer (its
+ * recorded id, never a guess) whose slug is a configured live root's holds that
+ * root's projects, so a project stays one project when Claude Code's cleanup
+ * leaves its old sessions only in the archive. Everything else is a root of its
+ * own: another computer's, one no longer configured here, or any while this
+ * computer's identity is unresolved.
+ */
+function archiveRoot(
+  path: string,
+  machine: string,
+  sourceSlug: string,
+  own: string | undefined,
+  liveRoots: readonly ClaudeRoot[],
+): ClaudeRoot {
+  const slug = `archive-${machine}-${sourceSlug}`;
+  const live = machine === own ? liveRoots.find((root) => root.slug === sourceSlug) : undefined;
+  return live
+    ? { path, slug: live.slug, source: "archive", projectRoot: live.path, archiveSlug: slug }
+    : { path, slug, source: "archive" };
+}
+
+/**
+ * `archiveRoot` for the `claude_dir` of an indexed row, without reading the
+ * archive: rows kept while it is unavailable still follow the identity and the
+ * configured roots. Undefined when `dir` is not an archived root of `repo`.
+ */
+export function archiveRootOfRow(
+  dir: string,
+  repo: string,
+  liveRoots: readonly ClaudeRoot[],
+): ClaudeRoot | undefined {
+  const [machine, roots, slug, ...rest] = relative(archiveMachinesDir(repo), dir).split(sep);
+  if (!machine || roots !== "roots" || !slug || rest.length > 0) return undefined;
+  if (!ARCHIVE_MACHINE_ID_PATTERN.test(machine)) return undefined;
+  return archiveRoot(dir, machine, slug, readStoredArchiveMachineId(), liveRoots);
+}
+
+/**
+ * A readable, unique name per archived root: the computer's label (else its
+ * hostname) and the directory it was copied from ("desk: work/.claude"). Ids
+ * appear only where a record is missing or two computers share a label.
+ */
+async function archiveRootNames(
+  repo: string,
+  roots: readonly ClaudeRoot[],
+): Promise<Map<string, string>> {
+  const machines = (await listArchiveMachineEntries(repo)).map((m) => {
+    const label = m.label !== undefined && m.label !== m.id ? m.label : m.hostnames[0];
+    return { ...m, who: singleLine(label ?? "").trim() || `computer ${m.id.slice(0, 8)}` };
+  });
+  const names = new Map<string, string>();
+  for (const m of machines) {
+    const shared = machines.some((o) => o !== m && o.who.toLowerCase() === m.who.toLowerCase());
+    const who = shared ? `${m.who} ${m.id.slice(0, 8)}` : m.who;
+    const own = roots.filter((root) => dirname(dirname(root.path)).endsWith(`${sep}${m.id}`));
+    const sources = own.map((root) => m.roots?.[basename(root.path)]);
+    const known = sources.filter((s): s is string => s !== undefined);
+    own.forEach((root, i) => {
+      const source = sources[i];
+      const what =
+        source !== undefined
+          ? singleLine(rootTag(source, known))
+          : own.length > 1
+            ? basename(root.path)
+            : undefined;
+      names.set(root.path, what === undefined ? who : `${who}: ${what}`);
+    });
+  }
+  return names;
 }

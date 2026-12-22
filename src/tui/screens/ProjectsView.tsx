@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { useMemo, useState } from "react";
 import { formatUSD } from "../../cli/format.ts";
+import { knownLabelPairs } from "../../cli/known-labels.ts";
 import type { PortfolioDiagnostic } from "../../core/portfolio-diagnostics.ts";
 import { labelProjects, projectDisplayName } from "../../core/project-labels.ts";
 import type { IndexedProject } from "../../core/queries.ts";
@@ -62,6 +63,7 @@ export function ProjectsView({
         projects,
         (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
         (p) => p.claudeDir,
+        knownLabelPairs(projects),
       ),
     [projects],
   );

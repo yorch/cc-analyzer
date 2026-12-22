@@ -22,12 +22,7 @@ import {
   type PortfolioDiagnostic,
 } from "../core/portfolio-diagnostics.ts";
 import type { TokenCounts } from "../core/pricing.ts";
-import {
-  type KnownLabel,
-  labelProjects,
-  projectDisplayName,
-  rootCell,
-} from "../core/project-labels.ts";
+import { type KnownLabel, labelProjects, projectDisplayName } from "../core/project-labels.ts";
 import { buildSessionDiagnostics } from "../core/session-diagnostics.ts";
 import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "../core/session-insights.ts";
 import { SETUP_AUDIT_CAVEAT, type SetupAudit } from "../core/setup-audit.ts";
@@ -82,13 +77,6 @@ export interface RenderOptions {
    *  the index has several roots. Absent = judge by the rendered rows only. */
   known?: readonly KnownLabel[];
 }
-
-/** The distinct roots behind a ranked table: its own rows plus every known
- *  project's, so a root tag is the same whether or not the slice shows that root. */
-const rootsOf = (
-  rows: readonly { claudeDir: string }[],
-  known: readonly KnownLabel[] = [],
-): string[] => [...new Set([...rows.map((p) => p.claudeDir), ...known.map((k) => k.root)])];
 
 const ANSI = {
   reset: "\u001B[0m",
@@ -729,13 +717,12 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
       // a root column the moment more than one root is in play — the same
       // decision `cmdProjects` makes, applied here because the digest table
       // has room for the full column instead of a suffixed label.
-      const { multiRoot } = labelProjects(
+      const { multiRoot, rootLabel } = labelProjects(
         d.projects,
         (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
         (p) => p.claudeDir,
         d.knownLabels,
       );
-      const projectRoots = rootsOf(d.projects, d.knownLabels);
       lines.push(`\n${section("Top projects", options)}`);
       lines.push(
         table(
@@ -749,7 +736,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
               change(p.delta, formatUSD),
               truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 44),
             ];
-            return multiRoot ? [...base, truncate(rootCell(p.claudeDir, projectRoots), 24)] : base;
+            return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
           }),
           {
             align: multiRoot
@@ -1085,13 +1072,12 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
     // root column the moment more than one root is in play — the CLI table
     // has room for the full column instead of the suffixed label the
     // space-constrained surfaces use (see `labelProjects`'s docstring).
-    const { multiRoot } = labelProjects(
+    const { multiRoot, rootLabel } = labelProjects(
       v.byProject,
       (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
       (p) => p.claudeDir,
       options.known,
     );
-    const projectRoots = rootsOf(v.byProject, options.known);
     lines.push(`\n${section("Top projects by cost", options)}`);
     lines.push(
       table(
@@ -1105,7 +1091,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
             String(p.sessions),
             truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 52),
           ];
-          return multiRoot ? [...base, truncate(rootCell(p.claudeDir, projectRoots), 24)] : base;
+          return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
         }),
         {
           align: multiRoot
@@ -1173,13 +1159,12 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
     const ct = v.contextTax;
     const top10 = ct.byProject.slice(0, 10);
     // Same root-disambiguation decision as the other ranked project tables.
-    const { multiRoot } = labelProjects(
+    const { multiRoot, rootLabel } = labelProjects(
       top10,
       (p) => projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
       (p) => p.claudeDir,
       options.known,
     );
-    const projectRoots = rootsOf(top10, options.known);
     lines.push(`\n${section("Context tax · tokens before you type", options)}`);
     lines.push(
       table(
@@ -1194,7 +1179,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
             String(p.sessions),
             truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 44),
           ];
-          return multiRoot ? [...base, truncate(rootCell(p.claudeDir, projectRoots), 24)] : base;
+          return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
         }),
         {
           align: multiRoot

@@ -1,5 +1,7 @@
 import { projectDisplayName } from "../../src/core/project-labels.ts";
 import { ApiError, ambiguousProjectCandidates, type IndexedProject } from "./api.ts";
+import { PathText } from "./PathText.tsx";
+import { rootText } from "./project-label.ts";
 import { link } from "./router.ts";
 
 export function LoadingNotice({ children }: { children: string }) {
@@ -78,7 +80,8 @@ export function AmbiguousProjectNotice({
         “{attempted}” matches {candidates.length} projects.
       </strong>
       <span className="muted">
-        More than one configured Claude data directory holds a project by that name — pick one:
+        More than one Claude data directory or archived computer holds a project by that name — pick
+        one:
       </span>
       <ul className="disambig-list">
         {candidates.map((candidateId) => {
@@ -86,9 +89,14 @@ export function AmbiguousProjectNotice({
           return (
             <li key={candidateId}>
               <a href={link.project(candidateId)}>
-                {projectDisplayName(project?.projectPath ?? null, candidateId)}
+                {projectDisplayName(project?.projectPath, candidateId, project?.projectAlias)}
               </a>
-              {project && <span className="muted"> · {project.claudeDir}</span>}
+              {project && (
+                <span className="muted">
+                  {" · "}
+                  <PathText path={rootText(project)} />
+                </span>
+              )}
             </li>
           );
         })}

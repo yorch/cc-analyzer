@@ -3,7 +3,7 @@ import { type Compaction, isTestCommand } from "./analyze.ts";
 import { dedupeCompactions, summarizeCompactions } from "./chart-series.ts";
 import type { PricingTable, TokenCounts } from "./pricing.ts";
 import { cacheTokens, ioTokens } from "./pricing.ts";
-import { GROUP_CLAUDE_DIR, sessionRowById } from "./queries.ts";
+import { GROUP_CLAUDE_DIR, ROW_CLAUDE_DIR, sessionRowById } from "./queries.ts";
 import { compareVersions } from "./release.ts";
 import { repriceModelMixes } from "./session-insights.ts";
 import type {
@@ -79,7 +79,8 @@ export const CACHE_TOKENS = "cache_write_5m + cache_write_1h + cache_read";
  * Activity (turns, tools, corrections) has no such split and stays on the day
  * its session started; `ATTRIBUTION_NOTE` says so to the reader.
  */
-export const USAGE = `(SELECT u.*, s.project_id, s.project_alias, s.project_path, s.claude_dir
+export const USAGE = `(SELECT u.*, s.project_id, s.project_alias, s.project_path, s.claude_dir,
+      s.project_root
     FROM session_usage u JOIN sessions s ON s.path = u.path)`;
 
 /** Sessions active in a group of `USAGE` rows, each counted once. */
@@ -1265,7 +1266,7 @@ export function contextTax(db: Database, projectId?: string, limit = 30): Contex
   }>(
     db,
     `SELECT project_id AS projectId, project_alias AS projectAlias,
-        project_path AS projectPath, claude_dir AS claudeDir,
+        project_path AS projectPath, ${ROW_CLAUDE_DIR} AS claudeDir,
         first_prompt_tokens AS tokens
       FROM sessions
       WHERE first_prompt_tokens IS NOT NULL ${projectScope(projectId)}`,

@@ -371,7 +371,7 @@ describe("an unavailable archive", () => {
     await archiveSessions([root]);
     // As an older version left it: an identity, but no record of the path.
     const prefs = JSON.parse(readFileSync(prefsConfigPath(), "utf8"));
-    delete prefs.archiveWrittenPath;
+    delete prefs.archiveUsedPaths;
     writeFileSync(prefsConfigPath(), JSON.stringify(prefs));
     setArchiveDuringIndex(true);
     renameSync(repo, away());

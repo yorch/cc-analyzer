@@ -1,11 +1,21 @@
 import type { Database } from "bun:sqlite";
-import { sep } from "node:path";
-import { archiveMachinesDir, listArchiveRoots, unavailableArchive } from "./archive.ts";
-import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
+import { basename, dirname, sep } from "node:path";
+import {
+  archiveMachinesDir,
+  archiveRootOfRow,
+  listArchiveRoots,
+  unavailableArchive,
+} from "./archive.ts";
+import { type ClaudeRoot, claudeRoots, qualifyProjectId } from "./claude-roots.ts";
 import { planSessions, retainsMissingRows, scanRoots } from "./discover.ts";
 import type { IndexStatus } from "./index-status-types.ts";
 import type { PricingTable } from "./pricing.ts";
-import { aliasNeedsReindex, indexedAliases, readProjectAliases } from "./project-aliases.ts";
+import {
+  aliasNeedsReindex,
+  indexedAliases,
+  projectAliasId,
+  readProjectAliases,
+} from "./project-aliases.ts";
 import { pathsPricedBetterNow } from "./repricing.ts";
 
 export const LAST_SCAN_KEY = "last_scan_at";
@@ -57,9 +67,15 @@ export interface PlannedRow {
   mtime_ms: number;
   size_bytes: number;
   claude_dir: string;
+  project_id: string;
+  project_root: string | null;
+  root_name: string | null;
   project_path: string | null;
   project_alias: string | null;
 }
+
+/** The columns of a row that follow from its root, not from its file's contents. */
+export type RowIdentity = Pick<PlannedRow, "project_id" | "project_root" | "root_name">;
 
 /**
  * Everything a scan plans from, read the same way by `reindex` and
@@ -75,7 +91,10 @@ export async function planScan(
 ) {
   // While the archive is away its rows and aliases stay as indexed.
   const archiveUnavailable = await unavailableArchive();
-  const roots = [...sourceRoots, ...(archiveUnavailable ? [] : await listArchiveRoots())];
+  const roots = [
+    ...sourceRoots,
+    ...(archiveUnavailable ? [] : await listArchiveRoots(undefined, sourceRoots)),
+  ];
   // A configured-but-unreadable root (unmounted volume, a synced folder
   // mid-setup) must not have its rows pruned — only a root the user actually
   // de-configured should lose its data.
@@ -87,7 +106,8 @@ export async function planScan(
     (
       db
         .query(
-          "SELECT path, mtime_ms, size_bytes, claude_dir, project_path, project_alias FROM sessions",
+          `SELECT path, mtime_ms, size_bytes, claude_dir, project_id, project_root, root_name,
+            project_path, project_alias FROM sessions`,
         )
         .all() as PlannedRow[]
     ).map((row) => [row.path, row]),
@@ -118,7 +138,35 @@ export async function planScan(
       aliasNeedsReindex(row.project_path, row.project_alias, aliases.byPath)
     );
   };
-  return { archiveUnavailable, existing, aliases, plan, isStale };
+  // Which project a row belongs to can change with no file changing: this
+  // computer's archive identity, the configured roots, or an archived root's
+  // name did. Those rows are only re-stamped, kept ones (`retained`) included.
+  const byPath = new Map(roots.map((r) => [r.path, r]));
+  const regroup = new Map<string, RowIdentity>();
+  for (const [path, row] of existing) {
+    if (plan.pruned.has(path)) continue;
+    const scanned = byPath.get(row.claude_dir);
+    const root =
+      scanned ??
+      (archiveUnavailable && archiveRootOfRow(row.claude_dir, archiveUnavailable, sourceRoots));
+    if (!root) continue;
+    const identity: RowIdentity = {
+      project_id: row.project_alias
+        ? projectAliasId(row.project_alias)
+        : qualifyProjectId(root, basename(dirname(path))),
+      project_root: root.projectRoot ?? null,
+      // The name is in the archive: while that is away, keep the one we have.
+      root_name: scanned ? (scanned.name ?? null) : row.root_name,
+    };
+    if (
+      identity.project_id !== row.project_id ||
+      identity.project_root !== row.project_root ||
+      identity.root_name !== row.root_name
+    ) {
+      regroup.set(path, identity);
+    }
+  }
+  return { archiveUnavailable, existing, aliases, plan, isStale, regroup, roots };
 }
 
 /** Compare source file metadata with the SQLite cache without parsing sessions. */
@@ -128,12 +176,17 @@ export async function inspectIndexStatus(
   sourceRoots: ClaudeRoot[] = claudeRoots(),
   pricing?: PricingTable,
 ): Promise<IndexStatus> {
-  const { archiveUnavailable, existing, plan, isStale } = await planScan(db, sourceRoots, pricing);
+  const { archiveUnavailable, existing, plan, isStale, regroup } = await planScan(
+    db,
+    sourceRoots,
+    pricing,
+  );
   let added = 0;
-  let changed = 0;
+  // Rows that only move to another project count as changed too.
+  let changed = regroup.size;
   for (const file of plan.sessions) {
     if (!existing.has(file.path)) added++;
-    else if (isStale(file)) changed++;
+    else if (isStale(file) && !regroup.has(file.path)) changed++;
   }
   const deleted = plan.pruned.size;
 
