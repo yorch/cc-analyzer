@@ -151,7 +151,7 @@ const TOOL_RECORD_KEYS: ReadonlySet<string> = new Set([
   "toolCounts",
   "retriesByTool",
 ]);
-const VERSION_PATTERN = /^\d+\.\d+\.\d+/;
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]{1,20})?$/;
 const MCP_TOOL = /^mcp__(.+?)__(.+)$/;
 
 /** Stable anonymization of user-authored names within one redaction pass. */
@@ -259,6 +259,17 @@ function collectNames(value: unknown, key: string, mcp: Set<string>, agents: Set
  * never mutated.
  */
 export function redactAnalysis(analysis: SessionAnalysis): SessionAnalysis {
+  const names = namesOf(analysis);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(analysis as unknown as Record<string, unknown>)) {
+    out[k] = scrub(v, k, names);
+  }
+  return out as unknown as SessionAnalysis;
+}
+
+/** The alias map for one session. Deterministic, so the redacted analysis and
+ *  the redacted transcript of one export name the same server the same way. */
+function namesOf(analysis: SessionAnalysis): Names {
   const skillSet = new Set<string>();
   for (const k of SKILL_RECORD_KEYS) {
     const rec = (analysis as unknown as Record<string, unknown>)[k];
@@ -274,11 +285,7 @@ export function redactAnalysis(analysis: SessionAnalysis): SessionAnalysis {
   for (const n of [...mcpSet].sort()) alias(names.mcp, n, "mcp-server");
   for (const n of [...agentSet].filter((x) => !BUILTIN_AGENT_TYPES.has(x)).sort())
     alias(names.agents, n, "agent");
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(analysis as unknown as Record<string, unknown>)) {
-    out[k] = scrub(v, k, names);
-  }
-  return out as unknown as SessionAnalysis;
+  return names;
 }
 
 /** Extra string keys that are dates / model ids / enums in portfolio aggregates. */
@@ -314,9 +321,17 @@ export function capTranscript(items: readonly TranscriptItem[]): TranscriptItem[
     .map((t) => ({ ...t, body: t.body.slice(0, TRANSCRIPT_MAX_BODY_CHARS) }));
 }
 
-/** Transcript with every body blanked (labels are tool names / fixed words). */
-export function redactTranscript(items: readonly TranscriptItem[]): TranscriptItem[] {
-  return items.map((t) => ({ ...t, body: REDACTED }));
+/**
+ * Transcript with every body blanked. Labels are fixed words or raw tool names,
+ * and an MCP tool name carries its server's: those are anonymized with the same
+ * aliases `redactAnalysis(analysis)` hands out.
+ */
+export function redactTranscript(
+  items: readonly TranscriptItem[],
+  analysis: SessionAnalysis,
+): TranscriptItem[] {
+  const names = namesOf(analysis);
+  return items.map((t) => ({ ...t, label: anonTool(t.label, names), body: REDACTED }));
 }
 
 export interface SessionJsonPayloadOptions {
@@ -352,7 +367,12 @@ export function buildSessionJsonPayload(
   };
   if (opts.includeTranscript && opts.transcript) {
     const capped = capTranscript(opts.transcript);
-    payload.transcript = redact ? redactTranscript(capped) : capped;
+    payload.transcript = redact ? redactTranscript(capped, analysis) : capped;
+    // A capped transcript must say so, or the file reads as the whole session.
+    payload.transcriptTotal = opts.transcript.length;
+    payload.transcriptTruncated =
+      opts.transcript.length > TRANSCRIPT_MAX_ITEMS ||
+      opts.transcript.some((t) => t.body.length > TRANSCRIPT_MAX_BODY_CHARS);
   }
   return payload;
 }

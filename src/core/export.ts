@@ -5,34 +5,41 @@
  * web `GET /api/export` so the two can't drift.
  *
  * Output is a folder (CLI default). With `--zip` / web streaming the same
- * folder is zipped on the fly via the `zip` CLI (available on macOS/Linux;
- * falls back to a plain folder error when absent). Web callers always get a
- * zip stream.
+ * folder is zipped via the `zip` CLI (available on macOS/Linux); asking for a
+ * zip where that command is missing is an error, never a silent folder. Web
+ * callers always get a zip stream.
+ *
+ * An export never lands on top of something else: a redacted bundle merged into
+ * the folder (or zip) of an earlier private one would still ship the private
+ * files. See `prepareTarget`.
  */
 
 import type { Database } from "bun:sqlite";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { analyzeSession, type SessionAnalysis } from "./analyze.ts";
-import { claudeRoots } from "./claude-roots.ts";
+import { claudeRoots, expandPath } from "./claude-roots.ts";
 import { sessionSourceAt, sessionTree } from "./discover.ts";
-import { parseSessionTree } from "./parser.ts";
+import { type ParseResult, parseSessionTree } from "./parser.ts";
 import { getCostBasis } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
-import {
-  buildSessionJsonPayload,
-  capTranscript,
-  REDACTED,
-  redactAggregate,
-  redactAnalysis,
-} from "./redact.ts";
-import { inspectSessionHealth, type SessionHealthReport } from "./session-health.ts";
-import { sessionWhatIf } from "./session-insights.ts";
-import { buildSessionHtml, buildSessionMarkdown, sanitizeFilename } from "./session-markdown.ts";
+import { sessionRowById } from "./queries.ts";
+import { REDACTED, redactAggregate, redactAnalysis } from "./redact.ts";
+import { sessionExporter } from "./session-export.ts";
+import { sanitizeFilename } from "./session-markdown.ts";
 import { analyticsRollup, buildPortfolioStats, localDayOfMs, sessionCostRank } from "./stats.ts";
-import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
-import { buildTranscript, type TranscriptItem } from "./transcript.ts";
+import type { SessionCostRank } from "./stats-types.ts";
 import { VERSION } from "./version.ts";
 
 // ---------------------------------------------------------------------------
@@ -57,14 +64,24 @@ export interface ExportOptions {
   includeTranscript: boolean;
   /** Zip the output after writing (CLI --zip). */
   zip?: boolean;
+  /** Replace an earlier export at the same place instead of refusing. */
+  force?: boolean;
 }
 
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
 
+// Exports hold prompts, paths and transcripts, which Claude Code itself keeps
+// owner-only: a copy must not be more readable than its source.
 function ensureDir(path: string): void {
-  mkdirSync(path, { recursive: true });
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+}
+
+/** Write an export file readable by its owner only (the mode applies when the
+ *  file is created; an existing file keeps its own). */
+export function writePrivateFile(path: string, content: string): void {
+  writeFileSync(path, content, { encoding: "utf-8", mode: 0o600 });
 }
 
 const PLAIN_NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
@@ -81,7 +98,7 @@ export function csvEscape(v: unknown): string {
 
 export function writeCsv(path: string, headers: string[], rows: string[][]): void {
   const lines = [headers.map(csvEscape).join(","), ...rows.map((r) => r.map(csvEscape).join(","))];
-  writeFileSync(path, `${lines.join("\n")}\n`, "utf-8");
+  writePrivateFile(path, `${lines.join("\n")}\n`);
 }
 
 // redact helper for CSV fields
@@ -92,9 +109,13 @@ const redactVal = (v: string, redact: boolean, placeholder = REDACTED): string =
 // Security helpers
 // ---------------------------------------------------------------------------
 
+/** Whether a session reference was typed as a file path rather than an id. */
+function isSessionPath(ref: string): boolean {
+  return ref.includes("/") || ref.endsWith(".jsonl") || isAbsolute(ref);
+}
+
 function isPathUnderRoots(p: string): boolean {
-  const expanded = p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
-  const abs = resolve(expanded);
+  const abs = expandPath(p);
   for (const r of claudeRoots()) {
     const rel = relative(r.path, abs);
     if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return true;
@@ -113,6 +134,111 @@ function validateOutDir(outDir: string): void {
     if (abs === s || abs.startsWith(`${s}/`)) {
       throw new Error(`--out must not be inside sensitive directory '${s}'`);
     }
+  }
+}
+
+/** Everything an export writes at the top of its folder. */
+const BUNDLE_ENTRIES = [
+  "manifest.json",
+  "portfolio.json",
+  "project.json",
+  "session.json",
+  "sessions.json",
+  "sessions",
+  "markdown",
+  "html",
+  "csv",
+  "private",
+  "shareable",
+] as const;
+
+/** Whether `dir` holds an earlier export, judged by its manifest. */
+function holdsExport(dir: string): boolean {
+  try {
+    const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf-8"));
+    return typeof m.generatedAt === "string" && typeof m.privacy === "string";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether anything (a dangling symlink included) already sits at `path`. */
+function taken(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+/**
+ * Make sure this export is the only thing at its destination.
+ *
+ * Writing into a used folder, or `zip`ping into an existing archive, keeps the
+ * files already there: a `--redact` run over an earlier private one shipped the
+ * prompts it was meant to hide. So a non-empty folder or an existing zip is
+ * refused. `force` replaces an earlier export: only a folder that carries our
+ * manifest qualifies, and only the entries an export writes are removed.
+ */
+function prepareTarget(outDir: string, zipPath: string | undefined, force: boolean): void {
+  if (zipPath && taken(zipPath)) {
+    if (!lstatSync(zipPath).isFile()) throw new Error(`${zipPath} exists and is not a file`);
+    if (!force) throw new Error(`${zipPath} already exists. Choose another --out, or pass --force`);
+  }
+  if (!existsSync(outDir)) return;
+  let entries: string[];
+  try {
+    entries = readdirSync(outDir);
+  } catch {
+    throw new Error(`${outDir} exists and is not a readable folder`);
+  }
+  if (entries.length === 0) return;
+  if (!force) {
+    throw new Error(
+      `${outDir} is not empty, and files already in it would end up in this export. ` +
+        "Choose another --out, or pass --force to replace an earlier export",
+    );
+  }
+  if (!holdsExport(outDir)) {
+    throw new Error(
+      `${outDir} is not empty and was not written by cc-analyzer export; --force only replaces ` +
+        "an earlier export. Choose another --out",
+    );
+  }
+  for (const name of BUNDLE_ENTRIES) rmSync(join(outDir, name), { recursive: true, force: true });
+}
+
+/** `base`, or `base-2`, `base-3`… when a folder or zip of that name exists. */
+export function freeExportName(base: string): string {
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? base : `${base}-${n}`;
+    if (!taken(name) && !taken(`${name}.zip`)) return name;
+  }
+}
+
+/**
+ * Zip an export folder's own entries (never a stray file a user keeps beside
+ * them) under the folder's name. The archive is built in a private staging
+ * folder and renamed into place, so it is always complete and never an update
+ * of an older one. Throws when no zip could be made.
+ */
+export async function zipExport(outDir: string, zipPath: string): Promise<void> {
+  const abs = resolve(outDir);
+  const parent = dirname(abs);
+  const target = resolve(zipPath);
+  const staging = mkdtempSync(join(dirname(target), ".cc-analyzer-zip-"));
+  try {
+    const staged = join(staging, "export.zip");
+    const members = BUNDLE_ENTRIES.filter((e) => existsSync(join(abs, e))).map(
+      (e) => `./${basename(abs)}/${e}`,
+    );
+    const proc = Bun.spawn(["zip", "-r", "-q", staged, ...members], {
+      stdout: "ignore",
+      stderr: "pipe",
+      cwd: parent,
+    });
+    const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    if (code !== 0) throw new Error(`zip failed (exit ${code}): ${err.trim()}`);
+    chmodSync(staged, 0o600);
+    renameSync(staged, target);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -165,15 +291,16 @@ function queryRows(db: Database, scope: ExportScope): SessionRow[] {
       .query("SELECT * FROM sessions WHERE project_id = ? ORDER BY start_time DESC")
       .all(scope.projectId) as SessionRow[];
   }
-  // session scope — try session_id first, then path
-  const byId = db
-    .query("SELECT * FROM sessions WHERE session_id = ? LIMIT 1")
-    .get(scope.idOrPath) as SessionRow | undefined;
-  if (byId) return [byId];
-  const byPath = db.query("SELECT * FROM sessions WHERE path = ? LIMIT 1").get(scope.idOrPath) as
-    | SessionRow
-    | undefined;
-  if (byPath) return [byPath];
+  // session scope: a path names its row directly; an id goes through the one
+  // resolution rule the session page and `analyze` rank use, so with archive
+  // copies in the index every surface exports the same one.
+  const path = isSessionPath(scope.idOrPath)
+    ? expandPath(scope.idOrPath)
+    : sessionRowById(db, scope.idOrPath)?.path;
+  const row =
+    path !== undefined &&
+    (db.query("SELECT * FROM sessions WHERE path = ?").get(path) as SessionRow | null);
+  if (row) return [row];
   // Not indexed — attempt direct file parse (caller will handle)
   return [];
 }
@@ -214,33 +341,18 @@ function writePortfolioJson(
   const today = localDayOfMs(Date.now());
   const projectId = scope.kind === "project" ? scope.projectId : undefined;
   const analytics = analyticsRollup(db, projectId);
-  if (projectId !== undefined) {
-    // Project scope: only project-scoped rollups. The whole-portfolio aggregates
-    // (other projects' spend, months, models) do not belong in a one-project bundle.
-    const scoped = {
-      scope: { kind: scope.kind },
-      analytics: redact
-        ? {
-            tests: analytics.tests,
-            corrections: analytics.corrections,
-            turnDepth: analytics.turnDepth,
-            permissionModes: analytics.permissionModes,
-            stopReasons: analytics.stopReasons,
-          }
-        : analytics,
-    };
-    const body = redact ? redactAggregate(scoped) : { ...scoped, scope };
-    writeFileSync(outPath, JSON.stringify(body, null, 2), "utf-8");
-    return;
-  }
-  const portfolio = buildPortfolioStats(db, today, { projectLimit: 100, topLimit: 50 });
+  // Project scope passes the id through, so every section is that project's own:
+  // other projects' spend does not belong in a one-project bundle.
+  const portfolio = buildPortfolioStats(db, today, { projectId, projectLimit: 100, topLimit: 50 });
+  // A project's own totals are its `summary`, not a portfolio's.
+  const statsKey = projectId === undefined ? "portfolio" : "stats";
   if (redact) {
     // Shareable: aggregates only. Per-project rows, top sessions (titles), shell
     // command heads, skill names and branches are dropped by selection, and the
     // allowlist walk blanks any other string that slipped into what remains.
     const payload = redactAggregate({
       scope: { kind: scope.kind },
-      portfolio: {
+      [statsKey]: {
         summary: portfolio.summary,
         byMonth: portfolio.byMonth,
         byModel: portfolio.byModel,
@@ -258,10 +370,10 @@ function writePortfolioJson(
         stopReasons: analytics.stopReasons,
       },
     });
-    writeFileSync(outPath, JSON.stringify(payload, null, 2), "utf-8");
+    writePrivateFile(outPath, JSON.stringify(payload, null, 2));
     return;
   }
-  writeFileSync(outPath, JSON.stringify({ scope, portfolio, analytics }, null, 2), "utf-8");
+  writePrivateFile(outPath, JSON.stringify({ scope, [statsKey]: portfolio, analytics }, null, 2));
 }
 
 // ---------------------------------------------------------------------------
@@ -347,12 +459,9 @@ function writeSessionsCsv(rows: SessionRow[], outPath: string, redact: boolean):
 interface SessionDetail {
   analysis: SessionAnalysis;
   path: string;
-  /** Raw transcript (uncapped) — only loaded when `includeTranscript`. */
-  transcript?: TranscriptItem[];
-  health?: SessionHealthReport;
-  whatIf: WhatIfRepricing;
+  parsed: ParseResult;
+  pricing: PricingTable;
   rank: SessionCostRank | null;
-  parseErrors: number;
 }
 
 /** Parse + analyze one session once and gather everything every format needs. */
@@ -360,7 +469,6 @@ async function loadSessionDetail(
   path: string,
   pricing: PricingTable,
   db: Database,
-  includeTranscript: boolean,
   idHint?: string,
 ): Promise<SessionDetail | null> {
   try {
@@ -371,35 +479,8 @@ async function loadSessionDetail(
       coverage: parsed.coverage,
       agentMeta: source.agentMeta,
     });
-    let transcript: TranscriptItem[] | undefined;
-    if (includeTranscript) {
-      try {
-        transcript = buildTranscript(parsed.events);
-      } catch {
-        transcript = undefined;
-      }
-    }
-    let health: SessionHealthReport | undefined;
-    try {
-      health = inspectSessionHealth(parsed.events, parsed.errors, parsed.coverage);
-    } catch {
-      health = undefined;
-    }
-    let rank: SessionCostRank | null = null;
-    try {
-      rank = sessionCostRank(db, analysis.sessionId ?? idHint ?? "") ?? null;
-    } catch {
-      rank = null;
-    }
-    return {
-      analysis,
-      path: source.path,
-      transcript,
-      health,
-      whatIf: sessionWhatIf(analysis.models, pricing),
-      rank,
-      parseErrors: parsed.errors.length,
-    };
+    const rank = sessionCostRank(db, analysis.sessionId ?? idHint ?? "") ?? null;
+    return { analysis, path: source.path, parsed, pricing, rank };
   } catch {
     return null;
   }
@@ -409,18 +490,14 @@ async function loadDetailByPath(
   idOrPath: string,
   pricing: PricingTable,
   db: Database,
-  includeTranscript: boolean,
 ): Promise<SessionDetail | null> {
+  // An id that is not in the index names no file.
+  if (!isSessionPath(idOrPath)) return null;
   // Guard: only allow file paths under configured claudeRoots()
-  const looksLikePath =
-    idOrPath.includes("/") ||
-    idOrPath.endsWith(".jsonl") ||
-    isAbsolute(idOrPath) ||
-    idOrPath.startsWith("~/");
-  if (looksLikePath && !isPathUnderRoots(idOrPath)) {
+  if (!isPathUnderRoots(idOrPath)) {
     throw new Error(`--session path '${idOrPath}' is not under a configured Claude root`);
   }
-  return loadSessionDetail(idOrPath, pricing, db, includeTranscript);
+  return loadSessionDetail(expandPath(idOrPath), pricing, db);
 }
 
 const TURN_CSV_HEADERS = [
@@ -481,46 +558,17 @@ function writeSessionFiles(
   idHint: string,
   opts: { redact: boolean; includeTranscript: boolean },
 ): void {
-  const { analysis } = detail;
-  const sid = sanitizeFilename(analysis.sessionId ?? idHint ?? "session");
-  const costBasis = getCostBasis();
-  const common = {
-    costBasis,
-    whatIf: detail.whatIf,
-    health: detail.health,
-    rank: detail.rank,
-    redact: opts.redact,
-    includeTranscript: opts.includeTranscript,
-  };
-  if (formats.has("json")) {
-    const dir = join(baseDir, "sessions");
+  const sid = sanitizeFilename(detail.analysis.sessionId ?? idHint);
+  const render = sessionExporter({ ...detail, ...opts, costBasis: getCostBasis() });
+  for (const [format, folder] of [
+    ["json", "sessions"],
+    ["md", "markdown"],
+    ["html", "html"],
+  ] as const) {
+    if (!formats.has(format)) continue;
+    const dir = join(baseDir, folder);
     ensureDir(dir);
-    const payload = buildSessionJsonPayload(analysis, {
-      ...common,
-      transcript: detail.transcript,
-      parseErrors: detail.parseErrors,
-    });
-    writeFileSync(join(dir, `${sid}.json`), JSON.stringify(payload, null, 2), "utf-8");
-  }
-  const transcript =
-    opts.includeTranscript && detail.transcript ? capTranscript(detail.transcript) : undefined;
-  if (formats.has("md")) {
-    const dir = join(baseDir, "markdown");
-    ensureDir(dir);
-    writeFileSync(
-      join(dir, `${sid}.md`),
-      buildSessionMarkdown(analysis, { ...common, transcript }),
-      "utf-8",
-    );
-  }
-  if (formats.has("html")) {
-    const dir = join(baseDir, "html");
-    ensureDir(dir);
-    writeFileSync(
-      join(dir, `${sid}.html`),
-      buildSessionHtml(analysis, { ...common, transcript }),
-      "utf-8",
-    );
+    writePrivateFile(join(dir, `${sid}.${format}`), render(format));
   }
 }
 
@@ -550,15 +598,7 @@ async function writeDetailedArtifacts(
 
   const processItem = async (item: { row: SessionRow; detail?: SessionDetail }): Promise<void> => {
     const idHint = item.row.session_id ?? "session";
-    const detail =
-      item.detail ??
-      (await loadSessionDetail(
-        item.row.path,
-        pricing,
-        db,
-        opts.includeTranscript && (formats.has("json") || formats.has("md") || formats.has("html")),
-        idHint,
-      ));
+    const detail = item.detail ?? (await loadSessionDetail(item.row.path, pricing, db, idHint));
     if (!detail) {
       skipped++;
       return;
@@ -593,10 +633,22 @@ async function writeDetailedArtifacts(
 
 export interface ExportResult {
   outDir: string;
+  /** The archive written beside `outDir`, when one was asked for. */
+  zipPath?: string;
   manifestPath: string;
   sessions: number;
   skipped: number;
   formats: ExportFormat[];
+}
+
+/** The folder and zip an export writes. `--zip --out x.zip` names the archive,
+ *  so its folder is `x`, not `x.zip` beside an `x.zip.zip`. */
+function targetPaths(opts: ExportOptions): { outDir: string; zipPath?: string } {
+  const trimmed = opts.outDir.replace(/(?<=[^\\/])[\\/]+$/, "");
+  if (!opts.zip) return { outDir: trimmed };
+  const outDir = trimmed.replace(/(?<=[^\\/])\.zip$/i, "");
+  const named = /^\.{0,2}$/.test(basename(outDir)) ? resolve(outDir) : outDir;
+  return { outDir, zipPath: `${named}.zip` };
 }
 
 export async function exportBundle(
@@ -604,20 +656,20 @@ export async function exportBundle(
   pricing: PricingTable,
   opts: ExportOptions,
 ): Promise<ExportResult> {
-  validateOutDir(opts.outDir);
+  const { outDir, zipPath } = targetPaths(opts);
+  validateOutDir(outDir);
+  // Before any work: a missing zip command would otherwise surface only after a
+  // whole portfolio was written.
+  if (zipPath && !Bun.which("zip")) {
+    throw new Error("the `zip` command was not found; install it, or export without --zip");
+  }
   const rows = queryRows(db, opts.scope);
 
   // Session scope fallback: not indexed but the file exists
   let effectiveRows = rows;
   let fallback: SessionDetail | null = null;
   if (opts.scope.kind === "session" && rows.length === 0) {
-    fallback = await loadDetailByPath(
-      opts.scope.idOrPath,
-      pricing,
-      db,
-      opts.includeTranscript &&
-        (opts.formats.has("json") || opts.formats.has("md") || opts.formats.has("html")),
-    );
+    fallback = await loadDetailByPath(opts.scope.idOrPath, pricing, db);
     if (!fallback) {
       throw new Error(
         `session '${opts.scope.idOrPath}' not found (not indexed and no file at that path)`,
@@ -662,7 +714,8 @@ export async function exportBundle(
     ];
   }
 
-  ensureDir(opts.outDir);
+  prepareTarget(outDir, zipPath, opts.force === true);
+  ensureDir(outDir);
 
   // Helper to write one privacy tree
   const writeTree = async (
@@ -675,7 +728,7 @@ export async function exportBundle(
       split: opts.split,
       includeTranscript: opts.includeTranscript,
     });
-    writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest, null, 2), "utf-8");
+    writePrivateFile(join(base, "manifest.json"), JSON.stringify(manifest, null, 2));
 
     if (opts.formats.has("json") && effectiveRows.length > 0) {
       if (fallback) {
@@ -684,7 +737,7 @@ export async function exportBundle(
           analysis: redact ? redactAnalysis(fallback.analysis) : fallback.analysis,
           costBasis: getCostBasis(),
         };
-        writeFileSync(join(base, "session.json"), JSON.stringify(wrapper, null, 2), "utf-8");
+        writePrivateFile(join(base, "session.json"), JSON.stringify(wrapper, null, 2));
       } else {
         // A session-scoped export is that session only — never the whole portfolio's stats.
         if (opts.scope.kind !== "session") {
@@ -696,7 +749,7 @@ export async function exportBundle(
         // blobs): the shareable dump walks them through the allowlist redactor
         // instead of naming the columns to blank.
         const sessionsDump = redact ? effectiveRows.map((r) => redactAggregate(r)) : effectiveRows;
-        writeFileSync(join(base, "sessions.json"), JSON.stringify(sessionsDump, null, 2), "utf-8");
+        writePrivateFile(join(base, "sessions.json"), JSON.stringify(sessionsDump, null, 2));
       }
     }
 
@@ -721,117 +774,80 @@ export async function exportBundle(
   let totalSkipped = 0;
 
   if (opts.split) {
-    const priv = await writeTree(join(opts.outDir, "private"), false);
-    const shar = await writeTree(join(opts.outDir, "shareable"), true);
-    totalSkipped = priv.skipped + shar.skipped;
-    // top-level manifest for split
+    // The top-level manifest goes first, as in each tree: an interrupted export
+    // is then still recognizable (and replaceable) as one.
     const topManifest = buildManifest(opts.scope, opts.formats, effectiveRows, {
       redact: false,
       split: true,
       includeTranscript: opts.includeTranscript,
     });
-    writeFileSync(
-      join(opts.outDir, "manifest.json"),
+    writePrivateFile(
+      join(outDir, "manifest.json"),
       JSON.stringify({ ...topManifest, note: "split into private/ and shareable/" }, null, 2),
-      "utf-8",
     );
+    const priv = await writeTree(join(outDir, "private"), false);
+    const shar = await writeTree(join(outDir, "shareable"), true);
+    totalSkipped = priv.skipped + shar.skipped;
   } else {
-    const res = await writeTree(opts.outDir, opts.redact);
+    const res = await writeTree(outDir, opts.redact);
     totalSkipped = res.skipped;
   }
 
-  // Zip if requested — zip the basename relative to its parent so the archive doesn't embed /tmp/…
-  if (opts.zip) {
-    const zipPath = `${opts.outDir}.zip`;
-    const parent = dirname(opts.outDir);
-    const base = basename(opts.outDir);
+  if (zipPath) {
     try {
-      const proc = Bun.spawn(["zip", "-r", "-q", zipPath, base], {
-        stdout: "pipe",
-        stderr: "pipe",
-        cwd: parent || ".",
-      });
-      await proc.exited;
-      if (proc.exitCode !== 0) {
-        const err = await new Response(proc.stderr).text();
-        throw new Error(`zip failed: ${err}`);
-      }
+      await zipExport(outDir, zipPath);
     } catch (e) {
-      // Fallback: no zip binary — leave folder and warn
-      console.error(
-        `warning: zip not available, leaving folder at ${opts.outDir}: ${(e as Error).message}`,
-      );
+      throw new Error(`${(e as Error).message} (the folder ${outDir} was written, but no zip)`);
     }
   }
 
   return {
-    outDir: opts.outDir,
-    manifestPath: join(opts.outDir, "manifest.json"),
+    outDir,
+    zipPath,
+    manifestPath: join(outDir, "manifest.json"),
     sessions: effectiveRows.length,
     skipped: totalSkipped,
     formats: [...opts.formats],
   };
 }
 
-/** Resolve a scope from CLI args. */
+/**
+ * Resolve a scope from CLI args. Anything not understood is an error: this
+ * command's fallback is the whole private portfolio, so a typo must never reach
+ * it.
+ */
 export function parseScope(args: string[]): ExportScope {
   let project: string | undefined;
   let session: string | undefined;
-  const take = (flag: string, i: number): { value: string; next: number } => {
-    const v = args[i + 1];
-    // A bare / flag-shaped value must fail, never fall through to the whole portfolio.
-    if (v === undefined || v === "" || v.startsWith("-")) throw new Error(`${flag} needs a value`);
-    return { value: v, next: i + 1 };
-  };
-  const inline = (flag: string, a: string): string => {
-    const v = a.slice(flag.length + 1);
-    // `=` form is unambiguous: a leading "-" is a legitimate value (encoded project ids).
-    if (v === "") throw new Error(`${flag} needs a value`);
-    return v;
-  };
+  const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string;
-    if (a.startsWith("--project=")) project = inline("--project", a);
-    else if (a === "--project") {
-      const t = take("--project", i);
-      project = t.value;
-      i = t.next;
-    } else if (a.startsWith("--session=")) session = inline("--session", a);
-    else if (a === "--session") {
-      const t = take("--session", i);
-      session = t.value;
-      i = t.next;
+    const flag = a.split("=")[0] as string;
+    if (flag === "--project" || flag === "--session") {
+      let v = a === flag ? args[++i] : a.slice(flag.length + 1);
+      // An encoded project id legitimately starts with one "-"; a following flag
+      // must fail as valueless rather than become the value.
+      if (a === flag && v?.startsWith(flag === "--project" ? "--" : "-")) v = undefined;
+      if (!v) throw new Error(`${flag} needs a value`);
+      if (flag === "--project") project = v;
+      else session = v;
+    } else if (a === "--format" || a === "--out") {
+      i++;
+    } else if (a.startsWith("-")) {
+      if (!a.startsWith("--")) throw new Error(`unknown flag '${a}'`);
+    } else {
+      positional.push(a);
     }
   }
   if (project !== undefined && session !== undefined)
     throw new Error("--project and --session are mutually exclusive");
+  if (positional.length > 0) {
+    if (positional.length > 1 || project !== undefined || session !== undefined)
+      throw new Error(`unexpected argument '${positional.at(-1)}'`);
+    return { kind: "session", idOrPath: positional[0] as string };
+  }
   if (project !== undefined) return { kind: "project", projectId: project };
   if (session !== undefined) return { kind: "session", idOrPath: session };
-  // Positional fallback: strip known flag values so "--format json,csv" doesn't become a session id
-  const flagged = new Set(["--project", "--session", "--format", "--out"]);
-  const positional: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "export") continue;
-    if (
-      a.startsWith("--project=") ||
-      a.startsWith("--session=") ||
-      a.startsWith("--format=") ||
-      a.startsWith("--out=")
-    )
-      continue;
-    if (flagged.has(a)) {
-      i++;
-      continue;
-    }
-    if (a.startsWith("-")) continue;
-    positional.push(a);
-  }
-  if (positional.length > 0) {
-    const v = positional[0] as string;
-    if (v.includes("/") || v.endsWith(".jsonl") || v.length >= 8)
-      return { kind: "session", idOrPath: v };
-  }
   return { kind: "portfolio" };
 }
 

@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { render } from "ink-testing-library";
 import type { IndexedSession } from "../../src/core/queries.ts";
@@ -190,6 +193,38 @@ describe("SessionDetailScreen (smoke)", () => {
     expect(frame).toContain("Context growth attributes each prompt-side increase");
     expect(frame).not.toContain("Context growth attributes each prompt…");
     unmount();
+  });
+
+  test("export mode writes the shared report, readable by its owner only", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cc-analyzer-tui-export-"));
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      const { stdin, lastFrame, unmount } = render(
+        <SessionDetailScreen
+          session={session}
+          pricing={pricing}
+          isActive
+          columns={120}
+          rows={40}
+          onBack={() => {}}
+        />,
+      );
+      await waitForFrame(lastFrame, "turn #1");
+      await settleInput();
+      stdin.write("e");
+      await waitForFrame(lastFrame, "cc-analyzer-sess-1.md");
+      await settleInput();
+      stdin.write("w");
+      await waitForFrame(lastFrame, "Wrote ");
+      const file = join(dir, "cc-analyzer-sess-1.md");
+      expect(readFileSync(file, "utf-8")).toContain("Add hello function");
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      unmount();
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("transcript mode: items collapse and expand", async () => {
