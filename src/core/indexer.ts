@@ -8,7 +8,13 @@ import {
   usedArchiveIsMissing,
 } from "./archive.ts";
 import { type ClaudeRoot, claudeRoots } from "./claude-roots.ts";
-import { bumpGeneration, readGeneration, readSchemaVersion, SCHEMA_VERSION } from "./db.ts";
+import {
+  bumpGeneration,
+  isRowRejection,
+  readGeneration,
+  readSchemaVersion,
+  SCHEMA_VERSION,
+} from "./db.ts";
 import { type SessionInfo, sessionRowKey, sessionTree } from "./discover.ts";
 import {
   holdsArchiveRows,
@@ -445,7 +451,7 @@ export interface ReindexResult {
   archiveUnavailable?: string;
   /** With `archiveUnavailable`: whether there were any such rows to keep. */
   archiveRowsKept?: boolean;
-  /** Sessions whose analysis failed; each keeps its previous row, if it had one. */
+  /** Sessions that could not be analyzed or stored; each keeps its previous row, if it had one. */
   failed: { path: string; message: string }[];
   /** Session files and directories that could not be looked at; their rows were kept. */
   unreadable: string[];
@@ -475,6 +481,20 @@ const MAX_ATTEMPTS = 5;
 
 /** Raised inside the write transaction when the index changed since the scan was planned. */
 class IndexChangedError extends Error {}
+
+/** Files whose row the index refused, with the reason. */
+type RejectedFiles = Map<string, string>;
+
+/**
+ * Raised inside the write transaction when a file whose row was refused had
+ * claimed calls that other files were then denied: they must be analyzed again
+ * without it, or nobody would count those calls.
+ */
+class RowsRejectedError extends Error {
+  constructor(readonly rejected: RejectedFiles) {
+    super("Some sessions could not be stored in the index.");
+  }
+}
 
 /**
  * Incrementally (re)build the session index. Files whose size and mtime are
@@ -509,11 +529,16 @@ export async function reindex(db: Database, opts: ReindexOptions = {}): Promise<
       (opts.archive ?? getArchiveDuringIndex())
         ? await archiveBeforeScan(db, sourceRoots, opts)
         : {};
-    for (let attempt = 1; ; attempt++) {
+    let attempt = 1;
+    const rejected: RejectedFiles = new Map();
+    for (;;) {
       try {
-        return { ...(await scanOnce(db, sourceRoots, pricing, opts)), ...archived };
+        return { ...(await scanOnce(db, sourceRoots, pricing, opts, rejected)), ...archived };
       } catch (error) {
-        if (!(error instanceof IndexChangedError) || attempt === MAX_ATTEMPTS) throw error;
+        // Ends: every such pass adds a file, and a rejected one is not tried again.
+        if (error instanceof RowsRejectedError) {
+          for (const [path, why] of error.rejected) rejected.set(path, why);
+        } else if (!(error instanceof IndexChangedError) || attempt++ === MAX_ATTEMPTS) throw error;
       }
     }
   } finally {
@@ -559,12 +584,17 @@ function recordArchiveRead(roots: ClaudeRoot[]): void {
   }
 }
 
-/** One plan → analyze → write pass. Throws `IndexChangedError` when it must be redone. */
+/**
+ * One plan → analyze → write pass. Throws `IndexChangedError` or
+ * `RowsRejectedError` when it must be redone.
+ */
 async function scanOnce(
   db: Database,
   sourceRoots: ClaudeRoot[],
   pricing: PricingTable,
   opts: ReindexOptions,
+  /** Files an earlier pass of this run could not store: failed from the start. */
+  rejectedBefore: ReadonlyMap<string, string>,
 ): Promise<ReindexResult> {
   const concurrency = opts.concurrency ?? 16;
   const now = Date.now();
@@ -602,6 +632,8 @@ async function scanOnce(
   // changing may re-claim its own keys. `runClaims` holds only this run's keys:
   // small on incremental scans, the whole portfolio once on a full rebuild.
   const runClaims = new Map<string, string>();
+  /** Files that denied another file a call by claiming it earlier in this run. */
+  const blockers = new Set<string>();
   const priorClaim = db.query("SELECT path FROM usage_keys WHERE key = ?");
   // On a rebuild the ledger is NOT wiped up front (an interrupted run would
   // leave rows with an empty ledger and double count later). Instead the claims
@@ -631,7 +663,10 @@ async function scanOnce(
     (path: string) =>
     (key: string): boolean => {
       const mine = runClaims.get(key);
-      if (mine !== undefined) return mine === path;
+      if (mine !== undefined) {
+        if (mine !== path) blockers.add(mine);
+        return mine === path;
+      }
       const prior = keptClaims
         ? ((p) => (p === undefined ? undefined : { path: p }))(keptClaims.get(key))
         : (priorClaim.get(key) as { path: string } | undefined);
@@ -650,6 +685,8 @@ async function scanOnce(
   const failed: ReindexResult["failed"] = [];
   const rows = await mapPool(toIngest, concurrency, async (info) => {
     try {
+      const refused = rejectedBefore.get(info.path);
+      if (refused !== undefined) throw new Error(refused);
       // Stream events and skip the per-turn timeline: the index stores only
       // aggregates, so a huge session never materializes as a full array.
       // The whole session tree, not just the parent file: Claude Code writes
@@ -701,6 +738,18 @@ async function scanOnce(
 
   let deleted = 0;
   let regrouped = 0;
+  // Nested, so a savepoint: a row the database refuses is undone completely
+  // (the previous row, its usage and its claims stand) and stops no other file.
+  const writeRow = db.transaction(
+    (row: SessionRow & { usage: SessionUsageRow[] }, claims: Iterable<string>) => {
+      upsert.run(...rowValues(row));
+      deleteUsage.run(row.path);
+      for (const u of row.usage) insertUsage.run(row.path, ...USAGE_COLUMNS.map((c) => u[c]));
+      // Its stored claims are replaced wholesale by this run's.
+      deleteKeysStmt.run(row.path);
+      for (const key of claims) insertKeyStmt.run(key, row.path);
+    },
+  );
   const writeAll = db.transaction(() => {
     if (readSchemaVersion(db) !== SCHEMA_VERSION) {
       throw new Error(
@@ -717,8 +766,7 @@ async function scanOnce(
       db.query("DELETE FROM usage_keys").run();
       for (const [key, path] of keptClaims) insertKeyStmt.run(key, path);
     }
-    // A re-analyzed file's stored claims are replaced wholesale by this run's;
-    // a file whose analysis failed keeps its old row AND its old claims.
+    // A file that failed keeps its old row AND its old claims.
     const okPaths = new Set<string>();
     // Rows (after this run) per session key, to decide who owes re-analysis.
     const members = new Map<string, Set<string>>();
@@ -735,17 +783,17 @@ async function scanOnce(
     // per-row scan of `runClaims` is quadratic when many sessions keep both
     // copies (every sibling row would walk the whole portfolio's claims).
     const claimedBy = new Map<string, Set<string>>();
-    if (!opts.rebuild) {
-      for (const [key, path] of runClaims) {
-        const set = claimedBy.get(path);
-        if (set) set.add(key);
-        else claimedBy.set(path, new Set([key]));
-      }
+    for (const [key, path] of runClaims) {
+      const set = claimedBy.get(path);
+      if (set) set.add(key);
+      else claimedBy.set(path, new Set([key]));
     }
+    const rejected: RejectedFiles = new Map();
 
     const released = new Set<string>(); // session keys whose copies must be re-analyzed
-    for (const row of rows) {
+    for (const [i, row] of rows.entries()) {
       if (!row) continue;
+      const claims = claimedBy.get(row.path) ?? new Set<string>();
       // A rebuild cleared the ledger first, so there are no old claims to
       // compare against.
       const sibling = !opts.rebuild && (members.get(sessionRowKey(row.path))?.size ?? 0) > 1;
@@ -753,23 +801,29 @@ async function scanOnce(
       // another row of the same session exists, so single-copy sessions (the
       // overwhelming majority) skip the key comparison entirely.
       if (sibling) {
-        const now = claimedBy.get(row.path) ?? new Set<string>();
         for (const { key } of oldKeysStmt.all(row.path) as { key: string }[]) {
-          if (now.has(key)) continue;
+          if (claims.has(key)) continue;
           // No other file can have taken it this run: the row's own prior claim
           // blocked every other file from it.
           released.add(sessionRowKey(row.path));
           break;
         }
       }
-      upsert.run(...rowValues(row));
-      deleteUsage.run(row.path);
-      for (const u of row.usage) insertUsage.run(row.path, ...USAGE_COLUMNS.map((c) => u[c]));
-      okPaths.add(row.path);
-      deleteKeysStmt.run(row.path);
+      try {
+        writeRow(row, claims);
+        okPaths.add(row.path);
+      } catch (error) {
+        if (!isRowRejection(error)) throw error;
+        // From here on it is a failed file like any other.
+        const message = error instanceof Error ? error.message : String(error);
+        rejected.set(row.path, message);
+        failed.push({ path: row.path, message });
+        rows[i] = null;
+        if (!existing.has(row.path)) members.get(sessionRowKey(row.path))?.delete(row.path);
+      }
     }
-    for (const [key, path] of runClaims) {
-      if (okPaths.has(path)) insertKeyStmt.run(key, path);
+    if ([...rejected.keys()].some((path) => blockers.has(path))) {
+      throw new RowsRejectedError(rejected);
     }
     // Rows analyzed above were written with their current identity already.
     for (const [path, id] of regroup) {

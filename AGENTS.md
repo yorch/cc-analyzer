@@ -830,6 +830,12 @@ close a plain descriptor on a live SQLite file: that drops this process's POSIX 
 `planScan()` in `index-status.ts` is the one reading of roots, rows, aliases, and plan that `reindex()`
 and `inspectIndexStatus()` share. Failed sessions and unreadable paths ride on `ReindexResult`, and
 every frontend prints `reindexWarnings()`.
+**One bad file never stops the others.** The analyzer reads every counter through `countOf()` and every
+name or id through `nameOf()` (`events.ts`): a negative, non-finite or impossible count is 0, a value of
+another type is missing, and unpaired surrogates become U+FFFD as they do in SQLite, so the live and the
+indexed numbers agree. Each file is written in its own savepoint; a row SQLite refuses
+(`isRowRejection()`, never a full disk or a lock) goes to `failed` and is treated exactly like a failed
+analysis. If it had denied another file a call, the pass is redone without it (`RowsRejectedError`).
 A row covers the session's **whole tree**: `reindex()` analyzes the parent
 transcript merged with its subagent transcripts, and subagent files never become
 rows of their own. **Schema v17** forces the rebuild that backfills that spend

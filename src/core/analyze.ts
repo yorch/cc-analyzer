@@ -10,11 +10,13 @@ import {
   type AssistantEvent,
   type ContentBlock,
   contentBlocks,
+  countOf,
   isCorrectionPrompt,
   isInterruptionEvent,
   isRealPrompt,
   isUsableAssistant,
   isUsableUser,
+  nameOf,
   type ParseCoverage,
   type SessionEvent,
   slashCommandName,
@@ -703,25 +705,22 @@ export function usageToTokens(usage?: Usage): TokenCounts {
   let write5m = 0;
   let write1h = 0;
   if (c5 !== undefined || c1 !== undefined) {
-    write5m = num(c5);
-    write1h = num(c1);
+    write5m = countOf(c5);
+    write1h = countOf(c1);
   } else {
-    write5m = num(usage.cache_creation_input_tokens);
+    write5m = countOf(usage.cache_creation_input_tokens);
   }
   return {
-    inputTokens: num(usage.input_tokens),
-    outputTokens: num(usage.output_tokens),
+    inputTokens: countOf(usage.input_tokens),
+    outputTokens: countOf(usage.output_tokens),
     cacheWrite5mTokens: write5m,
     cacheWrite1hTokens: write1h,
-    cacheReadTokens: num(usage.cache_read_input_tokens),
+    cacheReadTokens: countOf(usage.cache_read_input_tokens),
   };
 }
 
 const isAssistant = isUsableAssistant;
 const isUser = isUsableUser;
-
-/** A usage counter as a finite number; drifted strings/objects count as 0. */
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 function promptPreview(content: unknown): string {
   if (typeof content === "string") return content;
@@ -1000,9 +999,10 @@ class SessionAnalyzer {
   }
 
   private usageKey(e: AssistantEvent): string | undefined {
-    const mid = e.message.id;
-    if (mid && e.requestId) return `${mid}:${e.requestId}`;
-    return mid ?? e.requestId;
+    const mid = nameOf(e.message.id);
+    const requestId = nameOf(e.requestId);
+    if (mid && requestId) return `${mid}:${requestId}`;
+    return mid ?? requestId;
   }
 
   /** Count a call's stop_reason once — on whichever line first carries one.
@@ -1085,26 +1085,31 @@ class SessionAnalyzer {
   }
 
   push(event: SessionEvent): void {
+    // `unknown`: a drifted line is kept with whatever types it had.
     const meta = event as {
-      sessionId?: string;
-      cwd?: string;
-      gitBranch?: string;
-      version?: string;
+      sessionId?: unknown;
+      cwd?: unknown;
+      gitBranch?: unknown;
+      version?: unknown;
       type?: string;
-      aiTitle?: string;
-      customTitle?: string;
+      aiTitle?: unknown;
+      customTitle?: unknown;
     };
     // Resolve (and register) every event's chain — sidechains thread through
     // user tool_result events too, not just assistant lines.
     const chain = this.chainOf(
       event as { uuid?: string; parentUuid?: string | null; isSidechain?: boolean },
     );
-    if (meta.sessionId && !this.sessionId) this.sessionId = meta.sessionId;
-    if (meta.cwd && !this.projectPath) this.projectPath = meta.cwd;
-    if (meta.gitBranch) this.gitBranches.add(meta.gitBranch);
-    if (meta.version) this.versions.add(meta.version);
-    if (meta.type === "ai-title" && meta.aiTitle) this.title = meta.aiTitle;
-    if (meta.type === "custom-title" && meta.customTitle) this.customTitle = meta.customTitle;
+    this.sessionId ||= nameOf(meta.sessionId);
+    this.projectPath ||= nameOf(meta.cwd);
+    const branch = nameOf(meta.gitBranch);
+    if (branch) this.gitBranches.add(branch);
+    const version = nameOf(meta.version);
+    if (version) this.versions.add(version);
+    if (meta.type === "ai-title") this.title = nameOf(meta.aiTitle) || this.title;
+    if (meta.type === "custom-title") {
+      this.customTitle = nameOf(meta.customTitle) || this.customTitle;
+    }
 
     if (meta.type === "system") {
       const sys = event as {
@@ -1113,6 +1118,7 @@ class SessionAnalyzer {
         uuid?: string;
         compactMetadata?: { trigger?: string; preTokens?: number };
       };
+      const preTokens = sys.compactMetadata?.preTokens;
       // Clearing old tool results leaves its own marker; the context is replaced
       // just the same, but it is not a compaction the user would recognize.
       if (sys.subtype === "microcompact_boundary") this.cacheTracker.reset(chain);
@@ -1123,7 +1129,7 @@ class SessionAnalyzer {
           timestamp: sys.timestamp,
           uuid: sys.uuid,
           trigger: sys.compactMetadata?.trigger,
-          preTokens: sys.compactMetadata?.preTokens,
+          preTokens: typeof preTokens === "number" ? countOf(preTokens) : undefined,
           ...(side ? { isSidechain: true } : {}),
           ...(this.seenApiCalls === 0 ? { inherited: true } : {}),
         });
@@ -1239,7 +1245,7 @@ class SessionAnalyzer {
     }
     this.touchTime(event.timestamp);
     const key = this.usageKey(event);
-    const mid = event.message.id;
+    const mid = nameOf(event.message.id);
     // A repeat of the composite key is a streamed continuation line; a repeat
     // of the message id alone is the same API call re-logged under a different
     // requestId (sidechain logs replay parent messages that way) — message ids
@@ -1452,7 +1458,7 @@ class SessionAnalyzer {
       this.firstPromptTokens = promptTokens(tokens);
     }
 
-    const model = event.message.model;
+    const model = nameOf(event.message.model);
     const fast = usage?.speed === "fast";
     // Followed before the claim check: a call another file counts still left its
     // prefix in the cache for the calls this file counts.
@@ -1481,8 +1487,8 @@ class SessionAnalyzer {
     // First (or only) line of this API call: count and price its usage once.
     const stu =
       usage && typeof usage.server_tool_use === "object" ? usage.server_tool_use : undefined;
-    this.webSearches += num(stu?.web_search_requests);
-    this.webFetches += num(stu?.web_fetch_requests);
+    this.webSearches += countOf(stu?.web_search_requests);
+    this.webFetches += countOf(stu?.web_fetch_requests);
 
     // Priced per call, on the de-duplicated line: the long-prompt tier and fast
     // mode are both properties of one request, never of an aggregate.

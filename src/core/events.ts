@@ -244,6 +244,26 @@ export function contentBlocks(content: unknown): ContentBlock[] {
 /** A field that should hold text, or "" when it drifted to another type. */
 export const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
+/** Above any count one API response can report; more is a corrupt line. */
+const MAX_CALL_COUNT = 1e9;
+
+/**
+ * A counter one call reports (tokens, web searches), or 0 when it is not a
+ * usable one: another type, negative, not finite, or too large to be real. Every
+ * total is a sum of these, so one corrupt line must not turn them all into
+ * NaN, Infinity or a negative cost.
+ */
+export const countOf = (value: unknown): number =>
+  typeof value === "number" && value >= 0 && value <= MAX_CALL_COUNT ? value : 0;
+
+/**
+ * A field used as a name or an id, or undefined when it drifted to another type.
+ * Unpaired surrogates become U+FFFD here, as they do in SQLite: otherwise two
+ * names that differ here are one name in the index.
+ */
+export const nameOf = (value: unknown): string | undefined =>
+  typeof value === "string" ? value.toWellFormed() : undefined;
+
 /** The text a user event opens with: its string content or first text block. */
 function leadingText(e: UserEvent): string {
   const content = (e as { message?: { content?: unknown } }).message?.content;

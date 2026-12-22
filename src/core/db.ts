@@ -369,6 +369,14 @@ function openAndMigrate(path: string): Database {
 export const isDamaged = (error: unknown): boolean =>
   hasCode(error, "SQLITE_NOTADB", "SQLITE_CORRUPT");
 
+/**
+ * Whether SQLite (or its binding) refused the values of one row, as opposed to
+ * a lock, a full disk or a damaged file, which concern the whole index.
+ */
+export const isRowRejection = (error: unknown): boolean =>
+  !String((error as { code?: unknown })?.code).startsWith("SQLITE_") ||
+  hasCode(error, "SQLITE_CONSTRAINT", "SQLITE_MISMATCH", "SQLITE_TOOBIG", "SQLITE_RANGE");
+
 /** What to print for an error: a damaged index is named, with the way out. */
 export function indexErrorMessage(error: unknown, path: string = indexDbPath()): string {
   const message = error instanceof Error ? error.message : String(error);
