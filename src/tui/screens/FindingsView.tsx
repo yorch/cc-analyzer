@@ -3,6 +3,7 @@ import { Box } from "ink";
 import { useMemo, useState } from "react";
 import { type CostBasis, costFramingNote } from "../../core/cost-framing.ts";
 import type { PortfolioDiagnostic } from "../../core/portfolio-diagnostics.ts";
+import { type KnownLabel, labelProjects, projectDisplayName } from "../../core/project-labels.ts";
 import { sessionsBySignal } from "../../core/session-signal-query.ts";
 import {
   formatSignalNumber,
@@ -41,6 +42,8 @@ const LIST_CHROME_ROWS = 3;
 interface Props {
   db: Database;
   findings: PortfolioDiagnostic[];
+  /** Every indexed project, so a name held by two roots is told apart. */
+  known: readonly KnownLabel[];
   costBasis: CostBasis;
   columns: number;
   /** Rows a list may show, excluding its own chrome. */
@@ -61,6 +64,7 @@ const sessionsTarget = (d: PortfolioDiagnostic): SessionsEvidence | undefined =>
 export function FindingsView({
   db,
   findings,
+  known,
   costBasis,
   columns,
   pageSize,
@@ -78,6 +82,16 @@ export function FindingsView({
     ? shellBodyWidth(columns)
     : Math.max(20, shellBodyWidth(columns) - masterWidth(columns) - 2);
 
+  const { label } = useMemo(
+    () =>
+      labelProjects(
+        findings.filter((d) => d.projectId),
+        (d) => projectDisplayName(d.projectPath, d.projectId ?? "", d.projectAlias),
+        (d) => d.claudeDir ?? "",
+        known,
+      ),
+    [findings, known],
+  );
   const detail = (d: PortfolioDiagnostic) => {
     const section = d.evidenceTargets?.find((t) => t.kind === "section");
     const next = sessionsTarget(d)
@@ -89,6 +103,7 @@ export function FindingsView({
       ...wrapText(d.title, detailWidth),
       "",
       ...wrapText(d.evidence, detailWidth),
+      ...(d.projectId ? wrapText(`Project: ${label(d)}`, detailWidth) : []),
       "",
       ...wrapText(`Next: ${d.action}`, detailWidth),
       "",
@@ -165,7 +180,7 @@ function EvidenceSessions({
   isActive,
   onOpenSession,
   onBack,
-}: Omit<Props, "findings"> & { target: SessionsEvidence }) {
+}: Omit<Props, "findings" | "known"> & { target: SessionsEvidence }) {
   const report = useMemo(() => {
     const { kind: _kind, signal, ...scope } = target;
     return sessionsBySignal(db, signal, scope);

@@ -291,9 +291,11 @@ export function signalDetail(signal: SessionSignal, row: SignalSession): string 
   return parts.join(" · ");
 }
 
-/** Which slice of the portfolio a list covers, apart from its project. */
+/** Which slice of the portfolio a list covers, read beside the finding (which
+ *  names the project) or the project's own heading. */
 export function scopeLabel(scope: SignalScope): string {
   const parts: string[] = [];
+  if (scope.projectId) parts.push("this project");
   if (scope.tool) parts.push(scope.tool);
   if (scope.version) parts.push(`Claude Code ${scope.version}`);
   if (scope.idle) parts.push(scope.idle);

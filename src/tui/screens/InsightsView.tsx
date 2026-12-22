@@ -227,6 +227,7 @@ function InsightsBody({
     <FindingsView
       db={db}
       findings={diagnostics}
+      known={known}
       costBasis={costBasis}
       columns={columns}
       pageSize={pageSize}

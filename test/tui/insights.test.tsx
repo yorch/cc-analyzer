@@ -139,13 +139,13 @@ describe("InsightsView", () => {
     // share and the $10 floor of the cache-waste-heavy rule, so a warning
     // finding must appear in the compact header block.
     insert(wasteful, "w-1", "p-waste", "/p/waste", 10_000, 100, 20);
-    const { lastFrame, unmount } = render(
+    const { stdin, lastFrame, unmount } = render(
       <InsightsView
         db={wasteful}
         pricing={samplePricing}
         columns={140}
         pageSize={20}
-        isActive={false}
+        isActive
         onOpenSession={noop}
         onBack={noop}
       />,
@@ -155,6 +155,9 @@ describe("InsightsView", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("! "); // warning glyph
     expect(frame).toContain("was wasted"); // cache-waste-heavy title
+    // The finding's own text says which project it is about.
+    await writeUntil(stdin, "\u001b[C", lastFrame, "type to filter  2/2");
+    await writeUntil(stdin, "large", lastFrame, "Project: /p/waste");
     unmount();
     wasteful.close();
   });

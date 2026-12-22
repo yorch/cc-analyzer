@@ -195,6 +195,11 @@ describe("sessionsBySignal totals equal the numbers the findings cite", () => {
   });
 });
 
+test("one finding's project list and portfolio list do not read alike", () => {
+  expect(scopeLabel({ projectId: "p" })).toBe("this project");
+  expect(scopeLabel({})).toBe("");
+});
+
 test("a period names the sessions by their start, which is what it selects", () => {
   expect(scopeLabel({ from: "2026-02-16", to: "2026-03-15" })).toBe(
     "started 2026-02-16 to 2026-03-15",
