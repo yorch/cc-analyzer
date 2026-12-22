@@ -306,7 +306,7 @@ Every session can be exported as a **single-file, shareable artifact** — Markd
 
 ### Bulk export (portfolio / project / session)
 
-`cc-analyzer export` writes a **folder** (add `--zip` for `...zip`) covering all three scopes — portfolio (default), `--project <id>`, or `--session <id|path>` — in any mix of formats via `--format json,csv,md,html|all` (default `json`). It reuses the same bun-free builders as `analyze` (`session-markdown.ts`, `analyze.ts`) so the Web `GET /api/export?format=&project=&session=&redact=&split=&transcript=` and CLI are byte-identical. Output is `manifest.json` + `portfolio.json`/`project.json`/`session.json` + `sessions.json` + `sessions/<id>.json` + `markdown/<id>.md` + `html/<id>.html` + `csv/sessions.csv` + `csv/turns.csv` + `csv/models.csv`. Privacy is `private` by default, `--redact` for shareable, or `--split` for both trees `private/` + `shareable/` (shareable hides prompts/transcript, title, project path, files). Add `--include-transcript` to embed the capped transcript (600×2000). Examples:
+`cc-analyzer export` writes a **folder** (add `--zip` for `...zip`) covering all three scopes — portfolio (default), `--project <id>`, or `--session <id|path>` — in any mix of formats via `--format json,csv,md,html|all` (default `json`). It reuses the same bun-free builders as `analyze` (`session-markdown.ts`, `analyze.ts`) so the Web `GET /api/export?format=&project=&session=&redact=&split=&transcript=` and CLI are byte-identical. Output is `manifest.json` + `portfolio.json`/`project.json`/`session.json` + `sessions.json` + `sessions/<id>.json` + `markdown/<id>.md` + `html/<id>.html` + `csv/sessions.csv` + `csv/turns.csv` + `csv/models.csv`. When several transcripts share one session id, the later files are named `<id>-2`, `<id>-3`, in the order of `sessions.json`. Privacy is `private` by default, `--redact` for shareable, or `--split` for both trees `private/` + `shareable/` (shareable hides prompts/transcript, title, project path, files). Add `--include-transcript` to embed the capped transcript (600×2000). Examples:
 
 ```bash
 cc-analyzer export --format all --out ./export --split   # whole portfolio, both trees
@@ -315,7 +315,7 @@ cc-analyzer export --session <id> --format md --redact --out ./share
 curl "http://localhost:4317/api/export?format=json,csv&project=<id>&redact=1" -o export.zip
 ```
 
-CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, prompt redacted when `--redact`) + `models.csv` (one row per model per session). Parquet is deferred — CSV covers the analytics use-case for now. See `cc-analyzer help` for export flags and the web Dashboard/Project/Session **Export** panels.
+CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, prompt redacted when `--redact`) + `models.csv` (one row per model per session). Parquet is deferred — CSV covers the analytics use-case for now. See `cc-analyzer help` for export flags and the **Export** menu on the web Dashboard, Project and Session pages.
 
 ### What the analysis reports
 

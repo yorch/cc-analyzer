@@ -284,11 +284,11 @@ interface SessionRow {
 
 function queryRows(db: Database, scope: ExportScope): SessionRow[] {
   if (scope.kind === "portfolio") {
-    return db.query("SELECT * FROM sessions ORDER BY start_time DESC").all() as SessionRow[];
+    return db.query("SELECT * FROM sessions ORDER BY start_time DESC, path").all() as SessionRow[];
   }
   if (scope.kind === "project") {
     return db
-      .query("SELECT * FROM sessions WHERE project_id = ? ORDER BY start_time DESC")
+      .query("SELECT * FROM sessions WHERE project_id = ? ORDER BY start_time DESC, path")
       .all(scope.projectId) as SessionRow[];
   }
   // session scope: a path names its row directly; an id goes through the one
@@ -469,7 +469,6 @@ async function loadSessionDetail(
   path: string,
   pricing: PricingTable,
   db: Database,
-  idHint?: string,
 ): Promise<SessionDetail | null> {
   try {
     const source = await sessionSourceAt(path);
@@ -479,7 +478,8 @@ async function loadSessionDetail(
       coverage: parsed.coverage,
       agentMeta: source.agentMeta,
     });
-    const rank = sessionCostRank(db, analysis.sessionId ?? idHint ?? "") ?? null;
+    // By path: a session id can name several rows.
+    const rank = sessionCostRank(db, source.path) ?? null;
     return { analysis, path: source.path, parsed, pricing, rank };
   } catch {
     return null;
@@ -550,15 +550,31 @@ function modelCsvRows(a: SessionAnalysis, idHint: string): string[][] {
   ]);
 }
 
+/**
+ * One file name per exported session, in row order. A session id can repeat (a
+ * diverged archive copy, a continuation file) or be missing, and the later file
+ * would silently replace the earlier one, so repeats get `-2`, `-3`. Compared
+ * without case, as macOS and Windows file systems do.
+ */
+export function sessionFileNames(rows: readonly { session_id: string | null }[]): string[] {
+  const used = new Set<string>();
+  return rows.map((row) => {
+    const base = sanitizeFilename(row.session_id ?? "session");
+    let name = base;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}-${n}`;
+    used.add(name.toLowerCase());
+    return name;
+  });
+}
+
 /** Write one session's json / md / html into `baseDir`'s per-format folders. */
 function writeSessionFiles(
   baseDir: string,
   formats: Set<ExportFormat>,
   detail: SessionDetail,
-  idHint: string,
+  name: string,
   opts: { redact: boolean; includeTranscript: boolean },
 ): void {
-  const sid = sanitizeFilename(detail.analysis.sessionId ?? idHint);
   const render = sessionExporter({ ...detail, ...opts, costBasis: getCostBasis() });
   for (const [format, folder] of [
     ["json", "sessions"],
@@ -568,7 +584,7 @@ function writeSessionFiles(
     if (!formats.has(format)) continue;
     const dir = join(baseDir, folder);
     ensureDir(dir);
-    writePrivateFile(join(dir, `${sid}.${format}`), render(format));
+    writePrivateFile(join(dir, `${name}.${format}`), render(format));
   }
 }
 
@@ -596,14 +612,18 @@ async function writeDetailedArtifacts(
   let written = 0;
   let skipped = 0;
 
-  const processItem = async (item: { row: SessionRow; detail?: SessionDetail }): Promise<void> => {
+  const names = sessionFileNames(items.map((i) => i.row));
+  const processItem = async (
+    item: { row: SessionRow; detail?: SessionDetail },
+    name: string,
+  ): Promise<void> => {
     const idHint = item.row.session_id ?? "session";
-    const detail = item.detail ?? (await loadSessionDetail(item.row.path, pricing, db, idHint));
+    const detail = item.detail ?? (await loadSessionDetail(item.row.path, pricing, db));
     if (!detail) {
       skipped++;
       return;
     }
-    writeSessionFiles(baseDir, formats, detail, idHint, opts);
+    writeSessionFiles(baseDir, formats, detail, name, opts);
     if (formats.has("csv")) {
       turnRows.push(...turnCsvRows(detail.analysis, idHint, opts.redact));
       modelRows.push(...modelCsvRows(detail.analysis, idHint));
@@ -614,8 +634,8 @@ async function writeDetailedArtifacts(
   // Concurrency pool (8)
   const CONCURRENCY = 8;
   const executing = new Set<Promise<void>>();
-  for (const item of items) {
-    const p = processItem(item).finally(() => executing.delete(p));
+  for (const [i, item] of items.entries()) {
+    const p = processItem(item, names[i] as string).finally(() => executing.delete(p));
     executing.add(p);
     if (executing.size >= CONCURRENCY) await Promise.race(executing);
   }

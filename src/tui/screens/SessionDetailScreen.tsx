@@ -319,6 +319,7 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
             coverage={data.coverage}
             errors={data.errors}
             pricing={pricing}
+            path={session.path}
             sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
             isActive={isActive}
           />
@@ -1554,6 +1555,7 @@ function ExportView({
   coverage,
   errors,
   pricing,
+  path,
   sessionId,
   isActive,
 }: {
@@ -1562,6 +1564,8 @@ function ExportView({
   coverage: import("../../core/events.ts").ParseCoverage | undefined;
   errors: import("../../core/parser.ts").ParseError[];
   pricing: PricingTable;
+  /** Names the indexed row for the cost rank; a session id can name several. */
+  path: string;
   sessionId: string;
   isActive: boolean;
 }) {
@@ -1582,7 +1586,7 @@ function ExportView({
       try {
         const db = openDb();
         try {
-          rank = sessionCostRank(db, sessionId) ?? null;
+          rank = sessionCostRank(db, path) ?? null;
         } finally {
           db.close();
         }

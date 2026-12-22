@@ -336,6 +336,34 @@ describe("exportBundle", () => {
     }
   });
 
+  test("rows sharing a session id each keep their own files", async () => {
+    // A continuation file: another transcript that repeats sess-1's id.
+    const twin = join(claude.dir, "projects", "proj-a", "sess-1-more.jsonl");
+    const lines = readFileSync(join(claude.dir, "projects", "proj-a", "sess-1.jsonl"), "utf-8");
+    writeFileSync(twin, lines.replaceAll('"msg_', '"twin-msg_').replaceAll("s1-msg_", "twin-msg_"));
+    const both = openDb(":memory:");
+    try {
+      await reindex(both, { pricing });
+      const dir = join(out, "twins");
+      await exportBundle(both, pricing, {
+        ...base,
+        formats: new Set(["json", "md"]),
+        scope: { kind: "portfolio" },
+        outDir: dir,
+      });
+      expect(readdirSync(join(dir, "markdown")).sort()).toEqual([
+        "sess-1-2.md",
+        "sess-1.md",
+        "sess-2.md",
+        "sess-3.md",
+      ]);
+      expect(readdirSync(join(dir, "sessions"))).toHaveLength(4);
+    } finally {
+      both.close();
+      rmSync(twin);
+    }
+  });
+
   test("session scope exports only that session, not portfolio stats", async () => {
     const dir = join(out, "session");
     const res = await exportBundle(db, pricing, {

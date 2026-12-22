@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename, dirname, isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import { analyzeSession, type SessionAnalysis } from "../core/analyze.ts";
 import {
@@ -87,6 +87,7 @@ import {
   isIndexEmpty,
   knownProjectLabels,
   resolveIndexedProject,
+  sessionRowById,
 } from "../core/queries.ts";
 import { TRANSCRIPT_MAX_ITEMS } from "../core/redact.ts";
 import { compareVersions, fetchLatestVersion } from "../core/release.ts";
@@ -891,14 +892,25 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
     return (await Bun.file(ref).exists()) ? await sessionSourceAt(ref) : undefined;
   }
   const found = await findSessionById(ref, await allSessionRoots());
-  return (
-    found && {
+  if (found) {
+    return {
       path: found.path,
       subagentPaths: found.subagentPaths,
       agentMeta: found.agentMeta,
       parentExists: found.parentExists,
-    }
-  );
+    };
+  }
+  // The web UI writes `<id>~<tag>` when copies of a session share a file name;
+  // only the index can tell those apart.
+  if (!/~[0-9a-f]{8}$/.test(ref)) return undefined;
+  const db = openDb();
+  try {
+    const path = sessionRowById(db, ref)?.path;
+    const source = path === undefined ? undefined : await sessionSourceAt(path);
+    return source?.parentExists ? source : undefined;
+  } finally {
+    db.close();
+  }
 }
 
 /** Result of pulling one `--name value` / `--name=value` flag out of argv. */
@@ -1196,8 +1208,8 @@ async function cmdAnalyze(
     try {
       const db = openDb();
       try {
-        // sessionCostRank resolves via the indexed row; null for unindexed sessions
-        rank = sessionCostRank(db, analysis.sessionId ?? ref) ?? null;
+        // By path, since a session id can name several rows; null when unindexed.
+        rank = sessionCostRank(db, resolve(path)) ?? null;
       } finally {
         db.close();
       }
