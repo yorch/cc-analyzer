@@ -35,3 +35,27 @@ describe("focus clear of sticky bars", () => {
     expect(revealDelta(150, 500, 100, 300)).toBe(50);
   });
 });
+
+describe("forced colors", () => {
+  const block = media("(forced-colors: active)");
+
+  test("selected states use the system highlight pair", () => {
+    for (const selector of [
+      ".seg button.active",
+      '.tabs [role="tab"][aria-selected="true"]',
+      ".view-nav button.active",
+      ".masthead-nav a.active",
+      ".skillrow.sel > td",
+    ]) {
+      expect(block).toContain(selector);
+    }
+    expect(block).toContain("background: Highlight;");
+    expect(block).toContain("color: HighlightText;");
+  });
+
+  test("cells, swatches and bars stay visible", () => {
+    for (const selector of [".heat-cell", ".cal-cell.on", ".legend-swatch", ".tip-key", ".bar"]) {
+      expect(block).toContain(selector);
+    }
+  });
+});
