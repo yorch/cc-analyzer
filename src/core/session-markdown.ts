@@ -20,7 +20,7 @@ import {
   projectHeadroom,
   turnFlags,
 } from "./chart-series.ts";
-import { type CostBasis, costFramingNote, costNoun } from "./cost-framing.ts";
+import { type CostBasis, costFramingNote, costNoun, unpricedNote } from "./cost-framing.ts";
 import {
   errorRate,
   formatCount,
@@ -161,6 +161,11 @@ export function buildSessionMarkdown(
   const est = c.estimated ? " (estimated)" : "";
   out.push("## Overview");
   out.push("");
+  const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
+  if (unpriced) {
+    out.push(`_${unpriced}_`);
+    out.push("");
+  }
   const rank = opts.rank;
   const rankLine = (() => {
     if (!rank) return undefined;
@@ -850,9 +855,10 @@ function buildKpiCards(a: SessionAnalysis): string {
   const cacheHit =
     totalCache > 0 ? Math.round((cacheRead / (cacheRead + t.inputTokens + cacheWrite)) * 100) : 0;
   const models = Object.keys(a.models).join(", ") || "—";
+  const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
   return `
   <div class="kpi-grid">
-    <div class="kpi-card"><div class="label">Total ${a.totals.cost.estimated ? "(est.)" : ""} cost</div><div class="value">${escHtml(formatUSD(c.total))}</div><div class="sub">${escHtml(formatUSD(c.input))} in · ${escHtml(formatUSD(c.output))} out</div></div>
+    <div class="kpi-card"><div class="label">Total ${a.totals.cost.estimated ? "(est.)" : ""} cost</div><div class="value">${escHtml(formatUSD(c.total))}</div><div class="sub">${escHtml(formatUSD(c.input))} in · ${escHtml(formatUSD(c.output))} out</div>${unpriced ? `<div class="sub">${escHtml(unpriced)}</div>` : ""}</div>
     <div class="kpi-card"><div class="label">Duration</div><div class="value">${escHtml(formatDuration(a.durationMs))}</div><div class="sub">${escHtml(formatDuration(a.totals.activeMs))} active · ${a.totals.turns} turns · ${a.totals.apiCalls} calls</div></div>
     <div class="kpi-card"><div class="label">Tokens</div><div class="value">${escHtml(formatCount(t.inputTokens + t.outputTokens))}</div><div class="sub">+${escHtml(formatCount(totalCache))} cache · ${escHtml(models)}</div></div>
     <div class="kpi-card"><div class="label">Cache hit</div><div class="value">${cacheHit}%</div><div class="sub">${escHtml(formatCount(cacheRead))} read · ${escHtml(formatCount(cacheWrite))} write</div></div>

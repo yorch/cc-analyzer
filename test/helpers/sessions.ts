@@ -17,6 +17,7 @@ export function insertSession(
     title: row.path,
     cost_total: 0,
     cost_estimated: 0,
+    estimated_cost: 0,
     cost_input: 0,
     cost_output: 0,
     cost_cache_write: 0,

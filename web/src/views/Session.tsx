@@ -28,6 +28,7 @@ import {
   type TurnStep,
   topEntries,
   turnCostShape,
+  unpricedNote,
   WHATIF_CAVEAT,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
@@ -121,6 +122,7 @@ export function Session({ id }: { id: string }) {
   // working directory, and a path match would link to whichever sorted first.
   const project = projects.data?.find((row) => row.projectId === a.projectId);
   const c = a.totals.cost;
+  const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
   const rankCard = pickRankCohort(a.insights?.rank ?? null);
 
   return (
@@ -147,6 +149,7 @@ export function Session({ id }: { id: string }) {
       <header className="top">
         <h1>{a.title ?? a.sessionId ?? "(untitled)"}</h1>
       </header>
+      {unpriced && <p className="est">{unpriced}</p>}
 
       <div className="cards">
         <Card label="Cost" value={usd(c.total)} sub={c.estimated ? "estimated" : undefined} />

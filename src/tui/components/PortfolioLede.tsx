@@ -59,6 +59,7 @@ export function PortfolioLede({
       </Text>
       <Text color={role.muted}>
         {range} · {est}% estimated
+        {summary.unpriced.length > 0 ? " · some usage unpriced (counts as $0)" : ""}
         {spark ? (
           <Text>
             {" · "}

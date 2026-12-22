@@ -151,6 +151,7 @@ function signals(over: Overrides = {}): PortfolioSignals {
         projects: 2,
         cost: 100,
         estimatedShare: 0,
+        unpriced: [],
         inputTokens: 1_000_000,
         outputTokens: 200_000,
         cacheWriteTokens: 1_000_000,
@@ -289,7 +290,7 @@ describe("baseline", () => {
   });
 
   test("the exported code list covers every implemented rule", () => {
-    expect(PORTFOLIO_DIAGNOSTIC_CODES).toHaveLength(16);
+    expect(PORTFOLIO_DIAGNOSTIC_CODES).toHaveLength(17);
   });
 });
 
@@ -568,6 +569,22 @@ describe("spend-concentration", () => {
     expect(codes(signals({ distribution: { topDecileShare: 0.7, sessions: 19 } }))).not.toContain(
       "spend-concentration",
     );
+  });
+});
+
+describe("unpriced-model", () => {
+  test("names the model and the tokens that count as $0", () => {
+    const f = buildPortfolioDiagnostics(
+      signals({ summary: { unpriced: [{ model: "claude-new-6", tokens: 1_000_000 }] } }),
+    ).find((d) => d.code === "unpriced-model");
+    expect(f?.severity).toBe("warning");
+    expect(f?.evidence).toContain("1.0M tokens on claude-new-6");
+    expect(f?.action).toContain("cc-analyzer index");
+  });
+  test("stays quiet for a stray call", () => {
+    expect(
+      codes(signals({ summary: { unpriced: [{ model: "claude-new-6", tokens: 99_999 }] } })),
+    ).not.toContain("unpriced-model");
   });
 });
 

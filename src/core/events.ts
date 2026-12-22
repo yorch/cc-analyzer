@@ -24,6 +24,8 @@ export const usageSchema = z.looseObject({
       web_fetch_requests: z.number().optional(),
     })
     .optional(),
+  /** "fast" when the request ran in fast mode, which bills a multiple. */
+  speed: z.unknown().optional(),
 });
 export type Usage = z.infer<typeof usageSchema>;
 

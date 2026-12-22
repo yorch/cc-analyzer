@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { analyzeSession, analyzeSessionStream } from "../../src/core/analyze.ts";
 import type { SessionEvent } from "../../src/core/events.ts";
 import { parseSessionFile, streamSessionEvents } from "../../src/core/parser.ts";
+import { bundledPricing } from "../../src/core/pricing-source.ts";
 import { flatPricing as flat, samplePricing as pricing } from "../helpers/pricing.ts";
 
 /** Turn an array into an async iterable, to drive analyzeSessionStream. */
@@ -823,12 +824,15 @@ describe("analyzeSession · long-context tier", () => {
   const tiered = {
     "claude-sonnet-4-5": {
       ...flat,
-      above200k: {
-        inputCostPerToken: flat.inputCostPerToken * 2,
-        outputCostPerToken: flat.outputCostPerToken * 1.5,
-        cacheWrite5mCostPerToken: flat.cacheWrite5mCostPerToken * 2,
-        cacheWrite1hCostPerToken: flat.cacheWrite1hCostPerToken * 2,
-        cacheReadCostPerToken: flat.cacheReadCostPerToken * 2,
+      longContext: {
+        threshold: 200_000,
+        rates: {
+          inputCostPerToken: flat.inputCostPerToken * 2,
+          outputCostPerToken: flat.outputCostPerToken * 1.5,
+          cacheWrite5mCostPerToken: flat.cacheWrite5mCostPerToken * 2,
+          cacheWrite1hCostPerToken: flat.cacheWrite1hCostPerToken * 2,
+          cacheReadCostPerToken: flat.cacheReadCostPerToken * 2,
+        },
       },
     },
   };
@@ -868,5 +872,46 @@ describe("analyzeSession · long-context tier", () => {
   test("exactly at the threshold stays on base rates", () => {
     const at = callWith(199_000); // 1000 input + 199k cache read = 200k exactly
     expect(at.totals.cost.input).toBeCloseTo(1000 * flat.inputCostPerToken, 10);
+  });
+});
+
+describe("analyzeSession · fast mode, unknown models, pricing gaps", () => {
+  const call = (id: string, model: string, usage: Record<string, unknown>) => ({
+    type: "assistant",
+    uuid: `u-${id}`,
+    message: { id, model, content: [{ type: "text", text: "ok" }], usage },
+  });
+  const analyze = (...lines: unknown[]) => {
+    const { events } = parseSessionText(lines.map((l) => JSON.stringify(l)).join("\n"));
+    return analyzeSession(events, bundledPricing);
+  };
+  const out = { input_tokens: 0, output_tokens: 1_000_000 };
+
+  test("usage.speed 'fast' bills the multiple; 'standard' does not", () => {
+    const cost = (speed: string) =>
+      analyze(call("m1", "claude-opus-5", { ...out, speed })).totals.cost.total;
+    expect(cost("standard")).toBeCloseTo(25, 8);
+    expect(cost("fast")).toBeCloseTo(50, 8);
+  });
+
+  test("records what was estimated and what has no price, per model", () => {
+    const a = analyze(
+      call("m1", "claude-opus-5", out),
+      call("m2", "claude-opus-99", { input_tokens: 0, output_tokens: 10 }),
+      call("m3", "vendor-model", { input_tokens: 5, output_tokens: 5 }),
+      call("m4", "<synthetic>", { input_tokens: 0, output_tokens: 0 }),
+    );
+    expect(a.pricingGaps.map((g) => [g.model, g.quality, g.tokens])).toEqual([
+      ["claude-opus-99", "estimated", 10],
+      ["vendor-model", "unpriced", 10],
+    ]);
+    expect(a.pricingGaps[0]?.cost).toBeGreaterThan(0);
+    expect(a.pricingGaps[1]?.cost).toBe(0);
+  });
+
+  test("a model named like an Object member costs $0, not NaN", () => {
+    const a = analyze(call("m1", "constructor", out));
+    expect(a.totals.cost.total).toBe(0);
+    expect(a.models.constructor).toMatchObject({ apiCalls: 1 });
   });
 });

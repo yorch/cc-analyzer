@@ -8,7 +8,7 @@ import {
   turnCostShape,
   turnFlags,
 } from "../core/chart-series.ts";
-import { type CostBasis, costFramingNote, costNoun } from "../core/cost-framing.ts";
+import { type CostBasis, costFramingNote, costNoun, unpricedNote } from "../core/cost-framing.ts";
 import {
   digestSummaryRows,
   formatDigestDelta,
@@ -194,6 +194,8 @@ export function renderSessionSummary(
   lines.push(muted(`${a.sessionId ?? "?"} · ${a.projectPath ?? "?"}`, options));
   if (a.gitBranches.length) lines.push(`  branch: ${a.gitBranches.join(", ")}`);
   if (a.versions.length) lines.push(`  cc version: ${a.versions.join(", ")}`);
+  const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
+  if (unpriced) lines.push(paint(options.color === true, ANSI.amber, `  ${unpriced}`));
 
   lines.push(`\n${section("Totals", options)}`);
   lines.push(
@@ -939,13 +941,28 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   const framingNote = costFramingNote(costBasis);
   if (framingNote) lines.push(muted(framingNote, options));
   lines.push(muted(INDEXED_COST_CAVEAT, options));
+  const unpriced = unpricedNote(s.unpriced);
+  if (unpriced) {
+    lines.push(
+      paint(
+        options.color === true,
+        ANSI.amber,
+        `${unpriced} Run cc-analyzer pricing update, then cc-analyzer index.`,
+      ),
+    );
+  }
 
   lines.push(`\n${section("Activity", options)}`);
   lines.push(
     table(
       ["metric", "value"],
       [
-        ["pricing", estPct ? `${estimatedSharePct} estimated` : "exact"],
+        [
+          "pricing",
+          [estPct && `${estimatedSharePct} estimated`, unpriced && "some usage unpriced"]
+            .filter(Boolean)
+            .join(" · ") || "exact",
+        ],
         ["tokens (in/out)", `${formatCount(s.inputTokens)} / ${formatCount(s.outputTokens)}`],
         [
           "cache tokens (w/r)",

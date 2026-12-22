@@ -2,13 +2,16 @@ import { describe, expect, test } from "bun:test";
 import {
   computeCost,
   effectivePricing,
-  LONG_CONTEXT_THRESHOLD,
   type ModelPricing,
+  type PricingGap,
   type PricingTable,
+  priceCall,
+  pricedBetterNow,
   promptTokens,
   resolveModel,
   type TokenCounts,
 } from "../../src/core/pricing.ts";
+import { bundledPricing } from "../../src/core/pricing-source.ts";
 
 const pricing: ModelPricing = {
   inputCostPerToken: 0.00001,
@@ -123,7 +126,8 @@ describe("resolveModel · family fallback choice", () => {
 });
 
 describe("effectivePricing · long-context tier", () => {
-  const above200k = {
+  const THRESHOLD = 200_000;
+  const rates = {
     inputCostPerToken: 0.000006,
     outputCostPerToken: 0.0000225,
     cacheWrite5mCostPerToken: 0.0000075,
@@ -137,7 +141,7 @@ describe("effectivePricing · long-context tier", () => {
     cacheWrite1hCostPerToken: 0.000006,
     cacheReadCostPerToken: 0.0000003,
     maxInputTokens: 200_000,
-    above200k,
+    longContext: { threshold: THRESHOLD, rates },
   };
   const tokensWithPrompt = (prompt: number): TokenCounts => ({
     inputTokens: prompt,
@@ -148,16 +152,16 @@ describe("effectivePricing · long-context tier", () => {
   });
 
   test("switches the whole request to tier rates above the threshold", () => {
-    const p = effectivePricing(tiered, tokensWithPrompt(LONG_CONTEXT_THRESHOLD + 1));
-    expect(p.inputCostPerToken).toBe(above200k.inputCostPerToken);
-    expect(p.outputCostPerToken).toBe(above200k.outputCostPerToken);
+    const p = effectivePricing(tiered, tokensWithPrompt(THRESHOLD + 1));
+    expect(p.inputCostPerToken).toBe(rates.inputCostPerToken);
+    expect(p.outputCostPerToken).toBe(rates.outputCostPerToken);
     // Window metadata survives the switch.
     expect(p.maxInputTokens).toBe(200_000);
   });
 
   test("stays on base rates at or below the threshold, and without a tier", () => {
-    expect(effectivePricing(tiered, tokensWithPrompt(LONG_CONTEXT_THRESHOLD))).toBe(tiered);
-    const { above200k: _tier, ...untiered } = tiered;
+    expect(effectivePricing(tiered, tokensWithPrompt(THRESHOLD))).toBe(tiered);
+    const { longContext: _tier, ...untiered } = tiered;
     expect(effectivePricing(untiered, tokensWithPrompt(500_000))).toBe(untiered);
   });
 
@@ -182,6 +186,130 @@ describe("effectivePricing · long-context tier", () => {
       cacheReadTokens: 60_000,
     };
     expect(promptTokens(t)).toBe(211_000);
-    expect(effectivePricing(tiered, t).inputCostPerToken).toBe(above200k.inputCostPerToken);
+    expect(effectivePricing(tiered, t).inputCostPerToken).toBe(rates.inputCostPerToken);
+  });
+});
+
+describe("resolveModel · one model, many spellings", () => {
+  const mk = (input: number): ModelPricing => ({
+    inputCostPerToken: input,
+    outputCostPerToken: input * 5,
+    cacheWrite5mCostPerToken: input * 1.25,
+    cacheWrite1hCostPerToken: input * 2,
+    cacheReadCostPerToken: input * 0.1,
+  });
+  const opus4 = mk(15);
+  const opus47 = mk(5);
+  const opus55 = mk(4);
+  const bedrock47 = mk(5.5);
+  const table: PricingTable = {
+    "claude-opus-4-20250514": opus4,
+    "claude-opus-4-7": opus47,
+    "claude-opus-5-5": opus55,
+    "us.anthropic.claude-opus-4-7": bedrock47,
+  };
+
+  test.each([
+    ["claude-opus-4", opus4],
+    ["claude-opus-4-0", opus4],
+    ["claude-opus-4-7@20260416", opus47],
+    ["claude-opus-4-7-20260416", opus47],
+    ["claude-opus-4-7[1m]", opus47],
+    ["us.anthropic.claude-opus-4-7-v1:0", bedrock47],
+  ])("%s is exact", (id, expected) => {
+    expect(resolveModel(table, id)).toMatchObject({ exact: true, pricing: expected });
+  });
+
+  test("another provider's id borrows Anthropic's price as an estimate", () => {
+    const r = resolveModel(table, "eu.anthropic.claude-opus-4-7-v1:0");
+    expect(r?.exact).toBe(false);
+    expect(r?.pricing).toBe(opus47);
+  });
+
+  test("an unknown version borrows the nearest older one, not the newest", () => {
+    const priceOf = (id: string) => resolveModel(table, id)?.pricing;
+    expect(priceOf("claude-opus-4-9")).toBe(opus47);
+    expect(priceOf("claude-opus-9")).toBe(opus55);
+    expect(priceOf("claude-3-opus-20240229")).toBe(opus4); // older than all known
+    expect(priceOf("claude-opus-next")).toBe(opus55); // no version to compare
+    // An undescribed suffix is a different product: never exact.
+    expect(resolveModel(table, "claude-opus-4-7-fast")).toMatchObject({ exact: false });
+  });
+
+  test("any family the table knows can lend a price", () => {
+    const fable = mk(8);
+    const r = resolveModel({ "claude-fable-5-2": fable }, "claude-fable-6");
+    expect(r).toMatchObject({ exact: false, pricing: fable });
+  });
+
+  test("Object.prototype members are not models", () => {
+    for (const id of ["constructor", "toString", "__proto__"])
+      expect(resolveModel(table, id)).toBeUndefined();
+  });
+
+  test("ids Claude Code really logged in 2025 keep their list prices", () => {
+    const perMTok = (id: string) => {
+      const r = resolveModel(bundledPricing, id);
+      return [r?.exact, r?.pricing.inputCostPerToken, r?.pricing.outputCostPerToken];
+    };
+    expect(perMTok("claude-3-5-haiku-20241022")).toEqual([true, 0.8e-6, 4e-6]);
+    expect(perMTok("claude-3-5-sonnet-20241022")).toEqual([true, 3e-6, 15e-6]);
+    expect(perMTok("claude-opus-4-0")).toEqual([true, 15e-6, 75e-6]);
+  });
+});
+
+describe("priceCall · fast mode", () => {
+  const tokens: TokenCounts = {
+    inputTokens: 1_000_000,
+    outputTokens: 1_000_000,
+    cacheWrite5mTokens: 0,
+    cacheWrite1hTokens: 0,
+    cacheReadTokens: 1_000_000,
+  };
+  const price = (model: string, fast: boolean) => priceCall(bundledPricing, model, tokens, fast);
+
+  test("multiplies every rate by the published factor", () => {
+    expect(price("claude-opus-5", false).cost.total).toBeCloseTo(30.5, 8);
+    const fast = price("claude-opus-5", true);
+    expect(fast.cost.total).toBeCloseTo(61, 8);
+    expect(fast.quality).toBe("exact");
+  });
+
+  test("uses the documented factor where the source publishes none", () => {
+    expect(price("claude-opus-4-6-20260205", true).cost.output).toBeCloseTo(150, 8);
+    expect(price("claude-opus-5-6", true).cost.output).toBeCloseTo(40, 8);
+  });
+
+  test("an unknown factor keeps the standard rate and flags the call", () => {
+    const fast = price("claude-sonnet-5", true);
+    expect(fast.cost.total).toBeCloseTo(price("claude-sonnet-5", false).cost.total, 8);
+    expect(fast.cost.estimated).toBe(true);
+  });
+});
+
+describe("pricedBetterNow", () => {
+  const gap = (over: Partial<PricingGap>): PricingGap => ({
+    model: "claude-fable-6",
+    quality: "unpriced",
+    cost: 0,
+    tokens: 10,
+    ...over,
+  });
+  const guess: PricingTable = { "claude-fable-5": pricing };
+  const known: PricingTable = { ...guess, "claude-fable-6": pricing };
+
+  test("is true only when the quality improves", () => {
+    expect(pricedBetterNow(guess, [])).toBe(false);
+    expect(pricedBetterNow({}, [gap({})])).toBe(false);
+    expect(pricedBetterNow(guess, [gap({})])).toBe(true);
+    expect(pricedBetterNow(guess, [gap({ quality: "estimated" })])).toBe(false);
+    expect(pricedBetterNow(known, [gap({ quality: "estimated" })])).toBe(true);
+  });
+
+  test("a fast call waits for the multiplier, not just the model", () => {
+    const g = [gap({ quality: "estimated", fast: true })];
+    expect(pricedBetterNow(known, g)).toBe(false);
+    const withFast = { "claude-fable-6": { ...pricing, fastMultiplier: 2 } };
+    expect(pricedBetterNow(withFast, g)).toBe(true);
   });
 });

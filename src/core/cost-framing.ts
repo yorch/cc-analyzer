@@ -11,6 +11,8 @@
  * renders the exact same wording as the CLI/TUI.
  */
 
+import { formatCount } from "./format-shared.ts";
+
 export type CostBasis = "api" | "subscription";
 
 /** One canonical sentence. Every surface renders this verbatim — no per-surface
@@ -24,6 +26,21 @@ const SUBSCRIPTION_NOTE =
  *  say). Callers render the note only when it's defined. */
 export function costFramingNote(basis: CostBasis): string | undefined {
   return basis === "subscription" ? SUBSCRIPTION_NOTE : undefined;
+}
+
+/**
+ * What to say about usage no price is known for: it counts as $0, which reads
+ * like "free" unless a surface says otherwise. Undefined when there is none.
+ */
+export function unpricedNote(
+  unpriced: readonly { model: string; tokens: number }[],
+): string | undefined {
+  if (unpriced.length === 0) return undefined;
+  const tokens = unpriced.reduce((sum, u) => sum + u.tokens, 0);
+  const names = [...new Set(unpriced.map((u) => u.model))];
+  const shown = names.slice(0, 3).join(", ");
+  const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
+  return `${formatCount(tokens)} tokens on ${shown}${more} have no known price and count as $0.`;
 }
 
 /** Short noun for a headline dollar figure, matching the basis. */

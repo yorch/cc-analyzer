@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   cost_cache_read REAL,
   cost_total REAL,
   cost_estimated INTEGER,
+  estimated_cost REAL,
   web_searches INTEGER,
   web_fetches INTEGER,
   active_ms INTEGER,
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   interruption_turns INTEGER,
   reread_files_json TEXT,
   models_json TEXT,
+  pricing_gaps_json TEXT,
   tools_json TEXT,
   tool_errors_json TEXT,
   skills_json TEXT,
@@ -215,6 +217,11 @@ CREATE TABLE IF NOT EXISTS reanalyze_keys (
 // edits count as files touched, test detection sees through wrappers, a
 // `/rename` title wins, `unknown_events` no longer counts bookkeeping records,
 // and an implausible timestamp no longer yields a `day`.
+// Also in v24, cost: long-prompt tiers at any published threshold (Haiku 5.5's
+// 100K), fast mode, and the nearest known version for a borrowed price. New
+// columns `estimated_cost` (the dollars that were estimated, not the whole
+// session's) and `pricing_gaps_json` (`PricingGap[]`: which models had no exact
+// price), which `pricedBetterNow` reads to re-price a row once they do.
 export const SCHEMA_VERSION = "24";
 
 /**

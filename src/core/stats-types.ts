@@ -228,11 +228,21 @@ export function calendarWeeks(daily: { day: string; v: number }[], weeks: number
   return { weeks: grid, max, firstDay, lastDay: last };
 }
 
+export interface UnpricedModel {
+  model: string;
+  tokens: number;
+}
+
 export interface PortfolioSummary {
   sessions: number;
   projects: number;
   cost: number;
+  /** Share of `cost` priced from a borrowed or incomplete rate. */
   estimatedShare: number;
+  /** Models with no known price: their tokens count as $0 in `cost`, so
+   * `estimatedShare` cannot show them. Most tokens first; print with
+   * `unpricedNote` wherever `cost` is the headline. */
+  unpriced: UnpricedModel[];
   inputTokens: number;
   outputTokens: number;
   cacheWriteTokens: number;

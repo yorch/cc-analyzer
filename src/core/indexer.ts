@@ -51,6 +51,8 @@ export interface SessionRow {
   cost_cache_read: number;
   cost_total: number;
   cost_estimated: number;
+  /** Dollars priced from a borrowed or incomplete rate. */
+  estimated_cost: number;
   web_searches: number;
   web_fetches: number;
   active_ms: number;
@@ -69,6 +71,7 @@ export interface SessionRow {
   interruption_turns: number;
   reread_files_json: string;
   models_json: string;
+  pricing_gaps_json: string;
   tools_json: string;
   tool_errors_json: string;
   skills_json: string;
@@ -139,6 +142,7 @@ export function toSessionRow(
     cost_cache_read: c.cacheRead,
     cost_total: c.total,
     cost_estimated: c.estimated ? 1 : 0,
+    estimated_cost: analysis.pricingGaps.reduce((sum, g) => sum + g.cost, 0),
     web_searches: analysis.totals.webSearches,
     web_fetches: analysis.totals.webFetches,
     active_ms: analysis.totals.activeMs,
@@ -162,6 +166,7 @@ export function toSessionRow(
     interruption_turns: analysis.interruptionTurns,
     reread_files_json: JSON.stringify(analysis.rereadFiles),
     models_json: JSON.stringify(analysis.models),
+    pricing_gaps_json: JSON.stringify(analysis.pricingGaps),
     tools_json: JSON.stringify(analysis.tools),
     tool_errors_json: JSON.stringify(analysis.toolErrors),
     skills_json: JSON.stringify(analysis.skills),
@@ -212,6 +217,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "cost_cache_read",
   "cost_total",
   "cost_estimated",
+  "estimated_cost",
   "web_searches",
   "web_fetches",
   "active_ms",
@@ -230,6 +236,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "interruption_turns",
   "reread_files_json",
   "models_json",
+  "pricing_gaps_json",
   "tools_json",
   "tool_errors_json",
   "skills_json",
