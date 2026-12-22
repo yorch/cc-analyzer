@@ -1015,17 +1015,17 @@ function Transcript({
   // Items added above push the rest down. Put the one that was first back where
   // the reader saw it; not every browser anchors the scroll by itself.
   const section = useRef<HTMLElement>(null);
-  const keep = useRef<{ el: Element; top: number } | null>(null);
+  const keep = useRef<{ el: HTMLElement; top: number } | null>(null);
   useLayoutEffect(() => {
     const kept = keep.current;
     keep.current = null;
     if (!kept) return;
     window.scrollBy(0, kept.el.getBoundingClientRect().top - kept.top);
-    // The button goes when nothing earlier is left; keep the keyboard here.
-    if (from === 0) section.current?.focus({ preventScroll: true });
-  }, [from]);
+    // The button is far above now, or gone: the keyboard goes on from here.
+    kept.el.focus({ preventScroll: true });
+  });
   const earlier = () => {
-    const el = section.current?.querySelector(".transcript-item");
+    const el = section.current?.querySelector<HTMLElement>(".transcript-item");
     if (el) keep.current = { el, top: el.getBoundingClientRect().top };
     setStored(showEarlier({ from, to }));
   };
@@ -1061,7 +1061,7 @@ function Transcript({
         </div>
       )}
       {items.slice(from, to).map((item, i) => (
-        <div key={item.index} className="transcript-item">
+        <div key={item.index} className="transcript-item" tabIndex={-1}>
           {turnStarts.get(item.turnIndex) === from + i && (
             <TurnDivider
               turnIndex={item.turnIndex}

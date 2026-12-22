@@ -96,3 +96,21 @@ describe("EvidenceLinks", () => {
     );
   });
 });
+
+test("picking one of several same-named projects stays on the page that asked", async () => {
+  const { AmbiguousProjectNotice } = await import(`${WEB}/AsyncNotice.tsx`);
+  const { signalHref } = await import(`${WEB}/evidence-link.ts`);
+  const html = (hrefOf?: (id: string) => string) =>
+    renderToStaticMarkup(
+      createElement(AmbiguousProjectNotice, {
+        attempted: "-w-app",
+        candidates: ["aaaaaaaa~-w-app"],
+        projects: null,
+        hrefOf,
+      }),
+    );
+  expect(html()).toContain('href="#/project/aaaaaaaa~-w-app"');
+  expect(html((projectId) => signalHref("retries", { projectId, tool: "Bash" }))).toContain(
+    'href="#/sessions?by=retries&amp;project=aaaaaaaa%7E-w-app&amp;tool=Bash"',
+  );
+});

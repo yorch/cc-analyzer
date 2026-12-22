@@ -37,6 +37,25 @@ export const signalHref = (signal: SessionSignal, scope: SignalScope = {}): stri
 export const signalUrl = (signal: SessionSignal, scope: SignalScope = {}): string =>
   `/api/session-signals?${query("signal", signal, scope)}`;
 
+/**
+ * What a list is narrowed to, one removable filter each. Pass the scope the server
+ * applied; after a refused request, the one the address asks for, so the filter
+ * that was refused can be taken off on the page.
+ */
+export function scopeFilters(
+  scope: SignalScope | undefined,
+  projectName: string,
+): [field: keyof SignalScope, label: string][] {
+  const filters: [keyof SignalScope, string][] = [];
+  if (scope?.projectId) filters.push(["projectId", projectName]);
+  if (scope?.tool) filters.push(["tool", scope.tool]);
+  if (scope?.version) filters.push(["version", `Claude Code ${scope.version}`]);
+  if (scope?.idle) filters.push(["idle", scope.idle]);
+  if (scope?.from) filters.push(["from", `started ${scope.from} or later`]);
+  if (scope?.to) filters.push(["to", `started ${scope.to} or earlier`]);
+  return filters;
+}
+
 /** The page that shows a section, and the anchor on it when it is not the top. */
 const SECTION_HREF: Record<EvidenceSection, string> = {
   "what-if": "#/insights?at=what-if",

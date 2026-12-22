@@ -69,10 +69,13 @@ export function AmbiguousProjectNotice({
   attempted,
   candidates,
   projects,
+  hrefOf = link.project,
 }: {
   attempted: string;
   candidates: string[];
   projects: IndexedProject[] | null;
+  /** Where a pick leads: the page asked for, with this id. Default: the project. */
+  hrefOf?: (projectId: string) => string;
 }) {
   return (
     <div className="notice disambig-notice" role="alert">
@@ -88,7 +91,7 @@ export function AmbiguousProjectNotice({
           const project = projects?.find((p) => p.projectId === candidateId);
           return (
             <li key={candidateId}>
-              <a href={link.project(candidateId)}>
+              <a href={hrefOf(candidateId)}>
                 {projectDisplayName(project?.projectPath, candidateId, project?.projectAlias)}
               </a>
               {project && (
@@ -119,6 +122,7 @@ export function ProjectFetchErrorNotice({
   retry,
   projects,
   label,
+  hrefOf,
 }: {
   attempted: string;
   error: string;
@@ -126,11 +130,17 @@ export function ProjectFetchErrorNotice({
   retry: () => void;
   projects: IndexedProject[] | null;
   label: string;
+  hrefOf?: (projectId: string) => string;
 }) {
   const candidates = ambiguousProjectCandidates(errorCause);
   if (candidates) {
     return (
-      <AmbiguousProjectNotice attempted={attempted} candidates={candidates} projects={projects} />
+      <AmbiguousProjectNotice
+        attempted={attempted}
+        candidates={candidates}
+        projects={projects}
+        hrefOf={hrefOf}
+      />
     );
   }
   return <ErrorNotice error={error} retry={retry} label={label} cause={errorCause} />;
