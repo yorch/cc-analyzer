@@ -14,10 +14,12 @@ import {
   buildSessionDiagnostics,
   buildTurnSeries,
   burstAttributionNote,
+  CACHE_WASTE_NOTE,
   CONTEXT_GROWTH_CAVEAT,
   CORRECTION_CAVEAT,
   type ContextGrowthEntry,
   type CostRankCohort,
+  cacheWasteText,
   costFramingNote,
   cumulativeShares,
   errorRate,
@@ -36,6 +38,7 @@ import {
   retriesText,
   type SessionAnalysis,
   type SessionResponse,
+  SIGNAL_INFO,
   type SidechainBurst,
   SKILL_COST_CAVEAT,
   sessionOutcomes,
@@ -496,7 +499,7 @@ function correctionsText(a: SessionAnalysis): string {
   ].join(" · ");
 }
 
-function Summary({
+export function Summary({
   a,
   onGoToTurn,
   onGoToTranscript,
@@ -513,6 +516,7 @@ function Summary({
   const outcomes = useMemo(() => outcomeRows(sessionOutcomes(a)), [a]);
   const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   const whatIf = a.insights?.whatIf;
+  const cacheWaste = cacheWasteText(a);
   const corrected = a.correctionTurns > 0 || a.interruptionTurns > 0;
   return (
     <section>
@@ -550,6 +554,10 @@ function Summary({
           {a.redundantReads > 0 && (
             <Row k="Redundant file reads" v={`${a.redundantReads} (3rd or later read of a file)`} />
           )}
+          {cacheWaste && <Row k={SIGNAL_INFO["cache-waste"].name} v={cacheWaste} />}
+          {a.firstPromptTokens !== undefined && (
+            <Row k={SIGNAL_INFO["context-tax"].name} v={count(a.firstPromptTokens)} />
+          )}
           {corrected && <Row k="Corrections" v={correctionsText(a)} />}
           <Row
             k="Compactions"
@@ -580,6 +588,7 @@ function Summary({
         )}
       </div>
       {outcomes.length > 0 && <p className="muted">{OUTCOME_CAVEAT}</p>}
+      {cacheWaste && <p className="muted">{CACHE_WASTE_NOTE}</p>}
       {corrected && <p className="muted">{CORRECTION_CAVEAT}</p>}
       <CostliestTurns a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />
       <LargestAdditions a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />

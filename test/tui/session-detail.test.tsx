@@ -353,6 +353,26 @@ describe("SessionDetailScreen charts mode", () => {
     unmount();
   });
 
+  test("on a flat plan the summary says once what the dollars are", async () => {
+    const { stdin, lastFrame, unmount } = render(
+      <SessionDetailScreen
+        session={session}
+        pricing={pricing}
+        isActive
+        columns={200}
+        rows={50}
+        onBack={() => {}}
+        costBasis="subscription"
+      />,
+    );
+    await waitForFrame(lastFrame, "turn #1");
+    await settleInput();
+    stdin.write("s");
+    await waitForFrame(lastFrame, "Cost per outcome");
+    expect((lastFrame() ?? "").split("Flat-plan subscription:")).toHaveLength(2);
+    unmount();
+  });
+
   test("summary mode shows the cost-per-outcome and what-if lines", async () => {
     const { stdin, lastFrame, unmount } = render(
       <SessionDetailScreen

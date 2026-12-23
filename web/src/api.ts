@@ -82,6 +82,7 @@ export * from "../../src/core/session-diagnostics.ts";
 // client-side off the session payload; the what-if shapes ride on the same
 // module so a session's repricing renders with the portfolio's vocabulary.
 export {
+  cacheWasteText,
   indexedCostNote,
   OUTCOME_CAVEAT,
   type OutcomeRow,

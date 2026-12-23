@@ -15,11 +15,23 @@ const wording = (source: string) =>
 test("pages take their money words from costWords(), so a flat plan never reads as a bill", async () => {
   const root = `${import.meta.dir}/../..`;
   const files = [
-    ...["Dashboard", "Insights", "Project", "Projects", "Sessions", "Tools", "Trends"].map(
-      (view) => `web/src/views/${view}.tsx`,
-    ),
+    ...[
+      "Dashboard",
+      "Insights",
+      "Project",
+      "Projects",
+      "Session",
+      "Sessions",
+      "Tools",
+      "Trends",
+    ].map((view) => `web/src/views/${view}.tsx`),
     "web/src/trend-charts.tsx",
-    ...["App.tsx", "components/*.tsx", "screens/*View.tsx"].flatMap((pattern) => [
+    "web/src/SessionCharts.tsx",
+    "web/src/SessionTimeline.tsx",
+    ...["session-diagnostics", "session-insights", "session-signals", "stats-types", "digest"].map(
+      (name) => `src/core/${name}.ts`,
+    ),
+    ...["App.tsx", "components/*.tsx", "screens/*.tsx"].flatMap((pattern) => [
       ...new Glob(`src/tui/${pattern}`).scanSync(root),
     ]),
   ];

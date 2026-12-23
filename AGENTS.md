@@ -783,7 +783,7 @@ canonical sentence, `costFramingNote()`, rendered verbatim wherever it appears. 
 web Dashboard hero — `GET`/`PUT` (`POST` accepted too) `/api/prefs` in `src/web/api.ts`,
 the API's only write route, which persists only to `<stateDir>/prefs.json` and never
 touches `~/.claude`; the SPA calls it then refetches what is on screen, no reload.
-Read at each surface's presentation boundary (CLI `cmdStats`, the TUI `App` component, and
+Read at each surface's presentation boundary (CLI `cmdStats` and `cmdAnalyze`, the TUI `App` component, and
 a `costBasis` field merged into `/api/stats` at the route level, read fresh per request
 rather than memoized with the rest of the payload) so flipping it — from either surface —
 never requires a reindex. **Labels follow it as well**: a heading or label that would say "spend"

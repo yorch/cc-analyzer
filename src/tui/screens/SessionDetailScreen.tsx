@@ -40,6 +40,7 @@ import {
   runClaudeAnalysis,
   type Spawner,
 } from "../../core/claude-handoff.ts";
+import { type CostBasis, costFramingNote } from "../../core/cost-framing.ts";
 import { openDb } from "../../core/db.ts";
 import { sessionSourceAt, sessionTree } from "../../core/discover.ts";
 import { writePrivateFile } from "../../core/export.ts";
@@ -102,6 +103,8 @@ interface Props {
   rows: number;
   onBack: () => void;
   /** Stands in for the local `claude` in tests. */
+  /** Frames the dollars of the summary tab; never changes them. */
+  costBasis?: CostBasis;
   claudeSeams?: ClaudeSeams;
 }
 
@@ -155,6 +158,7 @@ export function SessionDetailScreen({
   columns,
   rows,
   onBack,
+  costBasis = "api",
   claudeSeams,
 }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
@@ -328,7 +332,7 @@ export function SessionDetailScreen({
         )}
         {mode === "summary" && (
           <ScrollView height={bodyRows} isActive={isActive}>
-            <SummaryView a={analysis} whatIf={whatIf} />
+            <SummaryView a={analysis} whatIf={whatIf} costBasis={costBasis} />
           </ScrollView>
         )}
         {mode === "claude" && (
@@ -1440,7 +1444,16 @@ function ClaudeView({
   );
 }
 
-function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricing | undefined }) {
+function SummaryView({
+  a,
+  whatIf,
+  costBasis,
+}: {
+  a: SessionAnalysis;
+  whatIf: WhatIfRepricing | undefined;
+  costBasis: CostBasis;
+}) {
+  const framing = costFramingNote(costBasis);
   const c = a.totals.cost;
   const est = c.estimated ? " (estimated)" : "";
   const diagnostics = buildSessionDiagnostics(a);
@@ -1468,6 +1481,7 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
       {line("  output", formatUSD(c.output))}
       {line("  cache write", formatUSD(c.cacheWrite))}
       {line("  cache read", formatUSD(c.cacheRead))}
+      {framing && <Text color={role.muted}>{framing}</Text>}
       {line("tokens", formatTokens(ioTokens(a.totals.tokens), cacheTokens(a.totals.tokens)))}
       {line(
         "  input/output",

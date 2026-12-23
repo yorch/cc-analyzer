@@ -1278,6 +1278,7 @@ async function cmdAnalyze(
       // Session-scoped what-if: computed here because the renderer never
       // sees the pricing table.
       whatIf: sessionWhatIf(analysis, pricing),
+      costBasis: getCostBasis(),
     }),
   );
   // Parse coverage, not just the error count: a line kept as a tolerant

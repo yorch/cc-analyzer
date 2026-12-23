@@ -4,7 +4,7 @@
 
 The session page explains itself better:
 
-- It shows corrections, interruptions, the longest run of failing tests and redundant file reads when a session has any, on the Summary tab and on each turn.
+- It shows corrections, interruptions, the longest run of failing tests and redundant file reads when a session has any, on the Summary tab and on each turn, and the cache waste and first-call tokens the Sessions page ranks by.
 - It says when lines of the session could not be read, and why the lists count a different cost for it (for example a copy whose API calls count once).
 - Each API call tells tokens read from the cache from tokens written to it, and a new list names the calls that added the most to the context.
 - The projection of the remaining context counts down to the level where the session was compacted automatically before, not to a full window it never reaches.

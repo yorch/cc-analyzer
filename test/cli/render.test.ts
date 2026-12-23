@@ -6,6 +6,7 @@ import {
   renderStats,
 } from "../../src/cli/render.ts";
 import { analyzeSession, type SessionAnalysis } from "../../src/core/analyze.ts";
+import { costFramingNote } from "../../src/core/cost-framing.ts";
 import { openDb } from "../../src/core/db.ts";
 import type { PortfolioDiagnostic } from "../../src/core/portfolio-diagnostics.ts";
 import { knownProjectLabels } from "../../src/core/queries.ts";
@@ -56,6 +57,13 @@ describe("renderSessionSummary · skills", () => {
 });
 
 describe("renderSessionSummary · outcomes, what-if, and subagent bursts", () => {
+  test("says once, and only on a flat plan, what the dollars are", () => {
+    const note = costFramingNote("subscription") as string;
+    const out = renderSessionSummary(sessionWithSkill(), { costBasis: "subscription" });
+    expect(out.split(note)).toHaveLength(2);
+    expect(renderSessionSummary(sessionWithSkill(), { costBasis: "api" })).not.toContain(note);
+  });
+
   test("prints cost-per-outcome rows with the caveat", () => {
     const out = renderSessionSummary(sessionWithSkill());
     expect(out).toContain("Cost per outcome");

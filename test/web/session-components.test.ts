@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { analyzeSession } from "../../src/core/analyze.ts";
+import { CACHE_WASTE_NOTE } from "../../src/core/stats-types.ts";
+import { assistantEvent } from "../helpers/events.ts";
 
 // The components belong to the browser typecheck graph (web/tsconfig.json), so
 // they are loaded through a specifier the root one cannot follow. `window` is
@@ -160,6 +163,31 @@ test("a call's cache reads and writes are told apart", async () => {
   expect(callTokens({ ...tokens, cacheReadTokens: 40, cacheWrite5mTokens: 5 })).toBe(
     "3 · 40 cache read · 5 cache written",
   );
+});
+
+describe("the numbers the session list ranks by", () => {
+  const summary = async (cacheWaste: object, firstPromptTokens?: number) => {
+    const { Summary } = await import(`${WEB}/views/Session.tsx`);
+    const a = analyzeSession([assistantEvent({ uuid: "a1", timestamp: "2026-07-01T10:00:00Z" })], {});
+    a.totals.cost.cacheWrite = 5;
+    a.cacheWaste = { ...a.cacheWaste, ...cacheWaste };
+    a.firstPromptTokens = firstPromptTokens;
+    return renderToStaticMarkup(createElement(Summary, { a, onGoToTurn() {} }));
+  };
+
+  test("cache waste is the list's figure, with its caveat", async () => {
+    const html = await summary({ rewriteCost: 1, unreadCost: 0.25, rewrites: 3 }, 48_200);
+    expect(html).toContain("$1.25 (25% of cache writes) · 3 rewrites");
+    expect(html).toContain(CACHE_WASTE_NOTE);
+    expect(html).toContain("First-call tokens");
+  });
+
+  test("neither shows when there is nothing to say", async () => {
+    const html = await summary({ rewriteCost: 0, unreadCost: 0.001 });
+    expect(html).not.toContain("Cache waste");
+    expect(html).not.toContain(CACHE_WASTE_NOTE);
+    expect(html).not.toContain("First-call tokens");
+  });
 });
 
 describe("chart data tables", () => {

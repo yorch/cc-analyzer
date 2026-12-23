@@ -118,7 +118,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   },
   stats: {
     usage: ["stats [--current] [--json]"],
-    summary: "Spend, models, tools and trends across all projects, or the current one.",
+    summary: "Cost, models, tools and trends across all projects, or the current one.",
     flags: {
       "--current": { help: "Only the project of the working directory" },
       "--json": JSON_FLAG,
@@ -146,7 +146,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
       "--json": JSON_FLAG,
       "--redact": {
         help:
-          "Replace the project, path, skill and other names in it; spend, counts, dates, public " +
+          "Replace the project, path, skill and other names in it; dollar figures, counts, dates, public " +
           "model and built-in tool names stay",
       },
     },

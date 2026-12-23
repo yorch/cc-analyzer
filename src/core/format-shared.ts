@@ -96,8 +96,8 @@ export const pctParsed = (unparsedShare: number): string => pctFloor(1 - unparse
 export const pctUnparsed = (unparsedShare: number): string =>
   `${(100 - Number.parseFloat(pctParsed(unparsedShare))).toFixed(2)}%`;
 
-/** The estimated part of a cost. "0%" is a claim that every dollar was priced
- *  exactly, so a small share reads "<1%". */
+/** The estimated or wasted part of a cost. "0%" is a claim that there is none, so
+ *  a small share reads "<1%". */
 export const pctEstimated = (share: number): string =>
   share > 0 && share < 0.01 ? "<1%" : pct(share);
 

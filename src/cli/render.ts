@@ -308,6 +308,8 @@ export function renderSessionSummary(
       ],
     ),
   );
+  const framing = costFramingNote(options.costBasis ?? "api");
+  if (framing) lines.push(muted(framing, options));
   if (a.correctionTurns > 0 || a.interruptionTurns > 0) {
     lines.push(muted(CORRECTION_CAVEAT, options));
   }

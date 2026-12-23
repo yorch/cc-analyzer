@@ -307,10 +307,11 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
           columns={columns}
           rows={rows}
           onBack={closeSession}
+          costBasis={costBasis}
           claudeSeams={claudeSeams}
         />
       ),
-    [openSession, pricing, sessionActive, columns, rows, closeSession, claudeSeams],
+    [openSession, pricing, sessionActive, columns, rows, closeSession, costBasis, claudeSeams],
   );
 
   if (isEmpty) return <EmptyIndex />;

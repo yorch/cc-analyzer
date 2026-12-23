@@ -238,7 +238,7 @@ export function withoutRenderAids(d: WeeklyDigest): Omit<WeeklyDigest, "knownLab
 export function digestPrivacyNote(d: Pick<WeeklyDigest, "redacted">): string {
   return d.redacted
     ? "Redacted for sharing: project, skill, tool, MCP server and file names and private model ids " +
-        "are replaced. Spend, counts, dates and public model names are kept."
+        "are replaced. Dollar figures, counts, dates and public model names are kept."
     : "Private: includes project names and paths, skill names, and file and server names in the insights. " +
         "To share it, use `cc-analyzer report --redact`.";
 }

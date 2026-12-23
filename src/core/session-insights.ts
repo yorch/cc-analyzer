@@ -9,7 +9,7 @@
 
 import type { SessionAnalysis } from "./analyze.ts";
 import type { ParseCoverage } from "./events.ts";
-import { formatCount, formatUSD } from "./format-shared.ts";
+import { formatCount, formatUSD, pctEstimated } from "./format-shared.ts";
 import { PARSE_COVERAGE_MAX_UNPARSED_SHARE } from "./portfolio-diagnostics.ts";
 import {
   computeCost,
@@ -280,6 +280,19 @@ export function retriesText(a: Pick<SessionAnalysis, "retries" | "testRetries">)
   const calls = `${a.retries} repeated identical call${a.retries === 1 ? "" : "s"}`;
   if (a.testRetries === 0) return calls;
   return `${calls} (${a.testRetries === a.retries ? "all" : a.testRetries} test runs)`;
+}
+
+/** The cache waste the session list ranks by, or undefined when it rounds to
+ * nothing. Printed with `CACHE_WASTE_NOTE`. */
+export function cacheWasteText(
+  a: Pick<SessionAnalysis, "cacheWaste"> & { totals: Pick<SessionAnalysis["totals"], "cost"> },
+): string | undefined {
+  const { rewriteCost, unreadCost, rewrites } = a.cacheWaste;
+  const waste = rewriteCost + unreadCost;
+  if (waste < 0.005) return undefined;
+  const share = pctEstimated(waste / a.totals.cost.cacheWrite);
+  const times = rewrites > 0 ? ` · ${rewrites} rewrite${rewrites === 1 ? "" : "s"}` : "";
+  return `${formatUSD(waste)} (${share} of cache writes)${times}`;
 }
 
 /**

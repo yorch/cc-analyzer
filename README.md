@@ -918,7 +918,7 @@ The per-session view offers:
   the specific agents that ran (typed best-effort from their spawn prompts when
   metadata is unavailable).
 - **Summary** — groups cost/tokens, execution (test runs, retries, corrections,
-  redundant reads), and environment details, then
+  redundant reads, cache waste, first-call tokens), and environment details, then
   explainable context and cost diagnostics with suggested next actions,
   **cost-per-outcome** ratios, a **costliest turns** block with share and
   cumulative-share columns that jumps straight into the Turns tab, the **largest context additions**, a session-scoped **what-if repricing** summary, and
