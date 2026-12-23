@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { singleLine } from "./terminal-text.ts";
 
 /**
  * Tolerant Zod schemas for Claude Code session JSONL records.
@@ -359,6 +360,67 @@ export function isRealPrompt(e: UserEvent): boolean {
     content.some((b) => typeof b === "string") ||
     contentBlocks(content).some((b) => b.type !== "tool_result")
   );
+}
+
+/** Longest title taken from a prompt, in characters. */
+const PROMPT_TITLE_CHARS = 80;
+/** How much of a prompt is looked at for one: prompts can be megabytes. */
+const PROMPT_TITLE_WINDOW = 4000;
+/** A block Claude Code or an editor put in front of what the user typed. */
+const LEADING_TAG = /^\s*<([a-z][\w-]*)>[\s\S]*?<\/\1>/;
+
+/**
+ * A short, one-line name for a session made from a prompt, for sessions Claude
+ * Code never titled. It is prompt text: redaction must treat it as such (every
+ * redactor blanks `title`). Undefined when the event is no real prompt or holds
+ * no text (an image, an interruption marker).
+ */
+export function promptTitle(e: UserEvent): string | undefined {
+  if (!isRealPrompt(e) || isInterruptionEvent(e)) return undefined;
+  const content = e.message.content;
+  const texts =
+    typeof content === "string"
+      ? [content]
+      : contentBlocks(content).map((b) =>
+          b.type === "text" ? textOf((b as { text?: unknown }).text) : "",
+        );
+  const command = slashCommandName(e);
+  if (command !== undefined) {
+    const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(texts.join("\n"))?.[1] ?? "";
+    return shortTitle(`/${command} ${args}`);
+  }
+  for (const raw of texts) {
+    let text = raw;
+    while (LEADING_TAG.test(text)) text = text.replace(LEADING_TAG, "");
+    const title = shortTitle(text);
+    if (title) return title;
+  }
+  // Nothing but tags: markup the user pasted still names the session.
+  return shortTitle(texts.join(" ")) || undefined;
+}
+
+const titleCharacters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** One clean line of at most `PROMPT_TITLE_CHARS`, cut at a word when it can be. */
+function shortTitle(text: string): string {
+  const line = singleLine(text.trimStart().slice(0, PROMPT_TITLE_WINDOW))
+    // Invisible formatting (direction overrides, zero-width) has no place in a name.
+    // Not the two joiners (200C, 200D): they hold emoji and Persian or Indic words
+    // together. At either end they join nothing.
+    .replace(/[\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^[ \u200c\u200d]+|[ \u200c\u200d]+$/g, "");
+  if ([...line].length <= PROMPT_TITLE_CHARS) return line.toWellFormed();
+  let cut = "";
+  let length = 0;
+  // By what a reader sees as one character, so a joined emoji is kept or dropped whole.
+  for (const { segment } of titleCharacters.segment(line)) {
+    length += [...segment].length;
+    if (length >= PROMPT_TITLE_CHARS) break;
+    cut += segment;
+  }
+  const space = cut.lastIndexOf(" ");
+  return `${(space > PROMPT_TITLE_CHARS / 2 ? cut.slice(0, space) : cut).toWellFormed()}…`;
 }
 
 /** Narrow a tolerant event to a structurally usable assistant event: `message`

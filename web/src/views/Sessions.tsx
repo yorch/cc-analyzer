@@ -1,10 +1,13 @@
 import { projectDisplayName } from "../../../src/core/project-labels.ts";
 import { EmptyNotice, LoadingNotice, ProjectFetchErrorNotice } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   api,
+  callDayNote,
   costFramingNote,
   formatSignalNumber,
   isSessionSignal,
+  matchesQuery,
   SESSION_SIGNALS,
   type SessionSignal,
   type SessionSignalsResponse,
@@ -18,12 +21,13 @@ import {
 import { SCOPE_PARAMS, scopeFilters, signalHref } from "../evidence-link.ts";
 import { count, plural, relTime, usd } from "../format.ts";
 import { PathText } from "../PathText.tsx";
-import { projectMatches, rootLabeller } from "../project-label.ts";
+import { projectText, rootLabeller } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 import { useWindowed } from "../useWindowed.tsx";
@@ -53,11 +57,13 @@ export function Sessions() {
   const [idle, setIdle] = useHashParam<string>(SCOPE_PARAMS.idle, "");
   const [from, setFrom] = useHashParam<string>(SCOPE_PARAMS.from, "");
   const [to, setTo] = useHashParam<string>(SCOPE_PARAMS.to, "");
+  const [activeFrom, setActiveFrom] = useHashParam<string>(SCOPE_PARAMS.activeFrom, "");
+  const [activeTo, setActiveTo] = useHashParam<string>(SCOPE_PARAMS.activeTo, "");
   const projects = useProjects();
-  const asked = { projectId, tool, version, idle, from, to };
+  const asked = { projectId, tool, version, idle, from, to, activeFrom, activeTo };
   const { data, error, errorCause, loading, refreshing, retry } = useAsync(
     (signal) => api.sessionSignals(by, asked, signal),
-    [by, projectId, tool, version, idle, from, to],
+    [by, projectId, tool, version, idle, from, to, activeFrom, activeTo],
   );
 
   const project = error ? projects.data?.find((p) => p.projectId === projectId) : data?.project;
@@ -65,6 +71,14 @@ export function Sessions() {
     ? rootLabeller([project], projects.data)(project)
     : projectDisplayName(null, projectId);
   const filters = scopeFilters(error ? asked : data?.scope, projectName);
+  usePageTitle(
+    `Sessions by ${SIGNAL_INFO[by].name.toLowerCase()}`,
+    filters.map(([, label]) => label).join(", "),
+  );
+  const clearCallDays = () => {
+    setActiveFrom("");
+    setActiveTo("");
+  };
   const clear = {
     projectId: setProject,
     tool: setTool,
@@ -72,6 +86,8 @@ export function Sessions() {
     idle: setIdle,
     from: setFrom,
     to: setTo,
+    activeFrom: clearCallDays,
+    activeTo: clearCallDays,
   };
 
   return (
@@ -162,18 +178,21 @@ function SignalTable({
 }) {
   const [text, setText] = useHashParam<string>("q", "");
   const projectLabel = rootLabeller<SignalSession>(data.rows, useProjects().data);
-  const q = text.trim().toLowerCase();
+  const q = text.trim();
   const filtered = q
-    ? data.rows.filter(
-        (s) =>
-          `${s.title ?? ""} ${s.sessionId ?? ""} ${s.ref}`.toLowerCase().includes(q) ||
-          projectMatches(q, s, projectLabel(s)),
+    ? data.rows.filter((s) =>
+        matchesQuery(
+          q,
+          `${s.title ?? ""} ${s.sessionId ?? ""} ${s.ref} ${projectText(s, projectLabel(s))}`,
+        ),
       )
     : data.rows;
   const sort = useSort(filtered, accessors(projectLabel), "value");
+  useFilterStatus(q, `${sort.sorted.length} of ${plural(data.rows.length, "session")}`);
   const { limit, more } = useWindowed("signals", sort.sorted.length, ROWS_STEP);
   const info = SIGNAL_INFO[data.signal];
   const caveat = signalCaveat(data.signal);
+  const dayNote = callDayNote(data.signal, data.scope);
   const framing = info.money ? costFramingNote(data.costBasis) : undefined;
   const showDetail = data.rows.some((s) => signalDetail(data.signal, s) !== "");
   // The cost column would only repeat the ranked value.
@@ -191,6 +210,7 @@ function SignalTable({
       <p>
         <strong>{signalSummary(data, data.costBasis)}</strong>
       </p>
+      {dayNote && <p className="muted">{dayNote}</p>}
       {framing && <p className="muted">{framing}</p>}
       {caveat && <p className="muted">{caveat}</p>}
       <SearchField
@@ -200,7 +220,7 @@ function SignalTable({
         onChange={setText}
       />
       {(q || data.rows.length < data.sessions) && (
-        <p className="muted" aria-live="polite">
+        <p className="muted">
           {q && `${plural(sort.sorted.length, "session")} match this filter. `}
           {data.rows.length < data.sessions &&
             `The list holds the top ${count(data.rows.length)} of ${count(data.sessions)} sessions; the totals above cover them all.`}

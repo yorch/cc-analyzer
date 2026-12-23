@@ -20,6 +20,7 @@ import {
   csvEscape,
   csvText,
   exportBundle,
+  exportName,
   parseFormats,
   parseScope,
 } from "../../src/core/export.ts";
@@ -160,8 +161,55 @@ describe("csv", () => {
     expect(csvEscape("-cmd")).toBe(`"'-cmd"`);
   });
   test("csvText is header + rows with trailing newline", () => {
-    expect(csvText(["a", "b"], [["1", "x,y"]])).toBe('a,b\n1,"x,y"\n');
+    expect(csvText(["a", "b"], [["1", "x,y"]])).toBe('\uFEFFa,b\n1,"x,y"\n');
   });
+});
+
+test("exportName says the scope and the privacy, and names a project only when full", () => {
+  db.run("UPDATE sessions SET project_path = '/home/me/Canary App' WHERE project_id = ?", [
+    projectId,
+  ]);
+  const project = { kind: "project", projectId } as const;
+  const name = (...args: Parameters<typeof exportName> extends [unknown, ...infer R] ? R : never) =>
+    exportName(db, ...args).replace(/-\d{4}-\d\d-\d\d$/, "");
+  expect(name({ kind: "portfolio" }, "full")).toBe("cc-analyzer-export-portfolio-full");
+  expect(name({ kind: "portfolio" }, "both")).toBe("cc-analyzer-export-portfolio-both");
+  expect(name(project, "full")).toBe("cc-analyzer-export-project-Canary-App-full");
+  expect(name(project, "redacted")).toBe("cc-analyzer-export-project-redacted");
+  db.run("UPDATE sessions SET project_path = '/home/me/проект' WHERE project_id = ?", [projectId]);
+  expect(name(project, "full")).toBe("cc-analyzer-export-project-full");
+  db.run("UPDATE sessions SET project_path = '/Users/dev/proj' WHERE project_id = ?", [projectId]);
+  const uuid = "/x/ab12cd34-0000-4000-8000-000000000000.jsonl";
+  expect(name({ kind: "session", idOrPath: uuid }, "redacted")).toBe(
+    "cc-analyzer-export-session-ab12cd34-redacted",
+  );
+  expect(name({ kind: "session", idOrPath: "/x/client-acme.jsonl" }, "redacted")).toBe(
+    "cc-analyzer-export-session-redacted",
+  );
+});
+
+test("CSV: turns count from 1 in `turn`, dollars carry no float noise, models are readable", async () => {
+  const dir = join(out, "csv-columns");
+  await exportBundle(db, pricing, {
+    scope: { kind: "portfolio" },
+    formats: new Set(["csv"]),
+    outDir: dir,
+    redact: false,
+    split: false,
+    includeTranscript: false,
+  });
+  const read = (name: string) =>
+    readFileSync(join(dir, "csv", `${name}.csv`), "utf-8")
+      .slice(1)
+      .trimEnd()
+      .split("\n");
+  const [header, first] = read("turns");
+  expect(header).toEndWith(",turn,start_time,project_path");
+  expect(first).toMatch(/,1,\d{4}-[^,]+Z,\/Users\/dev\/proj$/);
+  expect(first?.split(",")[1]).toBe("0");
+  expect(read("sessions")[0]).toEndWith(",models,tools,model_names");
+  expect(read("sessions")[1]).toMatch(/,claude-[\w-]+(; [\w-]+)*$/);
+  for (const line of [...read("turns"), ...read("models")]) expect(line).not.toMatch(/\.\d{7,}/);
 });
 
 describe("exportBundle", () => {
@@ -375,6 +423,32 @@ describe("exportBundle", () => {
       writeFileSync(path, JSON.stringify(older, null, 2));
       await run(dir, { force: true });
       expect(existsSync(path)).toBe(false);
+    });
+
+    test("--force recognizes CSV files from before the added columns", async () => {
+      const dir = join(out, "csv-029");
+      const old = {
+        sessions: "tools",
+        turns: "output_tokens",
+      };
+      const rewrite = (edit: (header: string) => string) => {
+        for (const [name, last] of Object.entries(old)) {
+          const path = join(dir, "csv", `${name}.csv`);
+          const [header = "", ...rows] = readFileSync(path, "utf-8").slice(1).split("\n");
+          const end = header.indexOf(`,${last}`) + last.length + 1;
+          writeFileSync(path, [edit(header.slice(0, end)), ...rows].join("\n"));
+        }
+      };
+      await run(dir, { formats: new Set(["csv"]) });
+      forgetFiles(dir);
+      rewrite((header) => `${header},mine`);
+      await expect(run(dir, { force: true })).rejects.toThrow(/csv\/sessions\.csv, csv\/turns/);
+      rmSync(dir, { recursive: true });
+      await run(dir, { formats: new Set(["csv"]) });
+      forgetFiles(dir);
+      rewrite((header) => header);
+      await run(dir, { force: true, formats: new Set(["json"]) });
+      expect(existsSync(join(dir, "csv"))).toBe(false);
     });
 
     test("an exported file the user has edited since is not replaced", async () => {

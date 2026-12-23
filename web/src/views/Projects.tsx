@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { labelProjects, projectDisplayName } from "../../../src/core/project-labels.ts";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   api,
   cacheVerdict,
@@ -16,6 +17,7 @@ import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 
@@ -51,6 +53,7 @@ export function Projects() {
   // computed here on possibly-empty fallback data during loading/error, same
   // pattern as Project.tsx and Dashboard.tsx.
   const projects = useProjects();
+  usePageTitle("Projects");
   const insights = useAsync((signal) => api.insights(signal), []);
   const [query, setQuery] = useHashParam<string>("q", "");
 
@@ -104,6 +107,7 @@ export function Projects() {
     "activity",
   );
   const sorted = sort.sorted;
+  useFilterStatus(q, `${sorted.length} of ${plural(rows.length, "project")}`);
 
   if (projects.loading) return <LoadingNotice>Loading projects…</LoadingNotice>;
   if (projects.error)
@@ -112,6 +116,7 @@ export function Projects() {
         error={errorText(projects.error)}
         retry={projects.retry}
         label="Couldn’t load the project list."
+        page
       />
     );
 

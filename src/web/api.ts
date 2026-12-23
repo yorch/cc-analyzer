@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -8,10 +9,12 @@ import type {
   AnalyticsResponse,
   IndexedProject,
   InsightsResponse,
+  LiveResponse,
   PrefsResponse,
   SessionInsightsPayload,
   SessionResolveResponse,
   SessionSignalsResponse,
+  SessionUnchanged,
   StatsResponse,
   TrendsResponse,
 } from "../core/api-types.ts";
@@ -24,19 +27,27 @@ import {
 } from "../core/claude-handoff.ts";
 import type { CostBasis } from "../core/cost-framing.ts";
 import { indexErrorMessage } from "../core/db.ts";
-import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
+import {
+  futureWeekError,
+  isDayString,
+  lastCompleteWeek,
+  weekPeriod,
+  withoutRenderAids,
+} from "../core/digest.ts";
 import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
-import { exportBundle, parseFormats, zipExport } from "../core/export.ts";
-import { inspectIndexStatus } from "../core/index-status.ts";
+import { exportBundle, exportName, parseFormats, zipExport } from "../core/export.ts";
+import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
+import type { IndexStatus } from "../core/index-status-types.ts";
 import { parseSessionTree } from "../core/parser.ts";
 import { buildPortfolioDiagnostics } from "../core/portfolio-diagnostics.ts";
 import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
 import { getAnalysisModel, getCostBasis, setAnalysisModel, setCostBasis } from "../core/prefs.ts";
 import type { PricingTable } from "../core/pricing.ts";
 import {
-  countSearchSessions,
   indexedSessionById,
+  indexedTotals,
+  indexRevision,
   listIndexedProjects,
   listIndexedSessions,
   resolveIndexedProject,
@@ -49,9 +60,12 @@ import {
   sessionRowById,
 } from "../core/queries.ts";
 import { type ReadOnlyReason, readOnlyText } from "../core/read-only.ts";
-import { type SessionExportFormat, sessionExporter } from "../core/session-export.ts";
+import {
+  type SessionExportFormat,
+  sessionExporter,
+  sessionExportFilename,
+} from "../core/session-export.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
-import { sanitizeFilename } from "../core/session-markdown.ts";
 import { sessionsBySignal, withTopSessions } from "../core/session-signal-query.ts";
 import { isSessionSignal } from "../core/session-signals.ts";
 import {
@@ -112,6 +126,9 @@ export interface ApiDeps {
   allowWrites?: boolean;
   /** `serve --read-only`: refuse the same routes whatever the request looks like. */
   readOnly?: boolean;
+  /** Asked before every request: a price list that replaced the one in use, or
+   *  undefined. See `watchCachedPricing`. */
+  newPricing?: () => Promise<PricingTable | undefined>;
 }
 
 const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
@@ -121,7 +138,10 @@ const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
 };
 
 /** Build the JSON API (routes under `/api`). Pure over its db + pricing inputs. */
-export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {}): Hono {
+export function createApi(db: Database, prices: PricingTable, deps: ApiDeps = {}): Hono {
+  let pricing = prices;
+  const revisionOf = (table: PricingTable) => Bun.hash(JSON.stringify(table)).toString(36);
+  let pricingRevision = revisionOf(pricing);
   const resolveClaude = deps.resolveClaudeBinary ?? resolveClaudeBinary;
   const heartbeatMs = deps.heartbeatMs ?? 5000;
   const allowWrites = deps.allowWrites ?? true;
@@ -139,6 +159,17 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const site = c.req.header("sec-fetch-site");
     if (site === "cross-site" || site === "same-site") {
       return c.json({ error: "cross-site request refused" }, 403);
+    }
+    return next();
+  });
+
+  // `index` and `pricing update` may bring new prices while this server runs. Its
+  // pages price sessions themselves, so they must not stay on the old ones.
+  api.use("/api/*", async (_c, next) => {
+    const table = await deps.newPricing?.();
+    if (table) {
+      pricing = table;
+      pricingRevision = revisionOf(table);
     }
     return next();
   });
@@ -190,18 +221,31 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return undefined;
   };
 
-  api.get("/api/index-status", async (c) => c.json(await inspectIndexStatus(db)));
+  // Every open tab asks for this again and again, and it stats every transcript:
+  // requests that arrive during a scan share it.
+  let scanning: Promise<IndexStatus> | undefined;
+  api.get("/api/index-status", async (c) => {
+    scanning ??= inspectIndexStatus(db).finally(() => {
+      scanning = undefined;
+    });
+    return c.json(await scanning);
+  });
 
   // The index only changes when `cc-analyzer index` runs, so the aggregate
   // endpoints memoize their serialized payload against a cheap fingerprint of
   // the sessions table (row count + newest indexed_at). A reindex — even from
   // another process — changes the fingerprint and invalidates on next request.
-  const fingerprint = (): string => {
-    const r = db
-      .query("SELECT COUNT(*) AS n, COALESCE(MAX(indexed_at), 0) AS t FROM sessions")
-      .get() as { n: number; t: number };
-    return `${r.n}:${r.t}`;
-  };
+  // So do new prices, which what-if repricing and the session page read.
+  const fingerprint = (): string => `${indexRevision(db)}:${pricingRevision}`;
+  // What an open page polls: no scan, just whether anything it shows has moved.
+  api.get("/api/live", (c) => {
+    const scanned = lastIndexScanAt(db);
+    return c.json({
+      revision: fingerprint(),
+      lastRefreshedAt: scanned === null ? null : new Date(scanned).toISOString(),
+      costBasis: getCostBasis(),
+    } satisfies LiveResponse);
+  });
   // Single-flight guard for bulk export to avoid /tmp OOM via parallel exports.
   let isExporting = false;
   /**
@@ -395,10 +439,13 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.get("/api/session-signals", (c) => {
     const signal = c.req.query("signal");
     if (!isSessionSignal(signal)) return c.json({ error: "unknown signal" }, 400);
-    const from = c.req.query("from") || undefined;
-    const to = c.req.query("to") || undefined;
-    if ((from && !isDayString(from)) || (to && !isDayString(to))) {
-      return c.json({ error: "from and to must be YYYY-MM-DD days" }, 400);
+    // `from`/`to` pick sessions by start day, `active-from`/`active-to` by the
+    // days their API calls were made on.
+    const [from, to, activeFrom, activeTo] = ["from", "to", "active-from", "active-to"].map(
+      (name) => c.req.query(name) || undefined,
+    );
+    if ([from, to, activeFrom, activeTo].some((day) => day && !isDayString(day))) {
+      return c.json({ error: "from, to, active-from and active-to must be YYYY-MM-DD days" }, 400);
     }
     const project = c.req.query("project") || undefined;
     const p = project ? projectParam(c, project) : undefined;
@@ -410,6 +457,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       idle: c.req.query("idle") || undefined,
       from,
       to,
+      activeFrom,
+      activeTo,
     });
     return c.json({
       ...report,
@@ -504,6 +553,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json({ error: "week must be a YYYY-MM-DD day" }, 400);
     }
     const today = localDayOfMs(Date.now());
+    const future = week ? futureWeekError(week, today) : undefined;
+    if (future) return c.json({ error: future[0]?.toUpperCase() + future.slice(1) }, 400);
     const period = week ? weekPeriod(week) : lastCompleteWeek(today);
     const redact = boolParam(c, "redact");
     if (redact === undefined) return c.json({ error: "redact takes 1/true or 0/false" }, 400);
@@ -582,10 +633,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const looksExact = /^[0-9a-f-]{8,}/i.test(trimmed) || /\.jsonl$/i.test(trimmed);
     const exactPath = looksExact ? resolveSession(trimmed)?.path : undefined;
     const exact = exactPath ? indexedSessionById(db, exactPath) : undefined;
-    const fuzzy = searchSessions(db, trimmed, limit).filter((r) => r.path !== exactPath);
-    const rows = (exact ? [exact, ...fuzzy] : fuzzy).slice(0, limit);
+    const found = searchSessions(db, trimmed, { limit, exceptPath: exact?.path });
+    const rows = (exact ? [exact, ...found.sessions] : found.sessions).slice(0, limit);
     // The body stays a bare array, so the uncapped match count rides in a header.
-    const total = countSearchSessions(db, trimmed, exactPath) + (exact ? 1 : 0);
+    const total = found.total + (exact ? 1 : 0);
     c.header("X-Total-Count", String(total));
     return c.json(withRefs(rows));
   });
@@ -612,6 +663,20 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
 
   // The index is a disposable cache, so an indexed path can be stale — a
   // deleted session file must 404 with a hint, not crash into a 500.
+  /** What a page already holds is current while this (and for the analysis, the
+   *  price list) stays the same. A re-index
+   *  or a changed preference must not cost it a second read of a huge session. */
+  const treeVersion = async (path: string): Promise<string | undefined> => {
+    try {
+      const { parent, subagents } = sessionTree(await sessionSourceAt(path));
+      const files = [...(parent ? [parent] : []), ...subagents];
+      const stats = await Promise.all(files.map((file) => stat(file).catch(() => null)));
+      const parts = stats.map((s, i) => `${files[i]}|${s?.size}|${s?.mtimeMs}`);
+      return Bun.hash(parts.join("\n")).toString(36);
+    } catch {
+      return undefined;
+    }
+  };
   const readSession = async (path: string) => {
     try {
       // The whole tree: subagent transcripts live beside the parent file and
@@ -634,7 +699,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   const sessionNotFound = {
     error: "session not found in the index; if it is new, run `cc-analyzer index`",
   };
-  const staleIndex = { error: "session file is missing; re-run `cc-analyzer index`" };
+  const staleIndex = {
+    error: "session file is missing; re-run `cc-analyzer index`",
+    fileMissing: true,
+  };
 
   // The analysis payload plus a server-computed `insights` sibling: the
   // session-scoped what-if needs the pricing table and the cost rank needs the
@@ -655,30 +723,56 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     // there are. A row's own `ref` names one, so links from lists never do.
     const copies = sessionRows(sessionMatches(db, id).filter((path) => path !== resolvedPath));
     const projectId = row.projectId;
-    const parsed = await readSession(resolvedPath);
-    if (!parsed) return c.json(staleIndex, 404);
-    const analysis = analyzeSession(parsed.events, pricing, {
-      coverage: parsed.coverage,
-      agentMeta: parsed.agentMeta,
-    });
-    // The rank depends only on the index, so it memoizes on the fingerprint —
-    // flipping between two sessions doesn't rescan the table. The what-if is
-    // a pure fold over the handful of models just analyzed; not worth a slot.
+    // The rank depends only on the index, so it memoizes on the fingerprint:
+    // flipping between two sessions doesn't rescan the table.
     const rank = memo(
       `rank:${row.path}`,
       fingerprint(),
       () => sessionCostRank(db, row.path) ?? null,
     );
     capSlots("rank:", MAX_RANK_SLOTS);
-    return c.json({
-      ...analysis,
+    const indexed = indexedTotals(db, row.path);
+    const shared = {
       projectId,
       ref: withRefs([row])[0]?.ref,
-      parentMissing: parsed.parentMissing,
       ...(copies.length > 0 ? { copies } : {}),
+    };
+    // Before the read, so a line written meanwhile makes the next answer differ.
+    const files = await treeVersion(resolvedPath);
+    const version = files && `${files}.${pricingRevision}`;
+    if (version !== undefined && c.req.query("have") === version) {
+      return c.json({
+        unchanged: true,
+        ...shared,
+        insights: { rank, ...(indexed ? { indexed } : {}), costBasis: getCostBasis() },
+      } satisfies SessionUnchanged);
+    }
+    const parsed = await readSession(resolvedPath);
+    if (!parsed) return c.json(staleIndex, 404);
+    const analysis = analyzeSession(parsed.events, pricing, {
+      coverage: parsed.coverage,
+      agentMeta: parsed.agentMeta,
+    });
+    return c.json({
+      ...analysis,
+      ...shared,
+      version,
+      parentMissing: parsed.parentMissing,
       insights: {
-        whatIf: sessionWhatIf(analysis.models, pricing),
+        // A pure fold over the handful of models just analyzed; not worth a slot.
+        whatIf: sessionWhatIf(analysis, pricing),
         rank,
+        ...(indexed
+          ? {
+              indexed: {
+                cost: indexed.cost,
+                apiCalls: indexed.apiCalls,
+                // Transcripts only grow, so the same line count is the same content.
+                current: indexed.lines === parsed.coverage.lines,
+              },
+            }
+          : {}),
+        costBasis: getCostBasis(),
       } satisfies SessionInsightsPayload,
     });
   });
@@ -687,6 +781,11 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const rawId = c.req.param("id");
     const path = resolveSession(rawId)?.path;
     if (!path) return c.json(sessionNotFound, 404);
+    const version = await treeVersion(path);
+    if (version !== undefined) {
+      if (c.req.query("have") === version) return c.body(null, 204);
+      c.header("X-Session-Version", version);
+    }
     const parsed = await readSession(path);
     if (!parsed) return c.json(staleIndex, 404);
     return c.json(buildTranscript(parsed.events));
@@ -724,9 +823,14 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       redact,
       includeTranscript,
     })(type);
-    const base = sanitizeFilename(analysis.sessionId ?? id);
+    // Without an id in the transcript, only a full report may name the file.
+    const name = sessionExportFilename(
+      analysis.sessionId ?? (redact ? "session" : id),
+      type,
+      redact,
+    );
     c.header("Content-Type", REPORT_CONTENT_TYPE[type]);
-    c.header("Content-Disposition", `attachment; filename="cc-analyzer-${base}.${type}"`);
+    c.header("Content-Disposition", `attachment; filename="${name}"`);
     if (type === "html") {
       c.header(
         "Content-Security-Policy",
@@ -793,17 +897,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json(badBoolParam, 400);
     if (c.req.query("redact") && split)
       return c.json({ error: "redact and split are mutually exclusive" }, 400);
+    const name = exportName(db, scope, split ? "both" : redact ? "redacted" : "full");
     const setDownloadHeaders = (): void => {
-      const suffix =
-        scope.kind === "project"
-          ? `-${scope.projectId.slice(0, 8)}`
-          : scope.kind === "session"
-            ? `-${sanitizeFilename(sessionBasename(scope.idOrPath)).slice(0, 8)}`
-            : "";
-      const privacy = split ? "-split" : redact ? "-redacted" : "";
-      const name = `cc-analyzer-export${suffix}${privacy}-${new Date().toISOString().slice(0, 10)}.zip`;
       c.header("Content-Type", "application/zip");
-      c.header("Content-Disposition", `attachment; filename="${name}"`);
+      c.header("Content-Disposition", `attachment; filename="${name}.zip"`);
     };
     // Hono answers HEAD with this handler and drops the body, so the stream that
     // removes the temp files and frees the export slot would never run.
@@ -815,7 +912,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const { tmpdir } = await import("node:os");
     const { join: joinPath } = await import("node:path");
     const tmpBase = mkdtempSync(joinPath(tmpdir(), "cc-analyzer-export-"));
-    const outDir = joinPath(tmpBase, "export");
+    const outDir = joinPath(tmpBase, name);
     isExporting = true;
     try {
       await exportBundle(db, pricing, {
@@ -917,7 +1014,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       coverage: parsed.coverage,
       agentMeta: parsed.agentMeta,
     });
-    const whatIf = sessionWhatIf(analysis.models, pricing);
+    const whatIf = sessionWhatIf(analysis, pricing);
     c.header("Content-Type", "application/x-ndjson; charset=utf-8");
     c.header("Cache-Control", "no-store");
     return stream(c, async (s) => {

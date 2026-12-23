@@ -137,8 +137,11 @@ preceding one on the same chain — chain identity resolves through `parentUuid`
 so parallel subagents get independent cursors, and every cursor resets at each
 new turn); and the two **thrash** signals (schema v12) — *test-fail streak*
 (`testFailStreak`: the longest run of consecutive failing test runs on one
-chain; a pass resets it, non-test calls in between don't, new turn resets — the
-edit→test→fail loop; unlike command heads this bakes `isTestCommand()` into the
+chain; a pass resets it, non-test calls in between don't, new turn resets.
+`testStreakEdits` counts the file edits between those runs, and only with one is
+it called an edit-test loop; `testRetries` is the part of `retries` that ran the
+same test again, so `retry-churn` and `turnFlags()` do not report it a second time
+(both schema v26); unlike command heads this bakes `isTestCommand()` into the
 index and needs a reindex to evolve, the trade-off `testRuns` already makes)
 and *redundant reads* (`redundantReads`/`rereadFiles`: per chain, `Read`s of
 the same `file_path` beyond the second — the third read is the first redundant
@@ -239,16 +242,17 @@ charts describe the same calls), **idle-gap markers** on the burn series
 chart's "idle" total is `durationMs − activeMs` and a long-running tool whose
 result lands mid-gap is active, never phantom idle), the **headroom
 projection** (`projectHeadroom`: linear context growth over the calls since the
-last compaction, ≥ 3 points and a known window required, flat/shrinking →
-undefined — a projection, not a promise), a per-marker `reclaimed` token count
+last compaction, up to the median level this session's own automatic compactions
+happened at, else up to the window (`headroomTarget()` words it); ≥ 3 points and a
+known window required, flat/shrinking → undefined — a projection, not a promise), a per-marker `reclaimed` token count
 (`preTokens` minus the first post-compaction call's context, clamped at 0,
 absent when either side is unknown), the in-session **model mix**
 (`modelMixRows`), and the widened `TurnPoint` (the four cost categories which
 sum to `cost`, `wallMs`, operation-step `kindCounts` + `toolErrors`, and the
 per-turn signal flags below). `turnFlags()` is the ONE "is this turn worth
 flagging" predicate (interrupted / correction / retries / test failures /
-redundant reads / tool errors) — the web tooltips and marks and the TUI ▲ row
-both render exactly its output; the web timeline's red lanes are deliberately
+redundant reads / tool errors, a failing test run being one flag and not also a
+tool error) — the web tooltips and marks and the TUI ▲ row both render exactly its output; the web timeline's red lanes are deliberately
 the narrower user-intervention subset (interrupted/correction only).
 **Context growth is attributed, never priced.** `buildContextGrowth()`
 (bun-free, beside the other series) answers "what filled the window": main-chain
@@ -267,10 +271,12 @@ remaining calls × cache-read rate` looks like the obvious next step and is not,
 because cache TTL expiry and later compactions both break the multiplication. A
 token delta is an observation; a carried-cost dollar would be a fragile model.
 Non-positive deltas produce no entry at all (nothing entered is not an
-observation), and `CONTEXT_GROWTH_FLAG_SHARE` (0.1) is the one threshold render
-sites use to mark a large contributor. `CONTEXT_GROWTH_CAVEAT` (stats-types)
+observation), and `isLargeGrowth()` (a tenth of the growth, or 20K tokens) is the
+one predicate render sites use to mark a large contributor. A call stamped in a
+compaction's own millisecond came before it. `CONTEXT_GROWTH_CAVEAT` (stats-types)
 prints **verbatim** at every render site: the web expanded Turns view (a
-`+47.0k ctx` tag per call, flagged when big), the CLI `analyze` **Context
+`+47.0k ctx` tag per call, flagged when big) and its Summary list of the largest
+additions (`largestGrowth()`), the CLI `analyze` **Context
 growth** table (top 10 by delta, with the attributed total and the
 skipped-pair count), and the TUI turns detail line. In the TUI those lines come
 out of the step list's own page size — the screen is a pinned-height frame with
@@ -366,16 +372,20 @@ mean through the same `percentile` helper as `costDistribution`; it is a
 heuristic baseline, so keep the "continuation sessions and big opening pastes
 inflate it — read the median" caveat at every render site.
 *What-if repricing* (`whatIfRepricing()`) replays each model's actual token mix
-at other models' rates. The fold itself — alternative selection, all four
+at the current models' rates. The fold itself — alternative selection, all four
 categories, both cache-write TTLs — is `repriceModelMixes()` in the **bun-free**
 `session-insights.ts`; `whatIfRepricing()` only feeds it `modelTotals()` (the
 same accumulator `spendByModel()` uses, so the two can't disagree), and prices
-through the existing `computeCost`. Alternatives are the *other models in the
-mix*, capped to ids `resolveModel()` can price (an unresolvable id would cost
-$0 and read as a huge saving), falling back to `FALLBACK_WHATIF_MODELS` (one
-model per family, newest in the bundled snapshot; now exported from
-`session-insights.ts`, re-exported by `stats.ts`) when fewer than two of theirs
-resolve. It is a **rate comparison only**: a different model would produce
+through the existing `computeCost`. The alternatives are always `WHATIF_MODELS`
+(the current model of each family), on every surface: the user's own models once
+made a session and the portfolio name different "cheapest" models. Both callers
+also pass the mix per session and hour (`ModelMix.groups`): a group's average
+prompt picks the long-prompt tier, a model already run is never offered to itself under
+another spelling (`isSameModel()`: Bedrock, Vertex, dated, `[1m]`), and a model whose context window is smaller than
+its largest single prompt (`maxPrompt`, stored as `session_usage.max_prompt`; no sum
+or average can show it) is left out (`excluded`). A model with no known window is
+kept and named (`unknownWindow`). `whatIfNotes()` words both and prints beside the caveat.
+It is a **rate comparison only**: a different model would produce
 different tokens, and quality is not priced in — that caveat is the exported
 `WHATIF_CAVEAT` in `stats-types.ts`, mandatory wherever it renders. Both ride
 on `/api/analytics` (memoized on the same fingerprint), both are sections of
@@ -385,7 +395,7 @@ at the screen boundary.
 
 **Session-scoped insights share the portfolio's folds.** `session-insights.ts`
 (bun-free) is the per-session half of the cost-optimization story:
-`sessionWhatIf(analysis.models, pricing)` runs the *same* `repriceModelMixes`
+`sessionWhatIf(analysis, pricing)` runs the *same* `repriceModelMixes`
 fold as the portfolio, and `sessionOutcomes(analysis)` derives the
 cost-per-outcome ratios (per turn / per file touched / per test run / per
 active hour — a ratio is **absent, not $0**, when its denominator is zero) with
@@ -399,7 +409,9 @@ less** (NULL costs read as $0), so a tied-cheapest session is p0, never p100;
 portfolio + same-project cohorts fold in ONE table scan; ids resolve through
 `sessionRowById` in `queries.ts` — the same rule the web routes use, so
 the session route and its rank can never resolve different rows — and
-un-indexed sessions return undefined. Cohort sizes ride along and render
+un-indexed sessions return undefined. `insights.indexed` carries what lists count for
+the session, and `indexedCostNote()` says on the page why that differs from its own
+cost. Cohort sizes ride along and render
 sites hide the rank below `MIN_RANK_COHORT` (stats-types) sessions — "p50 of
 2 sessions" is noise. Surfaces: `cc-analyzer analyze`
 appends "Cost per outcome", "What-if repricing" (the what-if is computed in
@@ -536,9 +548,10 @@ compaction (or `microcompact_boundary`), a first write on another model and new
 content after a rewind are not rewrites; keep it that way, or healthy sessions raise alarms. Waste =
 rewrites + the *other* writes nothing read back, never both for one token.
 `cacheVerdict()` takes the row, not the ratio, so nothing with a rewrite per session
-reads "efficient". `CACHE_WASTE_NOTE` calls it an estimate; keep it so.
+reads "efficient", and under `CACHE_VERDICT_MIN_WRITE_COST` ($0.50 of cache writes) the answer is
+"unrated": one short session proves nothing. `CACHE_WASTE_NOTE` calls it an estimate; keep it so.
 The analyzer also splits usage by local hour and model (`usageByHour`), after the
-claim check, into `session_usage` (schema v25). **Every** series or period figure for
+claim check, into `session_usage` (schema v25; v26 adds `max_prompt`). **Every** series or period figure for
 spend, tokens, cache, models or session counts reads it through `USAGE` in `stats.ts`,
 never `sessions.day`: its sums equal the row's totals (undated calls take the event
 before them, then the session's first dated one, then the file's mtime). A session
@@ -568,12 +581,16 @@ token sums reuse the exported `IO_TOKENS` / `CACHE_TOKENS` expressions. So a
 digest number and an analytics number for the same span cannot disagree. Each
 takes two calls per period (current + prior) by choice: a CASE-bucketed
 single-pass query would save one scan and cost the reader the plain reading.
-Deltas are null-safe (`share: null` against an empty prior period → render
-"new"). The embedded `insights` are deliberately **not** period-scoped: they are
+Deltas are null-safe (`share: null` against an empty prior period → render "none
+the week before", never "new": the project may be old). The embedded `insights` are deliberately **not** period-scoped: they are
 `buildPortfolioDiagnostics` over the whole portfolio (current state), because one
 week rarely fires those conservative thresholds honestly — every render site says
 so. A zero-session period is **not** an error; an empty index is (exit 1, like
-`stats`/`insights`). The model table is the **union** of both periods' models
+`stats`/`insights`), and an empty period names the newest week with usage
+(`newestDay`). `isPeriodInProgress()` puts a note on a week that is not over, and
+`futureWeekError()` refuses one that has not begun (CLI exit 2, API 400). The project
+table is the top five of **both** periods plus an `otherProjects` row, so its costs
+and changes add up to the headline. The model table is the **union** of both periods' models
 (ranked by the larger of the two costs), so a model the user stopped running —
 the whole point of a weekly read — still shows, with 0 calls against its prior
 cost. Surfaces: `cc-analyzer report [--week] [--md|--json] [--redact]`
@@ -595,7 +612,8 @@ that render none of it, on its own slot; otherwise the snapshot is injected via
 them; the CLI keeps assembling its own), and the web Dashboard's Weekly digest card, whose
 "copy as markdown" button imports the same bun-free `buildDigestMarkdown`
 instead of adding an endpoint (the card itself fetches `insights=0` and pays
-for the full report only on the first copy per form (Full/Redacted) and cost basis; it refetches when
+for the full report only on the first copy per week, form (Full/Redacted) and cost basis; the
+`week` hash param picks the week, and the copy is always of the week on screen; it refetches when
 the cost basis flips, and prints `CORRECTION_CAVEAT` beside its correction
 share).
 No TUI screen — the CLI and web cover it, and TUI Trends already charts burn.
@@ -765,11 +783,14 @@ canonical sentence, `costFramingNote()`, rendered verbatim wherever it appears. 
 `cc-analyzer cost-basis api|subscription`, or, for web-only users, the `Seg` toggle on the
 web Dashboard hero — `GET`/`PUT` (`POST` accepted too) `/api/prefs` in `src/web/api.ts`,
 the API's only write route, which persists only to `<stateDir>/prefs.json` and never
-touches `~/.claude`; the SPA calls it then re-triggers its `useAsync` fetch, no reload.
-Read at each surface's presentation boundary (CLI `cmdStats`, the TUI `App` component, and
+touches `~/.claude`; the SPA calls it then refetches what is on screen, no reload.
+Read at each surface's presentation boundary (CLI `cmdStats` and `cmdAnalyze`, the TUI `App` component, and
 a `costBasis` field merged into `/api/stats` at the route level, read fresh per request
 rather than memoized with the rest of the payload) so flipping it — from either surface —
-never requires a reindex. **Findings follow the basis too**: `buildPortfolioDiagnostics(signals,
+never requires a reindex. **Labels follow it as well**: a heading or label that would say "spend"
+takes its word from `costWords()` ("Spend by month" / "Usage by month") on every surface, while a
+column of dollars is "Cost" in both bases; `test/web/money-words.test.ts` fails on a literal.
+**Findings follow the basis too**: `buildPortfolioDiagnostics(signals,
 costBasis)` takes it as data and words money through `costWords()` in `cost-framing.ts`, so under
 `"subscription"` no title, evidence or action says saved, paid or spent (a test runs every rule
 against a banned-phrase list). The payload therefore embeds the basis: `/api/insights` and
@@ -786,11 +807,14 @@ the first three sessions at the frontend boundary, never inside a rule. The CLI 
 a mark: `↵` opens it as a scrolling page when the pane cannot hold it), and the web
 links to `#/sessions?by=<signal>` (`/api/session-signals`) through `web/src/evidence-link.ts`. A new
 rule needs a target, and a new signal a comparison in that test. A `from`/`to` scope selects by
-start day, like the weekly error rate it comes from, and its label says "started". `redactDigest()`
+start day, like the weekly error rate it comes from, and its label says "started". An
+`activeFrom`/`activeTo` scope selects by **call day** ("API calls …"): it is what a day, week or
+month of spend links to (`callDaysHref()`), and there cost, cache waste and subagent cost count only
+the calls in range, so the list total equals the figure clicked. `redactDigest()`
 drops the targets. Session findings (`session-diagnostics.ts`) take no cost basis, so their wording
 must fit both (never "paid" or "spend").
 
-**Two web accessibility rules live outside the components.** Every chart
+**Some web accessibility rules live outside the components.** Every chart
 tooltip (hover, pin, release) is decided by `nextTip` in `web/src/chart-pin.ts`,
 which reads only the previous state: a touch tap delivers `pointerleave` and
 `click` before React renders, so never decide from a rendered `hover`. A focused
@@ -798,7 +822,15 @@ control must not sit under a sticky bar: vertically by `scroll-padding-top`
 (anything new and sticky needs it, and `.view-nav` goes static on short screens),
 sideways by `keep-focus-visible.ts`, which only scrolls inner containers. A new
 selected state, swatch, or colored cell also needs a line in the
-`forced-colors` block of `styles.css`.
+`forced-colors` block of `styles.css`. `ChartData` holds a column for everything
+its chart and tooltip show, so a new series or tooltip row needs one too. A cell
+grid is one tab stop with arrow keys (`cell-grid.ts`), never one per cell. A
+`.tablewrap` is a named tab stop only while it scrolls and holds nothing focusable
+(`scroll-regions.ts` does this for every one; do not set `tabIndex` by hand). A
+button that is working is `aria-disabled`, not `disabled`, which drops the focus.
+Filter counts are announced only through `useFilterStatus` (`announce.tsx`), the
+page's single live region. Back returns the focus through `scroll-history.ts` and
+`focus-mark.ts`; arrowing through tabs replaces the entry its first step pushed.
 
 **The web color theme is token-driven and its selection is browser-local.** The
 SPA's palette is a single set of CSS custom properties in `web/src/styles.css`:
@@ -821,7 +853,22 @@ darker in the light theme to hold contrast (the brand `--signal`/`--teal` are fo
 fills and marks). History has one owner: `web/src/scroll-history.ts` makes every `pushState`/`replaceState` call and restores the scroll position on Back, Forward and reload (with the row counts "Show more" opened, which `useWindowed()` keeps in the entry's state; the transcript keeps a two-ended window there, `transcript-window.ts`, so a jump mounts one page starting at the target and never everything before it), `nextHash()` builds every hash a control writes, and `paramAddsHistory()` decides that section params (`tab`, `view`) push while filters and sorts replace. Session rows link through `link.sessionRow` (unique `ref` first, then `sessionId`), and `ApiError.message` is the server's own `{ error }` text. `useHashParam` keeps its `hashchange` subscription keyed on the param name alone (fallback/allowed ride in a ref): re-subscribing per render let the app router's synchronous re-render tear a listener down mid-dispatch, so in-page hash changes never reached it. The SPA's `useAsync` **keeps the previous data while
 refetching** and aborts the superseded request, so a tab or filter change never
 flashes empty; the router has a not-found route, a per-route `ErrorBoundary`
-(keyed by route), and sets `document.title` and moves focus on navigation. `useAsync` also takes an optional cache key (`web/src/cache.ts`: 60s TTL, one shared in-flight request, per-key invalidation) used for `analytics`; `prefs` is deliberately uncached because the cost basis can be flipped from the CLI while `serve` is open, and payloads that embed the cost basis or its framing sentence (`/api/stats`, `/api/report`, `/api/insights`) must never use a plain key. The TUI keeps its shell and `SessionDetailScreen` mounted (hidden, input inactive) under whatever covers them, so Esc returns to the same tab, cursor, sort, filter and finished Claude result. Three Ink traps there, all covered by `test/tui/app-flows.test.tsx` (which drives the whole `App`, not one screen): a box that is ever hidden must always state `display` as `"flex"` or `"none"`, because Ink treats a *removed* `display` as `none` and blanks the app; and a component that calls `useInput` must never be wrapped in `memo()`, which freezes its key handler at the first render; and a key handler that steps a cursor or an offset must read it through `useLive()` (`src/tui/useLive.ts`), because Ink delivers every key of one stdin read before React renders again, so stepping from the rendered value loses keys. The TUI opens a session by its transcript `path`, never by `session_id`, which a continuation or a copy repeats. Rows are truncated by terminal cell width (`src/tui/text.ts`), never by string length. The TUI's search resolves through `src/tui/sessionLookup.ts` (`~`, pasted quotes, bare ids across roots, and a stated reason on failure).
+(keyed by route), and moves focus on navigation. Titles name the page's own session, project or tab:
+views call `usePageTitle()`, and `page-title.ts` strips control characters and caps each part, since
+the text comes from transcripts. Telemetry never reads the title. **An open page follows changes made
+elsewhere** (`web/src/live.ts`): it asks the cheap `/api/live` (index fingerprint, last scan, cost
+basis) on focus, on navigation and every 30 seconds while visible; a change drops `cache.ts` and
+raises the epoch that every `useAsync` and `useProjects` refetches on, so views cannot disagree. A
+failed background refetch keeps what is on screen and leaves its reason in `staleCause`; for a definite
+404 the session and project pages say so above it (`GoneNotice`). The first answer after a failed `/api/live`
+raises the epoch once, so a page with an error recovers when the server is back. The session page sends the
+`version` it holds (`?have=`), so unchanged files are not parsed again: only rank, indexed figures and basis
+come back. **Prices are part of both**: `serve` follows the cached price list (`watchCachedPricing()`, one
+`stat` per request, never the network), and a hash of the table in use is in the session `version`, in the
+live revision and in every memo key, so new prices reach an open page from a running or a restarted server,
+while a refetched but equal list costs nothing.
+The full `/api/index-status` comparison runs only
+when the index was refreshed or its last answer is old. `useAsync` also takes an optional cache key (`web/src/cache.ts`: 60s TTL, one shared in-flight request, per-key invalidation) used for `analytics`; `prefs` is deliberately uncached because the cost basis can be flipped from the CLI while `serve` is open, and payloads that embed the cost basis or its framing sentence (`/api/stats`, `/api/report`, `/api/insights`) must never use a plain key. The TUI keeps its shell and `SessionDetailScreen` mounted (hidden, input inactive) under whatever covers them, so Esc returns to the same tab, cursor, sort, filter and finished Claude result. Three Ink traps there, all covered by `test/tui/app-flows.test.tsx` (which drives the whole `App`, not one screen): a box that is ever hidden must always state `display` as `"flex"` or `"none"`, because Ink treats a *removed* `display` as `none` and blanks the app; and a component that calls `useInput` must never be wrapped in `memo()`, which freezes its key handler at the first render; and a key handler that steps a cursor or an offset must read it through `useLive()` (`src/tui/useLive.ts`), because Ink delivers every key of one stdin read before React renders again, so stepping from the rendered value loses keys. The TUI opens a session by its transcript `path`, never by `session_id`, which a continuation or a copy repeats. Rows are truncated by terminal cell width (`src/tui/text.ts`), never by string length. The TUI's search resolves through `src/tui/sessionLookup.ts`: an exact id or path (`~`, pasted quotes, bare ids across roots) opens directly, other text lists `searchSessions` matches (title, id, project path or alias), and a failure states its reason. **What a search matches is decided once**, in `searchSessions()`: every word (`search-words.ts`, bun-free) must occur somewhere in the title, id, project path or alias, in any order, without the invisible joiners, and the web's own list filters read the same module (`matchesQuery()`), and `total` counts all matches while the rows are capped. It folds in JS, so `%`, `_` and quotes are ordinary characters, and a typed path that a project has, spaces included, is one word. A list that shows a capped answer narrows through the query again (`FilterableList`'s `search`), never through the rows it holds, or it would deny a match it was not given. The TUI polls `indexRevision()` (`useIndexRevision`), the same value `/api/live` and every memo key also build on, and reads its lists again when the rows changed; a scan that found nothing new only restates the freshness notice. Insights, Trends and Tools read again on `revision` and keep the old figures on screen until the new ones are there. **The key bar names only keys that do something now**: each view reports its own hints (`hints.ts`), from the same state its key handler reads, and a list reports through `activeList.ts` whether its filter takes `/` and `?`. Under `NO_COLOR`/`FORCE_COLOR=0` (`plain()` in `theme.ts`) `Text` drops colours and `tint()` border colours, so a new selected state needs `selection()` or a marker.
 
 **Raw transcript archives are opt-in and Git-backed.** `archive.ts` copies each configured source root's complete session trees into a dedicated repository under `machines/<machine-id>/roots/<source-root-slug>/projects/...`; machine IDs are generated once under cc-analyzer's state directory. Each `archive run` also writes `machines/<id>/machine.json` (`{version, id, label, hostnames, roots}`; the optional `roots` maps each root slug to its original path, read tolerantly because older versions neither write nor keep it), and so does each `alias set|current|remove`, in the same commit as its alias file. Identity matters for **writing** the archive and for which project this computer's archived rows join, never for a total, and it is never guessed: `resolveArchiveMachine()` is **read-only** and returns `local` (valid state file) or `unidentified` (a throwaway id minted in memory, every archived machine as `candidates`, and a `suggestion` when exactly one records this hostname). It must never persist or auto-adopt: it runs on every identity-aware path, so persisting would make the first reader mint silently, and a hostname match is not identity (two computers can share a hostname and `rootSlug`, and a wrong adopt would file this computer's transcripts under another computer's id in permanent Git history). Only `archive machine adopt <id>` (refused when the entry's hostnames exclude this host, unless `--force`; unidentified entries stay adoptable) and `archive machine keep` (needs `--force` when a candidate records this host) write the id, plus a first `archive run` into a repository with no commits. `archive run` throws `ArchiveIdentityError` when unresolved and the repository has history (`archiveHasHistory()`: `git rev-parse HEAD`; "first run" is decided from the repo, never from the parsed machine list). `archive machine` warns through `warnIfUnresolvedMachine()` when candidates exist. Archive-during-index does not throw, whatever fails: it sets `ReindexResult.archiveSkipped` (or `archiveIncomplete` for skipped files), which `reindexWarnings()` prints from `index`, the TUI, and `serve`, because a skipped backup is lost for good once Claude Code's cleanup deletes the live file. **No total depends on identity**: `listArchiveRoots()` returns every machine's every root, and `dedupeSessions()` drops redundant copies per session (see the index section), so an unresolved identity changes no total. It does decide **project grouping**: a root under this computer's *recorded* id (a read-only lookup, never persisted) whose slug equals a configured live root's takes that live root's slug, so its rows carry the live project id and a project survives Claude Code's cleanup in one piece (`ClaudeRoot.projectRoot`, `archiveSlug`). Other computers' roots, and this one's while unidentified, keep `archive-<id>-<slug>` ids; `resolveArchivedProjectId()` and `findProject()` still accept such an id after a merge. `ClaudeRoot.name` (`<label>: <root tag>`) is what a person sees for an archived root. The remaining harm of a wrong identity is two computers writing into one machine directory. `listArchiveRoots()` and `listArchiveMachineEntries()` both filter `machines/` by `ARCHIVE_MACHINE_ID_PATTERN`: they must stay in sync, or a directory invisible to identity becomes a silent second set of rows. `writeMachineRecord()` never adds this host to a record naming only others. `copyIfChanged()` never replaces an archived file with a smaller live file that is a prefix of it (`fileCoveredBy`), and `archive run` reports such sessions as `notUpdated`; a diverged or grown source is still copied. Print full ids wherever a user may copy one. The label lives in prefs and is recorded on the next run. It initializes Git only in the explicitly configured archive path, commits changed snapshots locally, never pushes, and refuses to run when the repository has pre-existing uncommitted changes (untracked files included). The exception is what an interrupted run of its own leaves: additions and rewrites under `machines/<own id>/` are adopted and committed (`requireCleanRepository()`), but never a deletion, and never the own alias file, which may be a hand edit. One archive writer runs at a time per computer (`archive.lock` in the state dir). Machine commits ignore the user's signing and hooks, every git child goes through `runGit()`, which strips inherited `GIT_DIR`-style variables, and a `.gitattributes` (`* -text -filter ...`) keeps bytes exact under `core.autocrlf`, or a clone's copies would stop matching. A file that cannot be copied is reported in `ArchiveResult.failed` and the batch goes on. **An unavailable archive is an unreadable root, not an error** (`unavailableArchive()`: missing, empty, unlistable, or holding neither a machine directory nor a Git repository in which `machines/` was never committed, so a stray `.DS_Store` or `lost+found` on an unmounted drive's mount point, or a clone not checked out yet, never prunes a row; a damaged `.git` beside `machines/` still reads, only writes refuse it): `listArchiveRoots()` yields nothing, rows under `<repo>/machines/` are retained, aliases are rebuilt from the rows (`indexedAliases()`), and archive-during-index does not start a second repository where one was used before (`archivePathWasUsed()` over the `archiveUsedPaths` pref, which survives `unset` and is recorded by every successful run and every index that read the archive; where nothing is recorded, as after an upgrade, a stored machine id counts as "used before"). `archive run` and alias edits refuse there with `ArchiveMissingError` in `ensureRepository()`, before writing anything; only `archive run --new` (`startNew`) creates a new one, and only in an absent or empty folder: it never writes beside files that are not ours. `missingArchive()` classifies what is at the path (`gone`, `strays`, `incomplete`) and every message takes its advice from there, so none names a command that fails in that state. When rows of an archive do go and no other copy is left, `ReindexResult.archivedSessionsDropped` makes `reindexWarnings()` say so. `unavailableArchiveWarning()` says "kept" only when `holdsArchiveRows()` finds something to keep (`archiveRowsKept` on `ReindexResult`/`IndexStatus`): a schema bump empties the index. `archive unset` is the deliberate removal. Aliases are per computer, so they cannot conflict in Git: every write, alias edits included, lands only under the writer's own `machines/<id>/`. `alias set|current|remove` need a recorded identity (checked before `ensureRepository`, so a failed edit on a fresh path leaves no repository behind), refuse a dirty repository, and write nothing and commit nothing when the effective alias is unchanged. Each file is `machines/<id>/project-aliases.json` (version 2, sorted, entries `{label, updatedAt}` or `{removed: true, updatedAt}`; a removal is a tombstone so it wins over older labels). `readAliasSources()` is strict: an invalid file, an entry with both or neither form, or an `updatedAt` above `MAX_ALIAS_UPDATED_AT` (2200-01-01, a fixed constant so every computer applies the same rule) throws, naming the owning machine id and the recovery (`git checkout --` for a local uncommitted edit, otherwise fix or revert on the writing computer, commit, pull), because reading around a bad file would silently move sessions between projects. The legacy root `project-aliases.json` (version 1) is read as `updatedAt: 0` and is never rewritten or deleted. `mergeAliasSources()` is a pure, order-independent fold per normalized path: greatest `updatedAt` wins, ties go to the greater machine id, the legacy file loses every tie, and a winning tombstone means no alias; `effectiveAliasMap()` drops tombstones and `readProjectAliases()` still returns `{ byPath }`. A new stamp is `max(Date.now(), highest known updatedAt for the path + 1)`, so an edit beats everything this computer can see even with a slow clock; the writer refuses to stamp above the ceiling, naming the file that holds the maximal entry, before writing anything, since one entry near `Number.MAX_SAFE_INTEGER` would make the file unreadable everywhere. Genuinely concurrent edits under skewed clocks can still resolve either way, but identically on every computer. Mixed fleets: an older cc-analyzer sees only the root file, and its rewrite of that file is out-voted by any per-machine entry for the same path, so nothing is lost but the old value stops counting; update every computer before editing aliases from more than one. Alias changes re-analyze only the rows whose project label moved: `aliasNeedsReindex()` in `project-aliases.ts` compares each row's stored `project_alias` with the current map, and both `reindex()` and `inspectIndexStatus()` call it so `index --check` never reports work the indexer skips. `archive index on` opts ordinary reindexing into copying first; otherwise archiving is explicit. Configured archive roots are included in ordinary discovery/indexing. They contain sensitive raw JSONL, are not encrypted, and Git history retains prior versions. `ensureRepository` refuses an archive path that sits inside another Git repository (`git rev-parse --show-toplevel` must equal the archive path), and `copyIfChanged` refuses to write through a symlinked destination component (`assertNoSymlinks`), reporting those files in `ArchiveResult.refused`; `machine.json` and alias writes refuse the same way. Never make the archive a subdirectory of `~/.claude`, sync SQLite, or imply that deleting a working-tree file removes its history.
 
@@ -899,9 +946,11 @@ verbatim once per portfolio surface, beside the cost-framing note — CLI
 `stats`, the TUI portfolio lede and Trends models panel, the web Dashboard
 and Insights views.
 
-**Archive copies are deduped per session, by provable containment.** A session is identified by `(encoded project directory name, session id)` (`sessionKey` and `sessionRowKey` in `discover.ts`), never by the machine that holds it. `dedupeSessions()` runs inside `listAllSessions`/`scanSessions`, so `projects`, `sessions`, `analyze`/`doctor` (`findSessionById`), the indexer, and the archiver all see the same files. `planSessions(roots, existing, retained, debtKeys)` is the one planning seam `reindex()` and `inspectIndexStatus()` share, so `index --check` predicts exactly the work `index` does. A copy is dropped **only** when it is provably redundant (`isRedundant`): every file of it (the parent transcript, and each subagent transcript or meta file matched by basename) exists in another copy at least as large, with identical bytes in the last `min(size, TAIL_WINDOW_BYTES)` (64 KiB) at the same offsets (`fileCoveredBy`). Transcripts are append-only, so a true prefix has an identical tail and a diverged copy does not; any I/O error keeps the copy. Among copies the preference is parent present, live over archive, larger size, newer mtime, then smaller root path. Two non-archive copies of one session are never dropped against each other. The rule is "keep when in doubt": a diverged pair (two computers continued one session) keeps both. A kept copy never double-counts cost, because the `usage_keys` ledger claims each API call once; turns and tool counts can repeat the shared base across the kept rows. Hiding a copy would silently lose real calls. Live rows kept because their root is unreadable (`retainsMissingRows()`) count as live copies (`retainedLive`), so their archived copies stay hidden rather than doubling the session while the root is away. The total is briefly short while that root is away, not doubled: a retained row's claims survive a `--rebuild` too, so the archived copy's calls stay blocked whether or not that copy is visible. An unreadable subagent file is skipped by the parser (it degrades, see the tree note below), so its row is written without it and `index --check` stays fresh; that undercount persists until the file is readable and the session changes or a rebuild runs. When a row is pruned, its usage claims stop blocking this run, and every surviving file that shares its session key is re-analyzed so it can take over the calls (`planSessions` marks them `reingest`). Any such survivor that does not succeed leaves a debt, persisted in the `reanalyze_keys` table. That table holds **session keys** (encoded project directory + session id), not paths: a survivor's unchanged size and mtime give no scan a reason to revisit it. `reindex()` sets a key in its write transaction when (i) a re-analyzed row released a claim it held before while another row of the same session exists, or (ii) a key was pruned and some surviving row with it was not re-analyzed successfully, or (iii) a `--rebuild` could not analyze a file that had a row. Each row pays its own share: one re-analyzed successfully goes to `reanalyze_done` (paths) and is not planned again while another row of the session is out of reach (an unmounted root, an absent archive), so `--check` does not stay stale for as long as that lasts. A release (i) or a failed analysis makes every row of the session owe again. It clears a key only once every row with that key has paid, or none remain. `planSessions` treats a survivor whose key is in the table (and whose path is not in `reanalyze_done`) as needing work, so `index` re-analyzes it and `index --check` reports it until then. A freed claim therefore converges in two runs: the shedding file's copies pick the calls up on the next run, not this one. The scope is the same session key only; continuation files with different session ids that share message ids are not healed. A key whose rows are all retained or unreadable stays in the table, and `--check` reports it only once the row is back in the scan. `index --rebuild` does not clear `reanalyze_keys`: a session whose file cannot be read stays owed through a rebuild, and the settle rule above is the only thing that clears it. A rebuild also skips the sibling comparison in (i), since it has no prior claims to compare against; instead a retained row it could not reach always owes when its session has other rows. `reindex()` builds the per-file claim map that comparison reads once per run (`claimedBy`), so a full index or rebuild does not rescan the run's claims for every sibling row. **Schema v22** creates that table (a later schema change drops it with `usage_keys`) and forces a rebuild, because rows indexed under an unreleased build's rules could sit at $0 with `--check` reporting the index fresh: their size and mtime never change, so no scan would revisit them. **Schema v23** is the analysis-hardening rebuild: drifted events no longer vanish from counts, replayed tool blocks are not double-registered, turn depth counts calls whose usage a refused claim skipped, late-arriving test results attribute to the issuing turn, local-day bucketing goes through the shared `localDayOfMs`, and bundled prices back ids the remote table dropped — all change stored numbers that unchanged files would never revisit. **Schema v24** adds `slash_commands_json` and re-derives turns, command heads, `first_prompt_tokens`, files touched, titles, and `unknown_events`; a timestamp outside 2020–2099 (`isPlausibleMs()` in stats-types) now counts as missing, because one corrupt line used to break the week math of every portfolio view. **Schema v25** adds `project_root` and `root_name` (see the archive and Claude-roots notes). **`index --rebuild` is atomic**: the `usage_keys` ledger is no longer wiped up front (an interrupted run would have left rows with an empty ledger that double counted later). The claims of rows the run keeps (an unreadable root) are held in memory (`keptClaims`) and consulted in place of the ledger, and the DELETE plus re-insert happens inside the write transaction. A failed analysis releases the claims it took in memory (`runClaims`) and, whenever another row of the same session exists (or, on a rebuild, the failed file had a row), leaves a `reanalyze_keys` debt. A fork is always detected by the tail comparison, however early it happened, because it changes every byte after the fork point, including the shorter copy's tail. What the check can miss is an equal-length in-place edit located wholly before the last 64 KiB window (a different head with an identical tail reads as covered); append-only transcripts do not do that. Several surviving copies yield several rows; that is an accepted limit, not a hidden one.
+**Archive copies are deduped per session, by provable containment.** A session is identified by `(encoded project directory name, session id)` (`sessionKey` and `sessionRowKey` in `discover.ts`), never by the machine that holds it. `dedupeSessions()` runs inside `listAllSessions`/`scanSessions`, so `projects`, `sessions`, `analyze`/`doctor` (`findSessionById`), the indexer, and the archiver all see the same files. `planSessions(roots, existing, retained, debtKeys)` is the one planning seam `reindex()` and `inspectIndexStatus()` share, so `index --check` predicts exactly the work `index` does. A copy is dropped **only** when it is provably redundant (`isRedundant`): every file of it (the parent transcript, and each subagent transcript or meta file matched by basename) exists in another copy at least as large, with identical bytes in the last `min(size, TAIL_WINDOW_BYTES)` (64 KiB) at the same offsets (`fileCoveredBy`). Transcripts are append-only, so a true prefix has an identical tail and a diverged copy does not; any I/O error keeps the copy. Among copies the preference is parent present, live over archive, larger size, newer mtime, then smaller root path. Two non-archive copies of one session are never dropped against each other. The rule is "keep when in doubt": a diverged pair (two computers continued one session) keeps both. A kept copy never double-counts cost, because the `usage_keys` ledger claims each API call once; turns and tool counts can repeat the shared base across the kept rows. Hiding a copy would silently lose real calls. Live rows kept because their root is unreadable (`retainsMissingRows()`) count as live copies (`retainedLive`), so their archived copies stay hidden rather than doubling the session while the root is away. The total is briefly short while that root is away, not doubled: a retained row's claims survive a `--rebuild` too, so the archived copy's calls stay blocked whether or not that copy is visible. An unreadable subagent file is skipped by the parser (it degrades, see the tree note below), so its row is written without it and `index --check` stays fresh; that undercount persists until the file is readable and the session changes or a rebuild runs. When a row is pruned, its usage claims stop blocking this run, and every surviving file that shares its session key is re-analyzed so it can take over the calls (`planSessions` marks them `reingest`). Any such survivor that does not succeed leaves a debt, persisted in the `reanalyze_keys` table. That table holds **session keys** (encoded project directory + session id), not paths: a survivor's unchanged size and mtime give no scan a reason to revisit it. `reindex()` sets a key in its write transaction when (i) a re-analyzed row released a claim it held before while another row of the same session exists, or (ii) a key was pruned and some surviving row with it was not re-analyzed successfully, or (iii) a `--rebuild` could not analyze a file that had a row. Each row pays its own share: one re-analyzed successfully goes to `reanalyze_done` (paths) and is not planned again while another row of the session is out of reach (an unmounted root, an absent archive), so `--check` does not stay stale for as long as that lasts. A release (i) or a failed analysis makes every row of the session owe again. It clears a key only once every row with that key has paid, or none remain. `planSessions` treats a survivor whose key is in the table (and whose path is not in `reanalyze_done`) as needing work, so `index` re-analyzes it and `index --check` reports it until then. A freed claim therefore converges in two runs: the shedding file's copies pick the calls up on the next run, not this one. The scope is the same session key only; continuation files with different session ids that share message ids are not healed. A key whose rows are all retained or unreadable stays in the table, and `--check` reports it only once the row is back in the scan. `index --rebuild` does not clear `reanalyze_keys`: a session whose file cannot be read stays owed through a rebuild, and the settle rule above is the only thing that clears it. A rebuild also skips the sibling comparison in (i), since it has no prior claims to compare against; instead a retained row it could not reach always owes when its session has other rows. `reindex()` builds the per-file claim map that comparison reads once per run (`claimedBy`), so a full index or rebuild does not rescan the run's claims for every sibling row. **Schema v22** creates that table (a later schema change drops it with `usage_keys`) and forces a rebuild, because rows indexed under an unreleased build's rules could sit at $0 with `--check` reporting the index fresh: their size and mtime never change, so no scan would revisit them. **Schema v23** is the analysis-hardening rebuild: drifted events no longer vanish from counts, replayed tool blocks are not double-registered, turn depth counts calls whose usage a refused claim skipped, late-arriving test results attribute to the issuing turn, local-day bucketing goes through the shared `localDayOfMs`, and bundled prices back ids the remote table dropped — all change stored numbers that unchanged files would never revisit. **Schema v24** adds `slash_commands_json` and re-derives turns, command heads, `first_prompt_tokens`, files touched, titles, and `unknown_events`; a timestamp outside 2020–2099 (`isPlausibleMs()` in stats-types) now counts as missing, because one corrupt line used to break the week math of every portfolio view. **Schema v25** adds `project_root` and `root_name` (see the archive and Claude-roots notes). **Schema v26** titles an untitled session with its first human prompt (`promptTitle()` in `events.ts`: one clean line, 80 characters, keeping the joiners U+200C/U+200D that emoji, Persian and Indic words need; a search ignores them on both sides, `foldText()` in `search-words.ts`), so a title is private text and every redactor must keep blanking it, and stores every title as the one clean line surfaces show, so search matches what is on screen. A migration that replaces an older index is remembered until the next scan (`needsRebuild()` in `db.ts`), so reports ask for a rebuild instead of calling the index empty, and `serve` and the TUI say why they build (`INDEX_NEEDS_REBUILD` in `index-refresh.ts` is the one wording). Check it before any CLI message that calls a project, alias or session id unknown: only the index knows some of them. **`index --rebuild` is atomic**: the `usage_keys` ledger is no longer wiped up front (an interrupted run would have left rows with an empty ledger that double counted later). The claims of rows the run keeps (an unreadable root) are held in memory (`keptClaims`) and consulted in place of the ledger, and the DELETE plus re-insert happens inside the write transaction. A failed analysis releases the claims it took in memory (`runClaims`) and, whenever another row of the same session exists (or, on a rebuild, the failed file had a row), leaves a `reanalyze_keys` debt. A fork is always detected by the tail comparison, however early it happened, because it changes every byte after the fork point, including the shorter copy's tail. What the check can miss is an equal-length in-place edit located wholly before the last 64 KiB window (a different head with an identical tail reads as covered); append-only transcripts do not do that. Several surviving copies yield several rows; that is an accepted limit, not a hidden one.
 
-**Last activity is the last event, not the file.** `queries.ts` orders and shows sessions by `LAST_ACTIVITY_MS` (`end_time`, else `mtime_ms`): an archived or freshly cloned copy carries its copy time.
+**A project directory is not always one group.** `/w/my-app` and `/w/my/app` encode to one directory name, and each path can have an alias of its own. `listing.ts` therefore keeps one name per alias for a directory (`indexedNames()`), and `projects` and `sessions` split its sessions by `sessionAlias()`, as the index does.
+
+**Last activity is the last event, not the file.** `queries.ts` orders and shows sessions by `LAST_ACTIVITY_MS` (`end_time`, else `mtime_ms`): an archived or freshly cloned copy carries its copy time. The CLI `sessions` list does the same without an index, from the end of the files (`lastActivity()` in `src/cli/listing.ts`). A transcript without a `cwd` (an empty file) takes the path and alias of its directory's other sessions (`settlePathlessRows()`), and its file time never dates the project.
 
 **Project ids are lossy encodings.** A project's stable id is its encoded directory
 name under `<claudeRoot>/projects/`. `decodeProjectLabel()` is best-effort display only;
@@ -1018,7 +1067,7 @@ row is all sidechain (no main chain survives to produce turns or prompts).
 **Schema v19** forces the rebuild that finds them, since the incremental
 indexer only revisits files it already knows about. The one place that must
 still tell "orphan" from "nothing here" is the web session route: an empty
-tree is a stale row and 404s, while an orphan reads normally. The listing functions (`listProjects`, `listSessions`, `listAllSessions`, `findSessionById`) resolve through `dedupeSessions()` (a no-op without archive roots), so they agree with the index. An archive project is listed while any of its sessions survives, orphans included, so its listed count can read 0. `findSessionById` prefers a live copy over an archived one and never returns an orphan.
+tree is a stale row and 404s, while an orphan reads normally. The listing functions (`listProjects`, `listSessions`, `listAllSessions`, `findSessionById`) resolve through `dedupeSessions()` (a no-op without archive roots), so they agree with the index. An archive project is listed while any of its sessions survives, orphans included, and every listed count includes orphans. `findSessionById` prefers a copy with a parent, then a live copy over an archived one, and returns an orphan only when no copy has a parent.
 
 The tree's two roles are **named, not positional** (`{ parent?, subagents }`),
 because they are read differently — an unreadable `parent` throws where an
@@ -1103,7 +1152,9 @@ possible.
 `redactSession()` is an **allowlist** deep walk (numbers/booleans/structure
 survive; a string or a record key survives only if a rule for its key passes its
 *value*; command-text records are emptied), so a string field added to
-`SessionAnalysis` later is redacted by default. Names people chose are numbered,
+`SessionAnalysis` later is redacted by default. The health report takes the same walk with
+`HEALTH_RULES`: its sentences are kept, so they may hold counts but never a name, which goes in a
+field of its own (`sessionIds`, `lines[].file`). Names people chose are numbered,
 1:1, so no row merges: `toolName()` keeps only `BUILTIN_TOOLS` (add new Claude Code
 tools there) and hides both halves of an MCP name; `redactModel()` keeps only
 `isPublicModel()` ids (a strict published-Claude pattern, or a key of the pricing
@@ -1116,7 +1167,13 @@ record key; a new record on `SessionAnalysis` does not compile there until liste
 × 2000 chars) feed the CLI, TUI, web export, and the Markdown/HTML builders
 identically, through one composition: `sessionExporter()` in `session-export.ts`.
 What a redacted export keeps is one sentence, `REDACTED_EXPORT_NOTE` (stats-types), printed in the
-export and wherever one is chosen.
+export and wherever one is chosen; `FULL_EXPORT_NOTE` and `SPLIT_EXPORT_NOTE` are its counterparts.
+File names have one source, `sessionExportFilename()` and `exportName()` (the web keeps the server's
+`Content-Disposition`): they say scope and full/redacted/both, and a redacted one never holds a
+project's or file's private name. `analyze --out` refuses an existing file, and its `--force`
+replaces only what `isSessionReport()` recognizes. CSV columns are only ever added, at the end and in
+`ADDED_COLUMNS`, so files of older releases stay recognizable. The HTML report's per-call tables are
+closed `<details>`, which browsers do not print; its cache hit rate is `buildCacheSeries().hitPct`.
 The weekly digest has its own allowlist in the same module: `redactDigest()` replaces
 names with numbered ones that hold within one document and **re-runs the portfolio rules
 over redacted signals** instead of editing finding text, so a rule may word its finding
@@ -1139,7 +1196,10 @@ path in it can direct a deletion. An existing `.zip` passes the same check on it
 entries (`zip-read.ts`). Export files are created 0600. Text from a transcript
 reaches a terminal only through `terminal-text.ts` (bun-free: `stripControl`,
 `singleLine`, `terminalSafe`, `terminalJson`); never print a title, path, tool name, or
-command raw. The TUI prints through its own `components/Text.tsx`, which strips every string
+command raw. `stripControl` also drops the characters that reverse the text around them
+(`stripBidi`), and the SPA applies that to every API response. Records keyed by a
+transcript's names are built with `emptyRecord()` and read with `ownValue()`
+(`records.ts`), or a tool called `constructor` finds what `Object` inherits. The TUI prints through its own `components/Text.tsx`, which strips every string
 child (a test keeps Ink's `Text` out of `src/tui`), and the CLI and TUI share one
 `truncate` (`cli/format.ts`) that measures terminal columns. The HTML report carries no `<script>` and a
 `Content-Security-Policy` meta (`default-src 'none'`), and the web report route
@@ -1162,7 +1222,7 @@ through a proxy. So is one with a proxy's header or a non-loopback `Origin`/`Ref
 (`isRemoteRequest()`), because a proxy may rewrite `Host`; one that also adds no header
 cannot be detected, which is what `--read-only` is for. A loopback page on another port
 stays local (SSH forwarding, dev proxy). `GET /api/prefs` carries the reason as `readOnly`,
-and `readOnlyText()` (`read-only.ts`), which names the port `Bun.serve` really listens on, is the one wording for the `403` and the disabled controls. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
+and `READ_ONLY_SCOPE` (what is off, and that everything else stays readable) and `readOnlyText()` (`read-only.ts`), which names the port `Bun.serve` really listens on, is the one wording for the `403` and the disabled controls. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
 another page cannot trigger an export. Hono answers `HEAD` with the `GET` handler and drops
 the body, so `/api/export` answers it before exporting: its cleanup runs in the body stream. The SPA document's CSP (`spaCsp()` in
 `server.ts`) allows inline scripts **by hash of the served HTML**, computed after
@@ -1185,13 +1245,14 @@ that one file, a bare id or file name is every copy. The Dashboard's Open box as
 offered as a list. `/api/sessions/:id` reports `copies` when a bare id was ambiguous, and the CLI
 names the other copies on stderr, so `--json` stdout stays clean.
 
-**CLI argument handling is strict.** `--help`/`-h` after a subcommand prints help
-and never runs the command; `argumentError()` checks every command against
-`KNOWN_FLAGS`, `VALUE_FLAGS` and `MAX_POSITIONALS`, so an unknown flag, a stray
-argument, or a value on a boolean flag exits 2 (register a new flag there); flags
-that take a value (`VALUE_FLAGS`) accept both `--flag=v` and `--flag v` (`serve --port 4317`), and a
+**CLI argument handling is strict.** `COMMANDS` in `src/cli/commands.ts` is the one table of
+commands and flags: the help overview, `help <command>`, and `argumentError()` all read it
+(register a new flag there, in `usage` and in `flags`). `--help`/`-h` after a subcommand prints
+that command's help and never runs it; an unknown flag, a stray
+argument, or a value on a boolean flag exits 2; flags
+that take a value accept both `--flag=v` and `--flag v` (`serve --port 4317`), and a
 valueless/flag-shaped value is a usage error (exit 2); an unknown command prints
-to stderr and exits 2; `doctor` exits 0 healthy, 1 warning/damaged, 2 usage;
+one line to stderr, with a likely name, and exits 2; `doctor` exits 0 healthy, 1 warning/damaged, 2 usage;
 `FORCE_COLOR` is honored alongside `NO_COLOR`.
 
 **Telemetry has one authority, two governed surfaces.** `core/telemetry.ts` owns
@@ -1251,7 +1312,8 @@ uses their normal login (the price is that the run loads their own
 hooks/CLAUDE.md — accepted for an interactive action); and it runs
 `--output-format stream-json`, so `runClaudeAnalysis()` parses the NDJSON into a
 tiny `AnalysisEvent` stream (`text` deltas, a terminal `result` carrying
-`total_cost_usd`, or `error`). The **prompt is grounded**: `buildAnalysisPrompt`
+`total_cost_usd`, or `error`, which carries the cost too when Claude Code gave
+one: a failed run is billed). The **prompt is grounded**: `buildAnalysisPrompt`
 leads with cc-analyzer's own metrics (cost, churn, corrections, compactions,
 top what-if alternative) so Claude reasons from real numbers, then points at the
 full transcript. `resolveClaudeBinary()` (injectable `which`, plus a
@@ -1261,9 +1323,18 @@ show `CLAUDE_NOT_FOUND_MESSAGE` instead of crashing; `isValidModel()` guards the
 because the web route accepts it from the client; it must also not start with `-`).
 The child never outlives its consumer: `SpawnedProcess.kill` plus
 `RunAnalysisOptions.signal` terminate it on abort, client disconnect, or early
-stop of the iterator, and the CLI/TUI abort on SIGINT / Esc / tab change / quit.
+stop of the iterator, and the CLI/TUI abort on SIGINT / Esc / quit. SIGTERM, SIGHUP (a
+closed terminal), SIGQUIT and SIGINT can reach cc-analyzer alone, so the default spawner listens
+while a run is going on, stops the child, and raises the signal again for whoever ends the process.
+A child that ignores SIGTERM is killed after `STOP_GRACE_MS`; `stopClaudeRuns()` waits for that
+before `process.exit()`. Take the signals to listen for from `endingSignals()` (`ending-signals.ts`),
+never a literal: it leaves out what was ignored at startup (`nohup`, a script's `&`), because
+adding a listener loses the ignore even once it is removed.
+Listen before spawning (`start()`), or a signal in between leaves an orphan. SIGQUIT exits 131
+without its core dump. Release a child's pipe through a reader: in Bun 1.3, which CI and the
+release binaries use, `stream.cancel()` keeps it open. Test signal changes on that version.
 On the web the run belongs to the session page (`useClaudeRun`), not to its
-Claude tab: it survives tab switches, and Stop or leaving the page aborts it.
+Claude tab: it survives tab switches, and Stop or leaving the page aborts it. The TUI's run belongs to the session screen the same way: it goes on behind the other tabs, and esc on its tab, leaving the session or quitting aborts it.
 The default model is
 `DEFAULT_ANALYSIS_MODEL` (`sonnet`), overridable per run and persisted via
 `prefs.ts` (`analysisModel`, exposed on `/api/prefs`). All three frontends
@@ -1366,7 +1437,8 @@ interrupted.
   reads the same in the terminal report, the copied markdown, and the browser.
   `web/src/format.ts` keeps the SPA's locale-aware `Intl` helpers for everything
   else — but its `duration()` is now literally `formatCompactDuration`, not a
-  sibling implementation. Never re-implement one locally: the copies drifted
+  sibling implementation. Parse coverage prints through `pctParsed`/`pctUnparsed` there
+  (rounded down, two digits) on every surface. Never re-implement one locally: the copies drifted
   twice. Once on counts (one printed `1000.0k` where the other printed `1.0M`),
   and once on durations — the SPA's private copy grew a **day band** the shared
   formatter lacked, so one portfolio read `1657d` in the browser and

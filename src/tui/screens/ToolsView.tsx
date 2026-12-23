@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Box, useInput } from "ink";
-import { useMemo, useState } from "react";
-import { formatCount, formatUSD } from "../../cli/format.ts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatCount, formatUSD, pctParsed } from "../../cli/format.ts";
 import {
   PARSE_COVERAGE_MAX_UNPARSED_SHARE,
   PARSE_COVERAGE_MIN_LINES,
@@ -21,10 +21,11 @@ import { sparkline, weeklySkillSeries } from "../charts.ts";
 import { ScrollView } from "../components/ScrollView.tsx";
 import { Text } from "../components/Text.tsx";
 import { Lines, ScrollRange } from "../components/ui.tsx";
+import { hints, useHints } from "../hints.ts";
 import { keyIndex } from "../keys.ts";
 import { shellBodyRows, shellBodyWidth } from "../shell/AppShell.tsx";
 import { padCells, truncate, truncateStart, wrapText } from "../text.ts";
-import { palette, role } from "../theme.ts";
+import { palette, role, tab } from "../theme.ts";
 import { useItemWindow } from "../useItemWindow.ts";
 import { useLive } from "../useLive.ts";
 
@@ -62,6 +63,10 @@ interface Props {
   rows: number;
   isActive: boolean;
   onBack: () => void;
+  /** Says which keys work now, for the key bar. */
+  onHints?: (hints: string) => void;
+  /** Changes when the indexed rows do: what is on screen is read again. */
+  revision?: string;
 }
 
 /** Panel strip + the margin below it. */
@@ -80,12 +85,15 @@ const rateColor = (r: number): string =>
 /** Tool/skill/subagent usage analytics as switchable ranked-list panels. The
  * skills panel goes deeper: invocation/reach/reliability/cost columns plus an
  * adoption detail strip for the selected skill. */
-export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
+export function ToolsView({ db, columns, rows, isActive, onBack, onHints, revision }: Props) {
   // One table scan feeds the ranked panels; reliability reads the same
   // rollup's tests/retries/thrash/corrections plus a parse-coverage scan.
-  const rollup = useMemo(() => analyticsRollup(db), [db]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
+  const { rollup, coverage } = useMemo(
+    () => ({ rollup: analyticsRollup(db), coverage: parseCoverage(db) }),
+    [db, revision],
+  );
   const { tools, skills, subagents } = rollup;
-  const coverage = useMemo(() => parseCoverage(db), [db]);
 
   const [panel, setPanel, readPanel] = useLive<Panel>("tools");
   const [toolSortIdx, setToolSortIdx] = useState(0);
@@ -128,6 +136,36 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
       [list, caveatInList, caveatLines],
     ),
     pageSize,
+  );
+
+  // A reindex can reorder the rows: the cursor stays on what it was on.
+  const nameAt = (i: number) => {
+    const row = list[i];
+    return row && ("tool" in row ? row.tool : row.name);
+  };
+  const selected = useRef<string | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only for newly read rows; a new sort or panel starts at the top
+  useEffect(() => {
+    const name = selected.current;
+    if (name === undefined || name === nameAt(win.cursor)) return;
+    const at = list.findIndex((_, i) => nameAt(i) === name);
+    if (at >= 0) win.select(at);
+  }, [rollup]);
+  useEffect(() => {
+    selected.current = nameAt(win.cursor);
+  });
+
+  const [scrolls, setScrolls] = useState(false);
+  const moves = list.length > 1 || caveatInList;
+  useHints(
+    onHints,
+    hints(
+      "1-4/tab panel",
+      (panel === "tools" || panel === "skills") && list.length > 1 && "s sort",
+      isReliability ? scrolls && "↑↓ scroll" : moves && "↑↓ move · g/G jump",
+      "esc menu",
+      "/ search",
+    ),
   );
 
   const go = (p: Panel) => {
@@ -191,21 +229,21 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
       <Text wrap="truncate-end">
         {PANELS.map((p) => (
           <Text key={p} {...(p === panel ? { color: palette.amber } : { color: role.muted })}>
-            {" "}
-            {p}{" "}
+            {tab(p, p === panel)}
           </Text>
         ))}
         <Text color={role.muted}>
           {" "}
           {/* Comparators are hardcoded descending — no reverse toggle here (unlike
            * the list views' tab/shift-tab sort), so the arrow is constant. */}
-          {sortKey ? `s sort: ${sortKey} ↓ · ` : ""}tab · 1/2/3/4 · esc menu
+          {sortKey && list.length > 0 ? `${isActive ? "s " : ""}sort: ${sortKey} ↓` : ""}
+          {isActive ? `${sortKey && list.length > 0 ? " · " : ""}tab · 1/2/3/4 · esc menu` : ""}
         </Text>
       </Text>
 
       <Box marginTop={1} flexDirection="column">
         {isReliability ? (
-          <ScrollView height={panelRows} isActive={isActive}>
+          <ScrollView height={panelRows} isActive={isActive} onOverflow={setScrolls}>
             <ReliabilityPanel rollup={rollup} coverage={coverage} width={width} />
           </ScrollView>
         ) : list.length === 0 ? (
@@ -275,7 +313,7 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
             offset={win.offset}
             size={pageSize}
             total={list.length + (caveatInList ? caveatLines.length : 0)}
-            hint={caveatInList ? "G: what the $ columns mean" : undefined}
+            hint={caveatInList && isActive ? "G: what the $ columns mean" : undefined}
           />
         )}
       </Box>
@@ -386,7 +424,7 @@ function ReliabilityPanel({
         {thrash.testThrashSessions > 0 ? (
           <>
             <Text color={role.body}>
-              {formatCount(thrash.testThrashSessions)} sessions in edit→test→fail loops
+              {formatCount(thrash.testThrashSessions)} sessions with 3+ failing test runs in a row
             </Text>
             <Text color={role.muted}> · worst streak {thrash.worstTestFailStreak}</Text>
           </>
@@ -440,7 +478,7 @@ function ReliabilityPanel({
       </Box>
       <Box marginTop={1} flexDirection="column">
         <Line label="parse cover">
-          <Text color={role.body}>{pct(1 - cov.unparsedShare)} parsed</Text>
+          <Text color={role.body}>{pctParsed(cov.unparsedShare)} parsed</Text>
           <Text color={role.muted}>
             {" "}
             of {formatCount(cov.lines)} lines · {formatCount(cov.parseErrors)} unreadable ·{" "}
@@ -450,7 +488,7 @@ function ReliabilityPanel({
         {newest && (
           <Line label="">
             <Text color={role.muted}>
-              newest {newest.version}: {pct(1 - newest.unparsedShare)} parsed of{" "}
+              newest {newest.version}: {pctParsed(newest.unparsedShare)} parsed of{" "}
               {formatCount(newest.lines)} lines
             </Text>
             {parserBehind && (

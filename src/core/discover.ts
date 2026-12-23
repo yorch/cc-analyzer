@@ -251,7 +251,14 @@ async function listProjectsIn(
     if (!(await isDir(dir, () => onUnreadable?.(dir + sep)))) continue;
     // An unlistable directory is reported by `listSessionsIn`, which lists it too.
     const files = await readdir(dir).catch(() => [] as string[]);
-    const sessionCount = files.filter((f) => f.endsWith(".jsonl")).length;
+    const parents = new Set(files.filter((f) => f.endsWith(".jsonl")));
+    let sessionCount = parents.size;
+    // Orphans count like the sessions they are (see `listSessionsIn`).
+    for (const file of files) {
+      if (parents.has(file) || parents.has(`${file}.jsonl`)) continue;
+      const sub = await readdir(join(dir, file, "subagents")).catch(() => [] as string[]);
+      if (sub.some((f) => f.endsWith(".jsonl"))) sessionCount++;
+    }
     projects.push({
       id: qualifyProjectId(root, name),
       label: decodeProjectLabel(name),
@@ -293,19 +300,14 @@ export async function listProjects(roots: ClaudeRoot[] = claudeRoots()): Promise
     return projects.sort((a, b) => b.sessionCount - a.sessionCount);
   }
   const kept = (await sessionsOf(projects, roots)).sessions;
+  // Orphans included: they have an indexed row and are listed by `listSessions`.
   const survivors = new Map<string, number>();
-  const anySurvivor = new Set<string>();
-  for (const s of kept) {
-    anySurvivor.add(s.projectId);
-    if (s.parentExists) survivors.set(s.projectId, (survivors.get(s.projectId) ?? 0) + 1);
-  }
+  for (const s of kept) survivors.set(s.projectId, (survivors.get(s.projectId) ?? 0) + 1);
   const byPath = new Map(roots.map((r) => [r.path, r]));
   const listed = new Map<string, ProjectInfo>();
   for (const p of projects) {
     const root = byPath.get(p.root);
-    // Keep an archive project while ANY session survives, orphans included: an
-    // orphan-only project still has an indexed row and must stay reachable.
-    if (root?.source === "archive" && !anySurvivor.has(p.id)) continue;
+    if (root?.source === "archive" && !survivors.has(p.id)) continue;
     const same = listed.get(p.id);
     // Archive roots come after the live ones, so the first entry is the live one.
     if (same) same.dirs.push(p.dir);
@@ -729,7 +731,8 @@ export async function scanSessions(roots: ClaudeRoot[] = claudeRoots()): Promise
  * tree lost), a live copy is preferred over an archived one, then the project
  * holding more files on disk (the raw, un-deduped `sessionCount` of its
  * directory, an arbitrary-but-stable tie-break), then configured root order.
- * Orphans (no parent transcript) are never returned: there is no main chain to open.
+ * An orphan (no parent transcript) is returned only when no copy has its parent:
+ * what its subagents left is all there is of that session.
  */
 export async function findSessionById(
   id: string,
@@ -739,7 +742,7 @@ export async function findSessionById(
 }
 
 /** Every copy `findSessionById` chose from, its choice first, so a caller can
- *  name the others. */
+ *  name the others. When only orphans carry the id, those. */
 export async function findSessionsById(
   id: string,
   roots: ClaudeRoot[] = claudeRoots(),
@@ -749,12 +752,12 @@ export async function findSessionsById(
   const archiveRoots = new Set(roots.filter((r) => r.source === "archive").map((r) => r.path));
   const rank = new Map(projects.map((p, i) => [p.dir, [p.sessionCount, -i] as const]));
   const order = (s: SessionInfo) => rank.get(dirname(s.path)) ?? [0, 0];
-  return sessions
-    .filter((s) => s.id === id && s.parentExists)
-    .sort(
-      (a, b) =>
-        Number(archiveRoots.has(a.root)) - Number(archiveRoots.has(b.root)) ||
-        order(b)[0] - order(a)[0] ||
-        order(b)[1] - order(a)[1],
-    );
+  const copies = sessions.filter((s) => s.id === id);
+  const whole = copies.filter((s) => s.parentExists);
+  return (whole.length > 0 ? whole : copies).sort(
+    (a, b) =>
+      Number(archiveRoots.has(a.root)) - Number(archiveRoots.has(b.root)) ||
+      order(b)[0] - order(a)[0] ||
+      order(b)[1] - order(a)[1],
+  );
 }

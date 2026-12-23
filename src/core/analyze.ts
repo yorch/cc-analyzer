@@ -18,6 +18,7 @@ import {
   isUsableUser,
   nameOf,
   type ParseCoverage,
+  promptTitle,
   type SessionEvent,
   slashCommandName,
   type ToolUseBlock,
@@ -39,6 +40,7 @@ import {
   zeroCost,
   zeroTokens,
 } from "./pricing.ts";
+import { emptyRecord } from "./records.ts";
 import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
 import {
   capDetail,
@@ -48,6 +50,7 @@ import {
   type TurnStep,
   truncate,
 } from "./steps.ts";
+import { singleLine } from "./terminal-text.ts";
 
 export interface ApiCall {
   uuid?: string;
@@ -87,6 +90,8 @@ export interface Turn {
   correction?: boolean;
   /** Retries (identical consecutive tool calls, any chain) issued in this turn. */
   retries: number;
+  /** The part of `retries` that ran the same test command again. */
+  testRetries: number;
   /** Failing test runs *issued* in this turn — attributed to the turn whose
    * tool_use ran the test, even when the result line lands after the next
    * prompt opened. Σ over turns can exceed nothing: it equals `testFailures`
@@ -221,10 +226,15 @@ export interface HourUsage {
   /** This hour's part of `CacheWaste`: rewrites when they happened, unread
    * writes (known only once the session is over) in proportion to its writes. */
   cacheWaste: number;
+  /** Prompt-side tokens of the largest single call here (`promptTokens`): sums
+   * and averages cannot show whether every prompt fits a context window. */
+  maxPrompt: number;
 }
 
 export interface SessionAnalysis {
   sessionId?: string;
+  /** The user's name for the session, else Claude Code's, else the start of the
+   * first prompt (`promptTitle`): always private text. */
   title?: string;
   projectPath?: string;
   gitBranches: string[];
@@ -308,6 +318,9 @@ export interface SessionAnalysis {
   /** Consecutive tool calls with identical tool + input (churn / wasted loops). */
   retries: number;
   retriesByTool: Record<string, number>;
+  /** The part of `retries` that ran the same test command again: the same event
+   * as a failing-test streak when the runs fail, so a surface naming both says so. */
+  testRetries: number;
   /**
    * Longest run of consecutive *failing* test invocations on one chain — the
    * edit→test→fail loop signal. A test invocation is a Bash call satisfying
@@ -321,6 +334,13 @@ export interface SessionAnalysis {
    * trade-off `testRuns` already makes. Available in aggregate mode.
    */
   testFailStreak: number;
+  /**
+   * File edits (`Write`, `Edit`, …) made between the runs of that longest streak.
+   * What tells an edit-test loop from the same tests being run again unchanged.
+   * On the main chain a subagent's edits count too; an edit made through the
+   * shell is not seen. Ties go to the streak with more edits.
+   */
+  testStreakEdits: number;
   /**
    * Redundant `Read` invocations: per chain, reads of the same `file_path`
    * beyond the SECOND — re-reading a file once is often legitimate (it changed
@@ -754,6 +774,8 @@ interface PendingTool {
   bashFamily?: string;
   /** Whether this Bash call looked like a test run — for deferred `testFailures`. */
   isTest?: boolean;
+  /** File edits seen on the chain when this test was issued. */
+  editsBefore?: number;
   /** `turnCount` when the call was issued — a late result must not seed the
    * next turn's fail streak (works in aggregate mode, unlike `turn`). */
   turnNo: number;
@@ -790,23 +812,23 @@ class SessionAnalyzer {
   private readonly turns: Turn[] = [];
   private readonly gitBranches = new Set<string>();
   private readonly versions = new Set<string>();
-  private readonly models: Record<string, ModelUsage> = {};
+  private readonly models: Record<string, ModelUsage> = emptyRecord();
   private readonly pricingGaps = new Map<string, PricingGap>();
-  private readonly tools: Record<string, number> = {};
-  private readonly toolErrors: Record<string, number> = {};
-  private readonly skills: Record<string, number> = {};
-  private readonly skillErrors: Record<string, number> = {};
-  private readonly slashCommands: Record<string, number> = {};
-  private readonly skillTurnCosts: Record<string, SkillTurnCost> = {};
+  private readonly tools: Record<string, number> = emptyRecord();
+  private readonly toolErrors: Record<string, number> = emptyRecord();
+  private readonly skills: Record<string, number> = emptyRecord();
+  private readonly skillErrors: Record<string, number> = emptyRecord();
+  private readonly slashCommands: Record<string, number> = emptyRecord();
+  private readonly skillTurnCosts: Record<string, SkillTurnCost> = emptyRecord();
   private readonly subagents = new Set<string>();
   private readonly filesTouched = new Set<string>();
-  private readonly stopReasons: Record<string, number> = {};
-  private readonly permissionModes: Record<string, number> = {};
-  private readonly bashCommands: Record<string, number> = {};
-  private readonly bashErrors: Record<string, number> = {};
-  private readonly commandHeads: Record<string, number> = {};
-  private readonly commandHeadErrors: Record<string, number> = {};
-  private readonly retriesByTool: Record<string, number> = {};
+  private readonly stopReasons: Record<string, number> = emptyRecord();
+  private readonly permissionModes: Record<string, number> = emptyRecord();
+  private readonly bashCommands: Record<string, number> = emptyRecord();
+  private readonly bashErrors: Record<string, number> = emptyRecord();
+  private readonly commandHeads: Record<string, number> = emptyRecord();
+  private readonly commandHeadErrors: Record<string, number> = emptyRecord();
+  private readonly retriesByTool: Record<string, number> = emptyRecord();
   private readonly turnDepths: number[] = [];
   private readonly compactions: Compaction[] = [];
   private readonly usageHours = new Map<string, OpenHourUsage>();
@@ -835,6 +857,7 @@ class SessionAnalyzer {
   private pendingBoundarySidechain: boolean | undefined;
   private title?: string;
   private customTitle?: string;
+  private promptTitle?: string;
   private sessionId?: string;
   private projectPath?: string;
   private startTime?: string;
@@ -852,6 +875,7 @@ class SessionAnalyzer {
   private testRuns = 0;
   private testFailures = 0;
   private retries = 0;
+  private testRetries = 0;
   private sidechainApiCalls = 0;
   private sidechainCost = 0;
   private promptChars = 0;
@@ -886,7 +910,10 @@ class SessionAnalyzer {
   // non-test calls in between leave it alone (the loop's edits sit between the
   // failures). Reset at each new turn, like the retry cursors below.
   private testFailStreak = 0;
-  private readonly testStreakByChain = new Map<string, number>();
+  private testStreakEdits = 0;
+  /** `editsFrom`: file edits seen on the chain when the streak's first run started. */
+  private readonly testStreakByChain = new Map<string, { runs: number; editsFrom: number }>();
+  private readonly editsByChain = new Map<string, number>();
 
   // Redundant reads: per chain+file read counts (never reset — re-reading
   // across turns is the cost pattern), plus session-wide per-file totals to
@@ -1067,11 +1094,19 @@ class SessionAnalyzer {
     // passing one breaks it; non-test results never touch it.
     if (p.isTest && p.turnNo === this.turnCount) {
       if (isError) {
-        const streak = (this.testStreakByChain.get(p.chain) ?? 0) + 1;
+        const editsNow = p.editsBefore ?? 0;
+        const streak = this.testStreakByChain.get(p.chain) ?? { runs: 0, editsFrom: editsNow };
+        streak.runs += 1;
         this.testStreakByChain.set(p.chain, streak);
-        if (streak > this.testFailStreak) this.testFailStreak = streak;
+        const edits = Math.max(0, editsNow - streak.editsFrom);
+        if (streak.runs > this.testFailStreak) {
+          this.testFailStreak = streak.runs;
+          this.testStreakEdits = edits;
+        } else if (streak.runs === this.testFailStreak) {
+          this.testStreakEdits = Math.max(this.testStreakEdits, edits);
+        }
       } else {
-        this.testStreakByChain.set(p.chain, 0);
+        this.testStreakByChain.delete(p.chain);
       }
     }
     if (this.detail && p.step) {
@@ -1184,6 +1219,7 @@ class SessionAnalyzer {
         }
       }
       if (isRealPrompt(event)) {
+        this.promptTitle ??= promptTitle(event);
         const command = slashCommandName(event);
         if (command) this.slashCommands[command] = (this.slashCommands[command] ?? 0) + 1;
         const prompt = promptPreview(content);
@@ -1216,8 +1252,9 @@ class SessionAnalyzer {
             mainApiCalls: 0,
             tokens: zeroTokens(),
             cost: zeroCost(),
-            toolCounts: {},
+            toolCounts: emptyRecord(),
             retries: 0,
+            testRetries: 0,
             testFailures: 0,
             redundantReads: 0,
           };
@@ -1329,6 +1366,11 @@ class SessionAnalyzer {
           this.retries += 1;
           this.retriesByTool[tu.name] = (this.retriesByTool[tu.name] ?? 0) + 1;
           if (this.current) this.current.retries += 1;
+          const cmd = tu.name === "Bash" ? stringField(tu.input, "command") : undefined;
+          if (cmd && isTestCommand(cmd)) {
+            this.testRetries += 1;
+            if (this.current) this.current.testRetries += 1;
+          }
         }
       }
       this.prevToolByChain.set(chain, cursor);
@@ -1359,6 +1401,8 @@ class SessionAnalyzer {
         // NotebookEdit names its target differently from the other edit tools.
         const fp = stringField(tu.input, "file_path") ?? stringField(tu.input, "notebook_path");
         if (fp) this.filesTouched.add(fp);
+        this.editsByChain.set(chain, (this.editsByChain.get(chain) ?? 0) + 1);
+        if (chain !== "") this.editsByChain.set("", (this.editsByChain.get("") ?? 0) + 1);
       }
 
       // Redundant reads: keyed by chain + file_path only, so a re-read with a
@@ -1425,6 +1469,7 @@ class SessionAnalyzer {
         skillName,
         bashFamily,
         isTest,
+        ...(isTest ? { editsBefore: this.editsByChain.get(chain) ?? 0 } : {}),
         turnNo: this.turnCount,
         heads,
         step,
@@ -1546,6 +1591,7 @@ class SessionAnalyzer {
     hour.apiCalls += 1;
     hour.tokens = addTokens(hour.tokens, tokens);
     hour.cost = addCost(hour.cost, cost);
+    hour.maxPrompt = Math.max(hour.maxPrompt, promptTokens(tokens));
     if (isSidechain) {
       hour.sidechainApiCalls += 1;
       hour.sidechainCost += cost.total;
@@ -1562,8 +1608,7 @@ class SessionAnalyzer {
     // counts toward the skills that turn invoked.
     this.currentTurnCost += cost.total;
     if (model) {
-      // `hasOwn`: a model named like an Object member must not find it.
-      let mu = Object.hasOwn(this.models, model) ? this.models[model] : undefined;
+      let mu = this.models[model];
       if (!mu) {
         mu = { apiCalls: 0, tokens: zeroTokens(), cost: zeroCost() };
         const limit = resolved?.pricing.maxInputTokens;
@@ -1616,6 +1661,7 @@ class SessionAnalyzer {
         sidechainApiCalls: 0,
         sidechainCost: 0,
         cacheWaste: 0,
+        maxPrompt: 0,
         rewriteWriteCost: 0,
       };
       this.usageHours.set(key, usage);
@@ -1680,6 +1726,7 @@ class SessionAnalyzer {
         into.sidechainApiCalls += u.sidechainApiCalls;
         into.sidechainCost += u.sidechainCost;
         into.cacheWaste += u.cacheWaste;
+        into.maxPrompt = Math.max(into.maxPrompt, u.maxPrompt);
         into.rewriteWriteCost += u.rewriteWriteCost;
       }
     }
@@ -1832,7 +1879,10 @@ class SessionAnalyzer {
     };
     return {
       sessionId: this.sessionId,
-      title: this.customTitle ?? this.title,
+      // One clean line, as every surface shows it: a search for the words on
+      // screen must find it.
+      title:
+        singleLine(this.customTitle ?? this.title ?? this.promptTitle ?? "").trim() || undefined,
       projectPath: this.projectPath,
       gitBranches: [...this.gitBranches],
       versions: [...this.versions],
@@ -1867,7 +1917,9 @@ class SessionAnalyzer {
       testFailures: this.testFailures,
       retries: this.retries,
       retriesByTool: this.retriesByTool,
+      testRetries: this.testRetries,
       testFailStreak: this.testFailStreak,
+      testStreakEdits: this.testStreakEdits,
       redundantReads: this.redundantReads,
       rereadFiles,
       rereadCounts: Object.fromEntries(

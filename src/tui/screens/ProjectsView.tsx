@@ -74,9 +74,11 @@ export function ProjectsView({
   // props. Keyed on the stable projectId string (not the row object) so a
   // future parent that recreates project rows can't defeat the memo.
   const highlightedId = highlighted?.projectId;
+  // `projects` changes identity only when the index is read again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   const previewStats = useMemo(
     () => (highlightedId ? projectPreviewStats(db, highlightedId) : undefined),
-    [db, highlightedId],
+    [db, highlightedId, projects],
   );
   // Master rows are a lean index (cost + name); full stats live in the preview.
   const nameW = Math.max(10, masterRowWidth(columns) - 12);
@@ -92,6 +94,7 @@ export function ProjectsView({
           onSelect={onOpen}
           onBack={onBack}
           onHighlight={setHighlighted}
+          itemKey={(p) => p.projectId}
           sortLabel={sort.label}
           onCycleSort={sort.cycle}
           onReverseSort={sort.reverse}

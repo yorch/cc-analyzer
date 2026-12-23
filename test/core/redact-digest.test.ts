@@ -88,6 +88,7 @@ function everyRule(db: ReturnType<typeof openDb>): PortfolioSignals {
   ] as PortfolioSignals["whatIf"]["rows"];
   s.rollup.retries = {
     total: 90,
+    testReruns: 0,
     sessions: 9,
     byTool: [{ tool: "mcp__PRIV-server__PRIV-lookup", retries: 90, sessions: 9 }],
   };
@@ -112,6 +113,7 @@ function everyRule(db: ReturnType<typeof openDb>): PortfolioSignals {
   };
   s.rollup.tests = { runs: 50, failures: 40, sessions: 10, failureRate: 0.8 };
   s.rollup.thrash = {
+    editTestSessions: 0,
     testThrashSessions: 9,
     worstTestFailStreak: 9,
     redundantReads: 900,
@@ -186,7 +188,7 @@ test("a name reads the same everywhere in one digest", () => {
   ]);
   expect(d.insights.find((f) => f.code === "cache-waste-heavy")?.projectAlias).toBe("Project 2");
   const md = buildDigestMarkdown(d);
-  expect(md).toContain("| Project 1 | $12.00 | 1 | +$12.00 (new) | Root 1 |");
+  expect(md).toContain("| Project 1 | $12.00 | 1 | +$12.00 (none the week before) | Root 1 |");
   expect(md).toContain("| skill-1 | 2 | 2 | $3.00 |");
 });
 
@@ -213,6 +215,14 @@ test("a string field added later is redacted by default, and the input is untouc
   expect(text).toContain('"owner":"[redacted]"');
   expect(text).toContain('"model":"model-1"');
   expect(digest).toEqual(before);
+});
+
+test("an empty redacted week still names the newest week, and keeps its command redacted", () => {
+  const d = buildRedactedDigest(seeded(), pricing, { ...OPTS, week: "2020-01-06" });
+  expect(d.newestDay).toBe(WEEK);
+  for (const render of [buildDigestMarkdown, renderWeeklyDigest]) {
+    expect(render(d)).toContain(`cc-analyzer report --week ${WEEK} --redact`);
+  }
 });
 
 test("both forms say what they hold, also for a week without sessions", () => {

@@ -20,8 +20,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -31,16 +33,19 @@ import { sessionSourceAt, sessionTree } from "./discover.ts";
 import {
   BUNDLE_ENTRIES,
   FINDER_FILE,
+  isSessionReport,
   MANIFEST,
   MODEL_CSV_HEADERS,
   prepareTarget,
   SESSION_CSV_HEADERS,
   sha256,
   TURN_CSV_HEADERS,
+  UTF8_BOM,
 } from "./export-target.ts";
 import { type ParseResult, parseSessionTree } from "./parser.ts";
 import { getCostBasis } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
+import { projectDisplayName } from "./project-labels.ts";
 import { sessionRowById } from "./queries.ts";
 import {
   type ModelNames,
@@ -104,6 +109,26 @@ export function writePrivateFile(path: string, content: string): void {
   writeFileSync(path, content, { encoding: "utf-8", mode: 0o600 });
 }
 
+/**
+ * Write a single report to a path the user named. Like `exportBundle`, it never
+ * lands on something else: an existing file is refused, and `force` replaces only
+ * an earlier report. What holds nothing to lose (an empty `mktemp` file,
+ * `/dev/stdout`) is written as before.
+ */
+export function writeReportFile(path: string, content: string, force: boolean): void {
+  const existing = statSync(path, { throwIfNoEntry: false });
+  if (existing?.isFile() && existing.size > 0) {
+    if (!force)
+      throw new Error("it already exists. Choose another --out, or pass --force to replace it");
+    if (!isSessionReport(readFileSync(path, "utf-8")))
+      throw new Error(
+        "it is not an earlier cc-analyzer report, and --force only replaces one. " +
+          "Nothing was changed. Choose another --out",
+      );
+  }
+  writePrivateFile(path, content);
+}
+
 const PLAIN_NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** RFC 4180 quoting plus spreadsheet formula-injection protection. */
@@ -116,10 +141,15 @@ export function csvEscape(v: unknown): string {
   return s;
 }
 
+/** With a byte order mark: without one Excel reads the file in the computer's
+ *  legacy encoding, and every accent and emoji in a title comes out garbled. */
 export function csvText(headers: string[], rows: string[][]): string {
   const lines = [headers, ...rows].map((r) => r.map(csvEscape).join(","));
-  return `${lines.join("\n")}\n`;
+  return `${UTF8_BOM}${lines.join("\n")}\n`;
 }
+
+/** Dollars to a millionth: summing floats leaves noise like 0.21897450000000002. */
+const csvUsd = (usd: number | null): string => (usd === null ? "" : String(+usd.toFixed(6)));
 
 /** Writes one new file of a bundle and records it for the manifest. */
 type WriteFile = (path: string, content: string) => void;
@@ -133,7 +163,7 @@ const redactVal = (v: string, redact: boolean, placeholder = REDACTED): string =
 // ---------------------------------------------------------------------------
 
 /** Whether a session reference was typed as a file path rather than an id. */
-function isSessionPath(ref: string): boolean {
+export function isSessionPath(ref: string): boolean {
   return ref.includes("/") || ref.endsWith(".jsonl") || isAbsolute(ref);
 }
 
@@ -333,7 +363,8 @@ function writePortfolioJson(
 // Sessions CSV
 // ---------------------------------------------------------------------------
 
-function sessionsCsv(rows: SessionRow[], redact: boolean): string {
+function sessionsCsv(rows: SessionRow[], models?: ModelNames): string {
+  const redact = models !== undefined;
   const outRows = rows.map((r) => [
     r.session_id ?? "",
     redactVal(r.project_id, redact),
@@ -352,10 +383,10 @@ function sessionsCsv(rows: SessionRow[], redact: boolean): string {
     String(r.cache_read ?? ""),
     String(r.cache_write_5m ?? ""),
     String(r.cache_write_1h ?? ""),
-    String(r.cost_total ?? ""),
+    csvUsd(r.cost_total),
     String(r.cost_estimated ?? ""),
     String(r.sidechain_calls ?? ""),
-    String(r.sidechain_cost ?? ""),
+    csvUsd(r.sidechain_cost),
     String(r.web_searches ?? ""),
     String(r.web_fetches ?? ""),
     String(r.compactions ?? ""),
@@ -365,6 +396,10 @@ function sessionsCsv(rows: SessionRow[], redact: boolean): string {
     String(r.interruption_turns ?? ""),
     redact ? "[redacted]" : (r.models_json ?? ""),
     redact ? "[redacted]" : (r.tools_json ?? ""),
+    // The readable form of the JSON in `models`.
+    Object.keys(parseJson<Record<string, unknown>>(r.models_json, {}))
+      .map((m) => (models ? redactModel(m, models) : m))
+      .join("; "),
   ]);
   return csvText(SESSION_CSV_HEADERS, outRows);
 }
@@ -426,11 +461,15 @@ function turnCsvRows(a: SessionAnalysis, idHint: string, redact: boolean): strin
     a.sessionId ?? idHint,
     String(t.index),
     redactVal(t.prompt.slice(0, 500), redact),
-    String(t.cost.total),
+    csvUsd(t.cost.total),
     String(t.apiCalls.length),
     String(Object.values(t.toolCounts).reduce((s, n) => s + n, 0)),
     String(t.tokens.inputTokens),
     String(t.tokens.outputTokens),
+    // `turn_index` counts from 0; every report and page numbers turns from 1.
+    String(t.index + 1),
+    t.startTime ?? "",
+    redactVal(a.projectPath ?? "", redact),
   ]);
 }
 
@@ -439,7 +478,7 @@ function modelCsvRows(a: SessionAnalysis, idHint: string, models?: ModelNames): 
     a.sessionId ?? idHint,
     models ? redactModel(model, models) : model,
     String(usage.apiCalls),
-    String(usage.cost.total),
+    csvUsd(usage.cost.total),
     String(usage.tokens.inputTokens),
     String(usage.tokens.outputTokens),
     String(usage.tokens.cacheReadTokens),
@@ -568,6 +607,33 @@ export interface ExportResult {
   sessions: number;
   skipped: number;
   formats: ExportFormat[];
+}
+
+export type ExportPrivacy = "full" | "redacted" | "both";
+
+/**
+ * The name of an export nobody named: what it covers, and whether it can be
+ * shared. The CLI's default folder and the web download both use it. Only a full
+ * export says which project it is, since that name is what redaction hides.
+ */
+export function exportName(db: Database, scope: ExportScope, privacy: ExportPrivacy): string {
+  let ref = "";
+  if (scope.kind === "session") {
+    const base = basename(scope.idOrPath).replace(/\.jsonl$/, "");
+    // A session's own id survives redaction; any other file name is private.
+    if (privacy !== "redacted" || /^[\da-f]{8}-/i.test(base)) ref = base.slice(0, 8);
+  } else if (scope.kind === "project" && privacy !== "redacted") {
+    const row = db
+      .query(
+        "SELECT MAX(project_alias) AS alias, MAX(project_path) AS path FROM sessions WHERE project_id = ?",
+      )
+      .get(scope.projectId) as { alias: string | null; path: string | null } | null;
+    ref = projectDisplayName(row?.path, scope.projectId, row?.alias);
+    ref = ref.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+  }
+  // Nothing readable is left of a name without Latin letters or digits.
+  const part = /[a-z\d]/i.test(ref) ? `-${sanitizeFilename(ref).slice(0, 40)}` : "";
+  return `cc-analyzer-export-${scope.kind}${part}-${privacy}-${localDayOfMs(Date.now())}`;
 }
 
 /** The folder and zip an export writes. `--zip --out x.zip` names the archive,
@@ -721,7 +787,7 @@ export async function exportBundle(
     if (opts.formats.has("csv")) {
       const csvDir = join(base, "csv");
       ensureDir(csvDir);
-      write(join(csvDir, "sessions.csv"), sessionsCsv(effectiveRows, redact));
+      write(join(csvDir, "sessions.csv"), sessionsCsv(effectiveRows, models));
     }
 
     // detailed artifacts (per-session json/md/html + turns/models csv)

@@ -1,4 +1,12 @@
-import { type MouseEvent, memo, type PointerEvent, useMemo, useState } from "react";
+import {
+  type MouseEvent,
+  memo,
+  type PointerEvent,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { EmptyNotice } from "./AsyncNotice.tsx";
 import { pct, type SessionAnalysis, shareOf, type Turn } from "./api.ts";
 import {
@@ -11,9 +19,16 @@ import {
 } from "./chart-hover.tsx";
 import { nextTip, type Tip, type TipEvent } from "./chart-pin.ts";
 import { maxOf, minOf } from "./extent.ts";
-import { duration, usd } from "./format.ts";
+import { count, duration, usd } from "./format.ts";
 import { type LaneDot, mergeLaneDots } from "./timeline-dots.ts";
-import { CHART_TEXT_PX, CHART_W, ChartData, chartBox, useChartFrame } from "./trend-charts.tsx";
+import {
+  CHART_TEXT_PX,
+  CHART_W,
+  ChartData,
+  chartBox,
+  type DataColumn,
+  useChartFrame,
+} from "./trend-charts.tsx";
 import { useWindowed } from "./useWindowed.tsx";
 
 interface TimedTurn {
@@ -84,15 +99,22 @@ const TimelineMarks = memo(function TimelineMarks({
   });
 });
 
-/** Where the pointer is: a lane, maybe a dot on it, and the tooltip's anchor in
- *  pixels of the box around the scroller. */
+/** Where the pointer is: a lane, maybe a dot on it, and that point in pixels of
+ *  the scrolled content. */
 interface TimelineHover {
   lane: number;
   dot: LaneDot | null;
-  left: number;
-  boxWidth: number;
-  y: { top: number } | { bottom: number };
+  x: number;
+  y: number;
 }
+
+/** What marks a lane red. Deliberately the user-intervention subset, not the full
+ *  `turnFlags` thrash predicate: a red lane means "the human stepped in here"; tool
+ *  errors already mark their own call dots. */
+const laneFlags = (turn: Turn): string[] => [
+  ...(turn.interrupted ? ["interrupted"] : []),
+  ...(turn.correction ? ["correction prompt"] : []),
+];
 
 const sameTarget = (a: TimelineHover, b: TimelineHover) =>
   a.lane === b.lane && a.dot?.x === b.dot?.x;
@@ -135,13 +157,7 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
       startMs,
       x: x(startMs),
       width: Math.max(x(endMs) - x(startMs), 2 * scale),
-      // Deliberately the user-intervention subset, not the full `turnFlags`
-      // thrash predicate: a red lane means "the human stepped in here"; tool
-      // errors already mark their own call dots.
-      flags: [
-        ...(turn.interrupted ? ["interrupted"] : []),
-        ...(turn.correction ? ["correction prompt"] : []),
-      ],
+      flags: laneFlags(turn),
       dots: mergeLaneDots(
         calls.map(({ ms, hasError, ci }) => {
           const call = turn.apiCalls[ci] as Turn["apiCalls"][number];
@@ -158,11 +174,26 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
       ),
     }));
   }, [shown, t0, span, left, scale]);
-  const labels = useMemo(
-    () => shown.map((t) => `#${t.turn.index + 1} · +${duration(t.startMs - t0)}`),
-    [shown, t0],
+  const columns = useMemo<DataColumn<TimedTurn>[]>(
+    () => [
+      { heading: "Turn", cell: (t) => `#${t.turn.index + 1}` },
+      { heading: "Starts", cell: (t) => `+${duration(t.startMs - t0)}` },
+      { heading: "Lasts", cell: (t) => duration(t.endMs - t.startMs) },
+      { heading: "Cost", cell: (t) => usd(t.turn.cost.total) },
+      { heading: "Calls", cell: (t) => count(t.turn.apiCalls.length) },
+      {
+        heading: "By subagents",
+        cell: (t) => count(t.turn.apiCalls.filter((c) => c.isSidechain).length),
+      },
+      {
+        heading: "With a tool error",
+        cell: (t) => count(t.calls.filter((c) => c.hasError).length),
+      },
+      { heading: "You stepped in", text: true, cell: (t) => laneFlags(t.turn).join(", ") },
+      { heading: "Prompt", text: true, cell: (t) => t.turn.prompt.slice(0, 80) },
+    ],
+    [t0],
   );
-  const values = useMemo(() => shown.map((t) => t.turn.cost.total), [shown]);
   const [hover, setHover] = useState<Tip<TimelineHover> | null>(null);
   const pinned = hover?.pinned === true;
   // The tooltip tracks the pointer, so a move within one point still updates.
@@ -171,6 +202,8 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
   const clear = () => apply({ type: "dismiss" });
   useEscape(hover !== null, clear);
   useOutsideClick(pinned, setHover, clear);
+  const scroller = useRef<HTMLElement>(null);
+  const [, moved] = useReducer((n: number) => n + 1, 0);
 
   if (timed.length === 0) return <EmptyNotice>No timed turns in this session.</EmptyNotice>;
 
@@ -178,8 +211,7 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
   const H = heightPx * scale;
   const locate = (e: MouseEvent<SVGSVGElement>): TimelineHover | undefined => {
     const svg = e.currentTarget.getBoundingClientRect();
-    const box = e.currentTarget.closest(".chart-wrap")?.getBoundingClientRect();
-    if (!box || svg.width === 0) return;
+    if (svg.width === 0) return;
     const i = Math.floor((e.clientY - svg.top - PAD_PX) / LANE_PX);
     const lane = lanes[i];
     if (!lane) return;
@@ -189,14 +221,23 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
       const reach = Math.abs(d.x - px);
       if (reach <= DOT_REACH_PX * scale && (!dot || reach < Math.abs(dot.x - px))) dot = d;
     }
-    const top = e.clientY - box.top;
-    return {
-      lane: i,
-      dot,
-      left: e.clientX - box.left,
-      boxWidth: box.width,
-      y: top < box.height / 2 ? { top: top + LANE_PX } : { bottom: box.height - top + LANE_PX },
-    };
+    return { lane: i, dot, x: e.clientX - svg.left, y: e.clientY - svg.top };
+  };
+  /** The tooltip's place over the scroll box, or null while its lane is scrolled
+   *  out of sight. Read off the box on every render, so a pinned tooltip moves
+   *  with its lane. */
+  const anchor = () => {
+    const el = scroller.current;
+    const svg = el?.querySelector("svg");
+    if (!el || !svg || !hover) return null;
+    const box = el.getBoundingClientRect();
+    const drawn = svg.getBoundingClientRect();
+    const left = drawn.left - box.left + hover.x;
+    const top = drawn.top - box.top + hover.y;
+    if (top < 0 || top > box.height || left < 0 || left > box.width) return null;
+    const y =
+      top < box.height / 2 ? { top: top + LANE_PX } : { bottom: box.height - top + LANE_PX };
+    return { left, width: box.width, y };
   };
   const move = (e: PointerEvent<SVGSVGElement>) => {
     const at = locate(e);
@@ -213,6 +254,7 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
     },
   };
   const lane = hover ? lanes[hover.lane] : undefined;
+  const at = anchor();
   const overflows = heightPx > VIEWPORT_PX;
   return (
     <section>
@@ -245,11 +287,12 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
       </div>
       <div className="chart-wrap">
         <section
+          ref={scroller}
           className="timelinewrap"
           aria-label="Session timeline, scrollable"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: a scroll container has to be focusable to be scrolled from the keyboard
           tabIndex={0}
-          onScroll={clear}
+          onScroll={pinned ? moved : clear}
         >
           <svg
             ref={ref}
@@ -273,8 +316,8 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
             <TimelineMarks lanes={lanes} scale={scale} />
           </svg>
         </section>
-        {lane && hover && (
-          <ChartTip x={hover.left} width={hover.boxWidth} y={hover.y} pinned={pinned}>
+        {lane && hover && at && (
+          <ChartTip x={at.left} width={at.width} y={at.y} pinned={pinned}>
             <TipHead>
               turn #{lane.turn.index + 1} · +{duration(lane.startMs - t0)}
             </TipHead>
@@ -309,13 +352,7 @@ export function SessionTimeline({ a }: { a: SessionAnalysis }) {
         {overflows && <span>↕ scroll for all {shown.length} turns</span>}
         <span>{duration(span)}</span>
       </div>
-      <ChartData
-        labelHeading="Turn"
-        valueHeading="Cost"
-        labels={labels}
-        values={values}
-        format={usd}
-      />
+      <ChartData name="timeline" rows={shown} columns={columns} />
       {more}
     </section>
   );

@@ -2,24 +2,29 @@ import { labelProjects, projectDisplayName } from "../../../src/core/project-lab
 import {
   EmptyNotice,
   ErrorNotice,
+  GoneNotice,
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   api,
   type CostDistribution,
   errorText,
   type HotFileRow,
   type IndexedSession,
+  matchesQuery,
   SIGNAL_INFO,
   type ToolUsageRow,
   type TurnDepthStats,
 } from "../api.ts";
 import { ExportMenu } from "../ExportMenu.tsx";
 import { signalHref } from "../evidence-link.ts";
-import { plural, relTime, tokens, usd } from "../format.ts";
+import { plural, relTime, shortPath, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
+import { useCostWords } from "../live-store.ts";
 import { PathText } from "../PathText.tsx";
+import { tabTitle } from "../page-title.ts";
 import { rootText } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
@@ -27,6 +32,7 @@ import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { BurnPanel, ModelMix, ScatterPanel } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 import { ViewPanel, ViewTabs } from "../ViewTabs.tsx";
@@ -65,7 +71,7 @@ export function Project({ id }: { id: string }) {
   const projects = useProjects();
   // Three independent fetches: the sessions list gates the page, while the
   // (slower) trends and hot-file queries fill their own panels when they land.
-  const { data, error, errorCause, loading, retry } = useAsync(
+  const { data, error, errorCause, staleCause, loading, retry } = useAsync(
     (signal) => api.sessions(id, signal),
     [id],
   );
@@ -76,12 +82,17 @@ export function Project({ id }: { id: string }) {
   const allSessions = data ?? [];
   const hotFiles = filesState.data ?? [];
   const trends = trendsState.data;
-  const q = query.toLowerCase();
+  const words = useCostWords();
+  const project = projects.data?.find((p) => p.projectId === id);
+  const name = projectDisplayName(project?.projectPath, id, project?.projectAlias);
+  usePageTitle(shortPath(name), tabTitle(view), "Project");
+  const q = query.trim();
   const filtered = q
-    ? allSessions.filter((s) => `${s.title ?? ""} ${s.sessionId ?? ""}`.toLowerCase().includes(q))
+    ? allSessions.filter((s) => matchesQuery(q, `${s.title ?? ""} ${s.sessionId ?? ""}`))
     : allSessions;
   const sort = useSort(filtered, SESSION_SORT, "modified");
   const sessions = sort.sorted;
+  useFilterStatus(q, `${sessions.length} of ${plural(allSessions.length, "session")}`);
   if (loading) return <LoadingNotice>Loading project…</LoadingNotice>;
   if (error) {
     // A bare id (old bookmark, hand-typed ref) can match more than one
@@ -96,12 +107,12 @@ export function Project({ id }: { id: string }) {
         retry={retry}
         projects={projects.data}
         label="Couldn’t load this project."
+        page
       />
     );
   }
   if (!data) return null;
 
-  const project = projects.data?.find((p) => p.projectId === id);
   // Only worth naming when more than one Claude data dir is configured —
   // otherwise every project would carry the same redundant path.
   const { multiRoot } = labelProjects(
@@ -127,7 +138,7 @@ export function Project({ id }: { id: string }) {
         />
       )}
       <header className="top">
-        <h1>{projectDisplayName(project?.projectPath, id, project?.projectAlias)}</h1>
+        <h1>{name}</h1>
         <span className="muted">
           {q
             ? `${sessions.length} of ${plural(allSessions.length, "session")}`
@@ -141,6 +152,7 @@ export function Project({ id }: { id: string }) {
         </span>
         <ExportMenu projectId={id} />
       </header>
+      <GoneNotice what="project" cause={staleCause} />
 
       <ViewTabs
         id="project"
@@ -171,7 +183,9 @@ export function Project({ id }: { id: string }) {
               <section className="trend-panel">
                 <div className="trend-head">
                   <h2>Session cost distribution</h2>
-                  <span className="muted">how spend spreads across this project’s sessions</span>
+                  <span className="muted">
+                    how {words.spend} spreads across this project’s sessions
+                  </span>
                 </div>
                 <CostDist d={trends.distribution} />
               </section>
@@ -273,16 +287,16 @@ export function Project({ id }: { id: string }) {
             <>
               {trends.daily.length > 0 && (
                 <section className="trend-panel">
-                  <BurnPanel daily={trends.daily} />
+                  <BurnPanel daily={trends.daily} projectId={id} />
                 </section>
               )}
               {trends.modelMix.length > 0 && (
                 <section className="trend-panel">
                   <div className="trend-head">
                     <h2>Model mix</h2>
-                    <span className="muted">daily spend per model in this project</span>
+                    <span className="muted">daily {words.spend} per model in this project</span>
                   </div>
-                  <ModelMix rows={trends.modelMix} />
+                  <ModelMix rows={trends.modelMix} projectId={id} />
                 </section>
               )}
 
@@ -320,13 +334,14 @@ export function Project({ id }: { id: string }) {
 }
 
 function CostDist({ d }: { d: CostDistribution }) {
+  const words = useCostWords();
   if (d.sessions === 0) return <EmptyNotice>No costed sessions yet.</EmptyNotice>;
   return (
     <>
       <p className="muted">
         {plural(d.sessions, "session")} · median {usd(d.p50)} · p90 {usd(d.p90)} · max {usd(d.max)}
         {d.topDecileShare !== null &&
-          ` · top 10% of sessions carry ${(d.topDecileShare * 100).toFixed(0)}% of spend`}
+          ` · top 10% of sessions carry ${(d.topDecileShare * 100).toFixed(0)}% of ${words.spend}`}
       </p>
       <Histogram rows={d.buckets.map((b) => ({ label: b.label, count: b.count }))} />
     </>

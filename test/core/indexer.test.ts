@@ -387,17 +387,25 @@ describe("reindex · thrash (schema v12)", () => {
     await reindex(db, { pricing });
     const row = db
       .query(
-        `SELECT test_fail_streak, redundant_reads, reread_files_json FROM sessions
+        `SELECT test_fail_streak, test_streak_edits, test_retries, redundant_reads, reread_files_json FROM sessions
           WHERE session_id = 'sess-thrash'`,
       )
-      .get() as { test_fail_streak: number; redundant_reads: number; reread_files_json: string };
+      .get() as {
+      test_fail_streak: number;
+      test_streak_edits: number;
+      test_retries: number;
+      redundant_reads: number;
+      reread_files_json: string;
+    };
     expect(row.test_fail_streak).toBe(3);
+    expect([row.test_streak_edits, row.test_retries]).toEqual([1, 1]);
     expect(row.redundant_reads).toBe(2);
     expect(JSON.parse(row.reread_files_json)).toEqual(["/p/hot.md"]);
 
     // …and the columns are what the rollup folds.
     const thrash = analyticsRollup(db).thrash;
-    expect(thrash.testThrashSessions).toBe(1);
+    expect([thrash.testThrashSessions, thrash.editTestSessions]).toEqual([1, 1]);
+    expect(analyticsRollup(db).retries.testReruns).toBe(1);
     expect(thrash.worstTestFailStreak).toBe(3);
     expect(thrash.redundantReads).toBe(2);
     expect(thrash.rereadSessions).toBe(0); // 2 < the 4-redundant-read session floor

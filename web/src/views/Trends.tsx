@@ -1,4 +1,4 @@
-import { memo, type SyntheticEvent, useMemo, useState } from "react";
+import { memo, useMemo } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   ATTRIBUTION_NOTE,
@@ -18,14 +18,18 @@ import {
   weekOf,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
-import { sectionId } from "../evidence-link.ts";
+import { useCellGrid } from "../cell-grid.ts";
+import { ChartTip, TipHead, TipRow } from "../chart-hover.tsx";
+import { callDaysHref, sectionId } from "../evidence-link.ts";
 import { maxOf } from "../extent.ts";
 import { count, usd } from "../format.ts";
+import { useCostWords } from "../live-store.ts";
 import { useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import {
   BurnPanel,
   CHART_TEXT_PX,
+  ChartData,
   fmt,
   type HeatMetric,
   LineChart,
@@ -35,32 +39,20 @@ import {
   useRenderedWidth,
 } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useSectionFocus } from "../useSectionFocus.ts";
 
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // strftime %w, Monday first
 
-/** Hover tooltips (`<title>`) never fire on touch or from the keyboard, so a
- *  heat/calendar chart pairs with its data table and says so: the hint button
- *  opens the `<details>` the chart already ships. */
-function useDataTable() {
-  const [open, setOpen] = useState(false);
-  return {
-    hint: (
-      <p className="muted chart-hint">
-        Hover a cell for its value.{" "}
-        <button type="button" className="linklike" onClick={() => setOpen(true)}>
-          Show data table
-        </button>{" "}
-        for touch or keyboard.
-      </p>
-    ),
-    detailsProps: {
-      open,
-      onToggle: (e: SyntheticEvent<HTMLDetailsElement>) => setOpen(e.currentTarget.open),
-    },
-  };
-}
+const CELL_HINT =
+  "Point at or tap a cell for its value, or focus the chart and use the arrow keys.";
+const DAY_HINT =
+  "Point at a day for its value, or focus the chart and use the arrow keys. " +
+  "Tap it, or press Enter, for a link to its sessions.";
+
+/** `.heat-label`'s width; the 24 hours share the rest. */
+const HEAT_LABEL_PX = 34;
 
 const Heatmap = memo(function Heatmap({
   cells,
@@ -77,68 +69,105 @@ const Heatmap = memo(function Heatmap({
     }
   }
   const max = maxOf(grid.flat(), 1e-9);
-  const table = useDataTable();
+  const [ref, width] = useRenderedWidth<HTMLDivElement>();
+  const busiest = grid.flat().indexOf(max);
+  const {
+    cell,
+    pinned,
+    row: rowProps,
+    cellProps,
+    grid: gridProps,
+  } = useCellGrid<HTMLDivElement>({
+    id: "heat",
+    label: `Activity heatmap: ${metric}`,
+    cols: 24,
+    rowsIn: () => 7,
+    start: { col: busiest < 0 ? 0 : busiest % 24, row: busiest < 0 ? 0 : Math.floor(busiest / 24) },
+    locate: (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      const col = Math.floor(
+        ((e.clientX - box.left - HEAT_LABEL_PX) / (box.width - HEAT_LABEL_PX)) * 24,
+      );
+      const day = (e.target as Element).closest<HTMLElement>("[data-day]")?.dataset.day;
+      return day !== undefined && col >= 0 && col < 24 ? { col, row: Number(day) } : undefined;
+    },
+  });
+  const rows = grid.flatMap((row, ri) =>
+    row.flatMap((value, hour) =>
+      value > 0 ? [{ day: WEEKDAY_LABELS[ri] as string, hour, value }] : [],
+    ),
+  );
   return (
     <>
-      <div className="heatmap" aria-hidden="true">
-        <div className="heat-row heat-axis">
-          <span className="heat-label" />
-          {Array.from({ length: 24 }, (_, h) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: fixed 24-hour columns
-            <span key={h} className="heat-hour">
-              {h % 6 === 0 ? `${h}` : ""}
-            </span>
-          ))}
-        </div>
-        {grid.map((row, ri) => (
-          <div className="heat-row" key={WEEKDAY_LABELS[ri]}>
-            <span className="heat-label">{WEEKDAY_LABELS[ri]}</span>
-            {row.map((v, h) => (
-              <span
-                // biome-ignore lint/suspicious/noArrayIndexKey: fixed 24-hour columns
-                key={h}
-                // An empty hour keeps a faint presence: a fully transparent
-                // cell reads as a gap in the grid, not as "nothing happened".
-                className={v > 0 ? "heat-cell" : "heat-cell empty"}
-                style={v > 0 ? { opacity: 0.12 + 0.88 * (v / max) } : undefined}
-                title={`${WEEKDAY_LABELS[ri]} ${h}:00 — ${fmt(metric, v)}`}
-              />
+      <div className="chart-wrap">
+        <div ref={ref} className="heatmap" {...gridProps}>
+          <div className="heat-row heat-axis" aria-hidden="true">
+            <span className="heat-label" />
+            {Array.from({ length: 24 }, (_, h) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: fixed 24-hour columns
+              <span key={h} className="heat-hour">
+                {h % 6 === 0 ? `${h}` : ""}
+              </span>
             ))}
           </div>
-        ))}
-      </div>
-      {table.hint}
-      <details className="chart-data" {...table.detailsProps}>
-        <summary>View Activity Data</summary>
-        <div className="tablewrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Day</th>
-                <th>Hour</th>
-                <th className="num">{metric}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {grid
-                .flatMap((row, ri) =>
-                  row.map((value, hour) => ({ day: WEEKDAY_LABELS[ri], hour, value })),
-                )
-                .filter((entry) => entry.value > 0)
-                .map((entry) => (
-                  <tr key={`${entry.day}-${entry.hour}`}>
-                    <td>{entry.day}</td>
-                    <td>{`${entry.hour}:00`}</td>
-                    <td className="num">{fmt(metric, entry.value)}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
+          {grid.map((row, ri) => (
+            <div className="heat-row" {...rowProps} data-day={ri} key={WEEKDAY_LABELS[ri]}>
+              <span className="heat-label" aria-hidden="true">
+                {WEEKDAY_LABELS[ri]}
+              </span>
+              {row.map((v, h) => (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: fixed 24-hour columns
+                  key={h}
+                  {...cellProps(
+                    { col: h, row: ri },
+                    `${WEEKDAY_LABELS[ri]} ${h}:00, ${fmt(metric, v)}`,
+                  )}
+                  className={`heat-slot${cell?.col === h && cell.row === ri ? " at" : ""}`}
+                >
+                  {/* An empty hour keeps a faint presence: a fully transparent
+                      cell reads as a gap in the grid, not as "nothing happened". */}
+                  <span
+                    className={v > 0 ? "heat-cell" : "heat-cell empty"}
+                    style={v > 0 ? { opacity: 0.12 + 0.88 * (v / max) } : undefined}
+                  />
+                </span>
+              ))}
+            </div>
+          ))}
         </div>
-      </details>
+        {cell && (
+          <ChartTip
+            x={HEAT_LABEL_PX + ((width - HEAT_LABEL_PX) * (cell.col + 0.5)) / 24}
+            width={width}
+            y={besideRow((cell.row + 1) / 8, (cell.row + 2) / 8)}
+            pinned={pinned}
+          >
+            <TipHead>{`${WEEKDAY_LABELS[cell.row]} ${cell.col}:00`}</TipHead>
+            <TipRow label={metric} value={fmt(metric, grid[cell.row]?.[cell.col] ?? 0)} />
+          </ChartTip>
+        )}
+      </div>
+      <p className="muted chart-hint">{CELL_HINT}</p>
+      <ChartData
+        name="activity heatmap"
+        rows={rows}
+        columns={[
+          { heading: "Day", text: true, cell: (r) => r.day },
+          { heading: "Hour", cell: (r) => `${r.hour}:00` },
+          { heading: metric, cell: (r) => fmt(metric, r.value) },
+        ]}
+      />
     </>
   );
 });
+
+/** Puts a cell's tooltip under its row, or above it in the lower half. `top` and
+ *  `bottom` are the row's edges as shares of the chart's height. */
+const besideRow = (top: number, bottom: number): { top: string } | { bottom: string } =>
+  bottom <= 0.6
+    ? { top: `calc(${bottom * 100}% + 4px)` }
+    : { bottom: `calc(${(1 - top) * 100}% + 4px)` };
 
 /* ——— Contribution calendar ——————————————————————————————————————————— */
 
@@ -162,6 +191,10 @@ const MONTH_LABELS = [
 /** The four filled steps of the calendar's intensity ramp, least to most. */
 const CAL_LEGEND_STEPS = [0.4, 0.6, 0.8, 1];
 
+const dayHref = (day: string) => callDaysHref({ start: day, end: day });
+
+const DayLink = ({ day }: { day: string }) => <a href={dayHref(day)}>{day}</a>;
+
 const Calendar = memo(function Calendar({
   daily,
   metric,
@@ -169,7 +202,6 @@ const Calendar = memo(function Calendar({
   daily: DayRow[];
   metric: HeatMetric;
 }) {
-  const table = useDataTable();
   const grid = calendarWeeks(
     daily.map((d) => ({ day: d.day, v: metric === "cost" ? d.cost : d.sessions })),
     CAL_WEEKS,
@@ -178,9 +210,32 @@ const Calendar = memo(function Calendar({
   const gap = 2;
   const W = Math.max(grid.weeks.length, 1) * (cell + gap);
   const { ref, scale } = useChartFrame(0, W);
-  if (grid.weeks.length === 0) return <EmptyNotice>No dated sessions in the index.</EmptyNotice>;
+  const pitch = cell + gap;
   const top = CAL_MONTH_ROW_PX * scale;
-  const H = 7 * (cell + gap) + top;
+  const H = 7 * pitch + top;
+  const newest = grid.weeks.length - 1;
+  const {
+    cell: at,
+    pinned,
+    row: rowProps,
+    cellProps,
+    grid: gridProps,
+  } = useCellGrid<SVGSVGElement>({
+    id: "cal",
+    label: `Calendar heatmap of ${metric} over the last ${CAL_WEEKS} weeks`,
+    cols: grid.weeks.length,
+    rowsIn: (col) => grid.weeks[col]?.length ?? 0,
+    start: { col: Math.max(newest, 0), row: Math.max((grid.weeks[newest]?.length ?? 1) - 1, 0) },
+    locate: (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      if (box.width === 0) return undefined;
+      const col = Math.floor((((e.clientX - box.left) / box.width) * W) / pitch);
+      const row = Math.floor((((e.clientY - box.top) / box.height) * H - top) / pitch);
+      return grid.weeks[col]?.[row] ? { col, row } : undefined;
+    },
+  });
+  const shown = at ? grid.weeks[at.col]?.[at.row] : undefined;
+  if (grid.weeks.length === 0) return <EmptyNotice>No dated sessions in the index.</EmptyNotice>;
   // One label per column that opens a new month. The month is read off the day
   // string, never through a Date: parsing "YYYY-MM-DD" is UTC, and formatting
   // it locally would shift the 1st into the previous month west of Greenwich.
@@ -208,44 +263,67 @@ const Calendar = memo(function Calendar({
   }
   return (
     <>
-      <svg
-        ref={ref}
-        className="calendar"
-        viewBox={`0 0 ${W} ${H}`}
-        role="img"
-        aria-label={`Calendar heatmap of ${metric} over the last ${CAL_WEEKS} weeks`}
-      >
-        <title>Daily activity calendar</title>
-        {monthLabels.map((m) => (
-          <text
-            key={m.key}
-            className="cal-month"
-            x={m.x}
-            y={11 * scale}
-            style={{ fontSize: CHART_TEXT_PX * scale }}
-          >
-            {m.label}
-          </text>
-        ))}
-        {grid.weeks.map((col, wi) =>
-          col.map((c, ri) => (
+      <div className="chart-wrap">
+        {/* biome-ignore lint/a11y/noSvgWithoutTitle: named by the grid props */}
+        <svg ref={ref} className="calendar" viewBox={`0 0 ${W} ${H}`} {...gridProps}>
+          {monthLabels.map((m) => (
+            // biome-ignore lint/a11y/noAriaHiddenOnFocusable: SVG text takes no focus
+            <text
+              key={m.key}
+              aria-hidden="true"
+              className="cal-month"
+              x={m.x}
+              y={11 * scale}
+              style={{ fontSize: CHART_TEXT_PX * scale }}
+            >
+              {m.label}
+            </text>
+          ))}
+          {grid.weeks.map((col, wi) => (
+            <g key={col[0]?.day} {...rowProps}>
+              {col.map((c, ri) => (
+                <rect
+                  key={c.day}
+                  {...cellProps({ col: wi, row: ri }, `${c.day}, ${fmt(metric, c.v)}`)}
+                  x={wi * (cell + gap)}
+                  y={ri * (cell + gap) + top}
+                  width={cell}
+                  height={cell}
+                  rx={2}
+                  className={c.v > 0 ? "cal-cell on" : "cal-cell"}
+                  style={
+                    c.v > 0
+                      ? { opacity: 0.25 + 0.75 * Math.sqrt(c.v / (grid.max || 1)) }
+                      : undefined
+                  }
+                />
+              ))}
+            </g>
+          ))}
+          {at && shown && (
             <rect
-              key={c.day}
-              x={wi * (cell + gap)}
-              y={ri * (cell + gap) + top}
+              className="cal-at"
+              x={at.col * pitch}
+              y={at.row * pitch + top}
               width={cell}
               height={cell}
               rx={2}
-              className={c.v > 0 ? "cal-cell on" : "cal-cell"}
-              style={
-                c.v > 0 ? { opacity: 0.25 + 0.75 * Math.sqrt(c.v / (grid.max || 1)) } : undefined
-              }
-            >
-              <title>{`${c.day} — ${fmt(metric, c.v)}`}</title>
-            </rect>
-          )),
+            />
+          )}
+        </svg>
+        {at && shown && (
+          <ChartTip
+            x={at.col * pitch + cell / 2}
+            width={W}
+            y={besideRow((at.row * pitch + top) / H, ((at.row + 1) * pitch + top) / H)}
+            pinned={pinned}
+          >
+            <TipHead>{shown.day}</TipHead>
+            <TipRow label={metric} value={fmt(metric, shown.v)} />
+            {pinned && shown.v > 0 && <a href={dayHref(shown.day)}>show sessions →</a>}
+          </ChartTip>
         )}
-      </svg>
+      </div>
       <div className="axis">
         <span>{grid.firstDay}</span>
         <span>{grid.lastDay}</span>
@@ -259,31 +337,15 @@ const Calendar = memo(function Calendar({
         <span>more</span>
         <span className="muted">· up to {fmt(metric, grid.max)} in a day</span>
       </div>
-      {table.hint}
-      <details className="chart-data" {...table.detailsProps}>
-        <summary>View Calendar Data</summary>
-        <div className="tablewrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th className="num">{metric}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {grid.weeks
-                .flat()
-                .filter((cell) => cell.v > 0)
-                .map((cell) => (
-                  <tr key={cell.day}>
-                    <td>{cell.day}</td>
-                    <td className="num">{fmt(metric, cell.v)}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
+      <p className="muted chart-hint">{DAY_HINT}</p>
+      <ChartData
+        name="calendar"
+        rows={grid.weeks.flat().filter((day) => day.v > 0)}
+        columns={[
+          { heading: "Date", text: true, cell: (day) => <DayLink day={day.day} /> },
+          { heading: metric, cell: (day) => fmt(metric, day.v) },
+        ]}
+      />
     </>
   );
 });
@@ -325,7 +387,7 @@ const ErrorTrend = memo(function ErrorTrend({ rows }: { rows: ErrorWeekRow[] }) 
 const formatShare = (v: number): string => `${v.toFixed(1)}%`;
 
 const SidechainTrend = memo(function SidechainTrend({ rows }: { rows: SidechainDayRow[] }) {
-  const { values, labels, hasSpend } = useMemo(() => {
+  const { values, labels, hasUsage } = useMemo(() => {
     // Weekly buckets keep the share line readable on long histories.
     const byWeek = new Map<string, { side: number; total: number }>();
     for (const r of rows) {
@@ -338,7 +400,7 @@ const SidechainTrend = memo(function SidechainTrend({ rows }: { rows: SidechainD
     }
     const weeks = weeksBetween([...byWeek.keys()].sort());
     return {
-      hasSpend: [...byWeek.values()].some((w) => w.side > 0),
+      hasUsage: [...byWeek.values()].some((w) => w.side > 0),
       // A week without spend has no share: a gap, not a 0%.
       values: weeks.map((wk) => {
         const w = byWeek.get(wk);
@@ -346,11 +408,11 @@ const SidechainTrend = memo(function SidechainTrend({ rows }: { rows: SidechainD
       }),
       labels: weeks.map((wk) => {
         const w = byWeek.get(wk);
-        return `wk ${wk} (${w ? `${usd(w.side)} of ${usd(w.total)}` : "no spend"})`;
+        return `wk ${wk} (${w ? `${usd(w.side)} of ${usd(w.total)}` : "no usage"})`;
       }),
     };
   }, [rows]);
-  if (!hasSpend) return <EmptyNotice>No subagent (sidechain) spend recorded yet.</EmptyNotice>;
+  if (!hasUsage) return <EmptyNotice>No subagent (sidechain) usage recorded yet.</EmptyNotice>;
   return <LineChart values={values} labels={labels} format={formatShare} title="Subagent share" />;
 });
 
@@ -441,9 +503,9 @@ function calendarWindows(
   return { recent: sum(start, last), previous: sum(priorStart, priorEnd) };
 }
 
-/** Signed, coloured percent change — up is red because this is spend. */
+/** Signed, coloured percent change — up is red because this is money. */
 function CostDelta({ recent, previous }: { recent: number; previous: number }) {
-  if (previous <= 0) return <>no spend in the previous 30 days</>;
+  if (previous <= 0) return <>no usage in the previous 30 days</>;
   const change = ((recent - previous) / previous) * 100;
   return (
     <>
@@ -458,12 +520,14 @@ function CostDelta({ recent, previous }: { recent: number; previous: number }) {
 
 export function Trends() {
   const { data, error, loading, retry } = useAsync(() => api.trends(), []);
+  const words = useCostWords();
   useSectionFocus();
+  usePageTitle("Trends");
   const metrics = ["sessions", "cost"] as const;
   const [heatMetric, setHeatMetric] = useHashParam<HeatMetric>("heat", "sessions", metrics);
   const [calMetric, setCalMetric] = useHashParam<HeatMetric>("calendar", "cost", metrics);
   if (loading) return <LoadingNotice>Loading trends…</LoadingNotice>;
-  if (error) return <ErrorNotice error={error} retry={retry} label="Couldn’t load trends." />;
+  if (error) return <ErrorNotice error={error} retry={retry} label="Couldn’t load trends." page />;
   if (!data) return null;
   // Calendar windows, not "the last 30 rows": `daily` only carries days that
   // had sessions, so slicing rows compares 30 *active* days against however
@@ -479,7 +543,7 @@ export function Trends() {
     <>
       <header className="top">
         <h1>Trends</h1>
-        <span className="muted">spend over time and when you work</span>
+        <span className="muted">{words.spend} over time and when you work</span>
       </header>
       <p className="muted">{ATTRIBUTION_NOTE}</p>
       <section className="trend-summary" aria-labelledby="trend-summary-heading">
@@ -497,9 +561,17 @@ export function Trends() {
             }
           />
           <Card
-            label="Peak Spend Day"
+            label={`Peak ${words.Spend} Day`}
             value={peakDay ? usd(peakDay.cost) : "—"}
-            sub={peakDay?.day ?? "No dated sessions"}
+            sub={
+              peakDay ? (
+                <a href={callDaysHref({ start: peakDay.day, end: peakDay.day })}>
+                  {peakDay.day} sessions →
+                </a>
+              ) : (
+                "No dated sessions"
+              )
+            }
           />
           <Card
             label="Latest Tool Error Rate"
@@ -534,7 +606,7 @@ export function Trends() {
       <section className="trend-panel">
         <div className="trend-head">
           <h2>Model mix</h2>
-          <span className="muted">daily spend per model — watch migrations happen</span>
+          <span className="muted">daily {words.spend} per model — watch migrations happen</span>
         </div>
         <ModelMix rows={data.modelMix} />
       </section>
@@ -575,7 +647,7 @@ export function Trends() {
       <section className="trend-panel">
         <div className="trend-head">
           <h2>Subagent share</h2>
-          <span className="muted">sidechain spend as % of weekly total</span>
+          <span className="muted">sidechain {words.spend} as % of weekly total</span>
         </div>
         <SidechainTrend rows={data.sidechainDaily} />
       </section>

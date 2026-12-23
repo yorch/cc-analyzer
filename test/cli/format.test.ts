@@ -4,9 +4,11 @@ import {
   formatTokens,
   formatUSD,
   pctFloor,
+  pctParsed,
   table,
   truncate,
 } from "../../src/cli/format.ts";
+import { pctUnparsed } from "../../src/core/format-shared.ts";
 
 describe("formatTokens", () => {
   test("shows io only when there is no cache", () => {
@@ -78,6 +80,11 @@ describe("wide and hostile text", () => {
     expect(table(["t"], [["a\u001b[2J\r\nb"]])).toBe("t\n---\na b");
     expect(truncate("a\u001b]0;x\u0007\rb", 10)).toBe("a b");
   });
+});
+
+test("parsed and unparsed shares round as one pair", () => {
+  expect([pctParsed(3 / 17_800), pctUnparsed(3 / 17_800)]).toEqual(["99.98%", "0.02%"]);
+  expect([pctParsed(0), pctUnparsed(0)]).toEqual(["100%", "0.00%"]);
 });
 
 test("pctFloor never claims 100% for less than all of it", () => {

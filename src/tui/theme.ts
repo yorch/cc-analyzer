@@ -44,6 +44,29 @@ export const role = {
   border: palette.line,
 } as const;
 
+/**
+ * No colour: `NO_COLOR` (any value, per no-color.org) or `FORCE_COLOR=0`, as the
+ * CLI reads them. Chalk already obeys `FORCE_COLOR`, but not `NO_COLOR`, so
+ * `Text` drops its colours then, and whatever only a background colour said
+ * gets an inverse attribute or a marker (`pick`, `tab`).
+ */
+export function plain(): boolean {
+  const { NO_COLOR: no, FORCE_COLOR: force } = process.env;
+  return (no !== undefined && no !== "") || force === "0" || force === "false";
+}
+
+/** A colour for a `Box` border, or none. */
+export const tint = (color: string): string | undefined => (plain() ? undefined : color);
+
+/** The marker of a selected row: `❯` without colour, since `FORCE_COLOR=0` also
+ *  drops the inverse attribute; the usual leading character otherwise. */
+export const pick = (selected: boolean, usual: string): string =>
+  selected && plain() ? "❯" : usual;
+
+/** One entry of a tab row, the same width bracketed or not. */
+export const tab = (label: string, on: boolean): string =>
+  on && plain() ? `[${label}]` : ` ${label} `;
+
 export interface SelectionStyle {
   color?: string;
   backgroundColor?: string;
@@ -100,11 +123,13 @@ export const STEP_COLOR: Record<StepKind, string> = {
   tool: palette.ink3,
 };
 
-/** Cache-efficiency verdict → color: green ok / amber marginal / red leaky. */
+/** Cache-efficiency verdict → color: green ok / amber marginal / red leaky,
+ *  muted where there is too little to judge. */
 export const VERDICT_COLOR: Record<CacheVerdict, string> = {
   efficient: palette.green,
   ok: palette.amberDim,
   leaky: palette.red,
+  unrated: palette.ink3,
 };
 
 export const KIND_COLOR: Record<TranscriptKind, string> = {

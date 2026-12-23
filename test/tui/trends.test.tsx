@@ -52,7 +52,7 @@ describe("TrendsView", () => {
             `INSERT INTO session_usage SELECT path, ?, hour, model, api_calls, input_tokens,
                output_tokens, cache_write_5m, cache_write_1h, cache_read, cost_input, cost_output,
                cost_cache_write, cost_cache_read, cost_total, sidechain_calls, sidechain_cost,
-               cache_waste FROM session_usage WHERE path = ? AND day = '2026-07-01'`,
+               cache_waste, max_prompt FROM session_usage WHERE path = ? AND day = '2026-07-01'`,
           )
           .run(day, path);
       }

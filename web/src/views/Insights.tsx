@@ -2,11 +2,15 @@ import { projectDisplayName } from "../../../src/core/project-labels.ts";
 import {
   EmptyNotice,
   ErrorNotice,
+  GoneNotice,
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   api,
+  CACHE_LEAKY_MIN_WRITE_COST,
+  CACHE_VERDICT_MIN_WRITE_COST,
   CACHE_VERDICT_NOTE,
   CACHE_WASTE_NOTE,
   type ContextTax,
@@ -15,12 +19,14 @@ import {
   type IdleCacheBucket,
   INDEXED_COST_CAVEAT,
   type IndexedProject,
+  matchesQuery,
   PORTFOLIO_DIAGNOSTIC_CODES,
   type PortfolioDiagnostic,
   type ProjectCacheRow,
   type SessionCacheRow,
   WHATIF_CAVEAT,
   type WhatIfRepricing,
+  whatIfNotes,
 } from "../api.ts";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { EvidenceLinks } from "../EvidenceLinks.tsx";
@@ -33,6 +39,7 @@ import { SearchField } from "../SearchField.tsx";
 import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { useSectionFocus } from "../useSectionFocus.ts";
 import { type Accessors, useSort } from "../useSort.ts";
@@ -62,6 +69,7 @@ export function Insights() {
   // describe the same basis.
   const framingNote = data ? costFramingNote(data.costBasis) : undefined;
   useSectionFocus();
+  usePageTitle("Insights");
   const [query, setQuery] = useHashParam<string>("q", "");
   const q = query.toLowerCase();
   const all = data?.projects ?? [];
@@ -71,9 +79,10 @@ export function Insights() {
   const filtered = q ? all.filter((p) => projectMatches(q, p, projectLabel(p))) : all;
   const sort = useSort(filtered, projectAccessors(projectLabel), "waste");
   const rows = sort.sorted;
+  useFilterStatus(q, `${rows.length} of ${plural(all.length, "project")}`);
   if (loading) return <LoadingNotice>Loading insights…</LoadingNotice>;
   if (error)
-    return <ErrorNotice error={error} retry={retry} label="Couldn’t load cache insights." />;
+    return <ErrorNotice error={error} retry={retry} label="Couldn’t load cache insights." page />;
   if (!data) return null;
 
   const s = data.summary;
@@ -84,18 +93,16 @@ export function Insights() {
       <header className="top">
         <h1>Insights</h1>
         <span className="muted">
-          {usd(s.writeCost)} of cache writes · about {usd(s.waste)} of it wasted ({wastePct}% of the
-          total)
+          {usd(s.writeCost)} of cache writes
+          {s.writeCost < CACHE_VERDICT_MIN_WRITE_COST
+            ? " · too little to judge yet"
+            : ` · about ${usd(s.waste)} of it wasted (${wastePct}% of the total)`}
         </span>
       </header>
       {framingNote && <p className="muted">{framingNote}</p>}
       <p className="muted">{INDEXED_COST_CAVEAT}</p>
 
-      <PortfolioInsights
-        diagnostics={data.diagnostics}
-        known={known}
-        hasActivity={s.totalCost > 0}
-      />
+      <PortfolioInsights diagnostics={data.diagnostics} known={known} totalCost={s.totalCost} />
 
       <h2 className="section-h">Cache efficiency</h2>
       <p className="muted">Projects ranked by wasted cache-write $. {CACHE_WASTE_NOTE}</p>
@@ -171,12 +178,13 @@ export function Insights() {
 function PortfolioInsights({
   diagnostics,
   known,
-  hasActivity,
+  totalCost,
 }: {
   diagnostics: PortfolioDiagnostic[];
   known: IndexedProject[] | null;
-  /** Without any spend the rules had nothing to judge, so silence is not health. */
-  hasActivity: boolean;
+  /** With little or nothing used the rules had nothing to judge, so silence is
+   *  not health. */
+  totalCost: number;
 }) {
   const findingLabel = findingLabeller(diagnostics, known);
   return (
@@ -189,9 +197,11 @@ function PortfolioInsights({
       </p>
       {diagnostics.length === 0 ? (
         <p className="muted">
-          {hasActivity
+          {totalCost >= CACHE_LEAKY_MIN_WRITE_COST
             ? `No findings — the portfolio looks healthy by every rule (${PORTFOLIO_DIAGNOSTIC_CODES.length} rules checked).`
-            : "Nothing to judge yet: no indexed session has any API usage."}
+            : totalCost > 0
+              ? "No findings yet. Most rules need more usage than this before they can say anything."
+              : "Nothing to judge yet: no indexed session has any API usage."}
         </p>
       ) : (
         <DiagnosticList
@@ -284,7 +294,7 @@ function ContextTaxPanel({ tax, known }: { tax: ContextTax; known: IndexedProjec
   );
 }
 
-/** Each model's actual token mix replayed at the other models' rates. */
+/** Each model's actual token mix replayed at the current models' rates. */
 function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
   if (whatIf.rows.length === 0) return null;
   const s = whatIf.summary;
@@ -293,11 +303,7 @@ function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
       <h2 className="section-h">What-if · the same tokens at another model's rates</h2>
       <p className="muted">
         Every model's actual token mix — input, output, both cache-write TTLs, and cache-read —
-        priced at the rates of{" "}
-        {s.fallbackAlternatives
-          ? "a canonical model per family"
-          : "the other models you actually ran"}
-        .
+        priced at the rates of the current models.
         {s.bestModel && s.bestDelta < 0 && (
           <>
             {" "}
@@ -310,12 +316,7 @@ function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
       <p className="insight-callout">
         <strong>Caveat:</strong> {WHATIF_CAVEAT}
       </p>
-      {s.fallbackAlternatives && (
-        <p className="muted">
-          You've run fewer than two priceable models, so the comparison uses a canonical model per
-          family rather than your own mix.
-        </p>
-      )}
+      <p className="muted">{whatIfNotes(s).join(" ")}</p>
       <div className="tablewrap">
         <table>
           <thead>
@@ -402,18 +403,24 @@ export function InsightsProject({ id }: { id: string }) {
   // Only needed for the ambiguous-id notice's candidate labels below — shared
   // with Project/Session so it's a no-op fetch once either has loaded it.
   const projects = useProjects();
-  const { data, error, errorCause, loading, retry } = useAsync(
+  const { data, error, errorCause, loading, retry, staleCause } = useAsync(
     (signal) => api.insightsSessions(id, signal),
     [id],
   );
   const [query, setQuery] = useHashParam<string>("q", "");
-  const q = query.toLowerCase();
+  // Never `?? id`: a project with no cache-active sessions (or a NULL
+  // project_path) would put a raw `<slug>~<name>` in the heading.
+  const project = projects.data?.find((row) => row.projectId === id);
+  const name = shortPath(projectDisplayName(project?.projectPath, id, project?.projectAlias));
+  usePageTitle(name, "Insights");
+  const q = query.trim();
   const all = data ?? [];
   const filtered = q
-    ? all.filter((s) => `${s.title ?? ""} ${s.sessionId ?? ""}`.toLowerCase().includes(q))
+    ? all.filter((s) => matchesQuery(q, `${s.title ?? ""} ${s.sessionId ?? ""}`))
     : all;
   const sort = useSort(filtered, SESSION_SORT, "waste");
   const rows = sort.sorted;
+  useFilterStatus(q, `${rows.length} of ${plural(all.length, "session")}`);
   // `|| projects.loading`: the ambiguous-id branch below reads projects.data
   // for its candidate labels, so wait for it too — otherwise a fast 409 can
   // flash raw ids before the shared cache resolves and relabels them.
@@ -429,15 +436,11 @@ export function InsightsProject({ id }: { id: string }) {
         retry={retry}
         projects={projects.data}
         label="Couldn’t load insight sessions."
+        page
       />
     );
   }
   if (!data) return null;
-
-  // Never `?? id`: a project with no cache-active sessions (or a NULL
-  // project_path) would put a raw `<slug>~<name>` in the heading.
-  const project = projects.data?.find((row) => row.projectId === id);
-  const projectPath = projectDisplayName(project?.projectPath, id, project?.projectAlias);
 
   return (
     <>
@@ -445,12 +448,13 @@ export function InsightsProject({ id }: { id: string }) {
         <a href={link.insights()}>← Insights</a> · <a href={link.project(id)}>Project Overview</a>
       </div>
       <header className="top">
-        <h1>{shortPath(projectPath)}</h1>
+        <h1>{name}</h1>
         <span className="muted">
           {q ? `${rows.length} of ${plural(all.length, "session")}` : plural(all.length, "session")}{" "}
           with cache activity, ranked by waste
         </span>
       </header>
+      <GoneNotice what="project" cause={staleCause} />
       <div className="cards compact-cards">
         <div className="card">
           <div className="label">Total Waste</div>

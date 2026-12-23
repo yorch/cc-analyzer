@@ -1,4 +1,4 @@
-import { type ReadOnlyReason, readOnlyText } from "../../src/core/read-only.ts";
+import { READ_ONLY_SCOPE, type ReadOnlyReason, readOnlyText } from "../../src/core/read-only.ts";
 import { api } from "./api.ts";
 import { useAsync } from "./useAsync.ts";
 
@@ -31,7 +31,7 @@ export function ReadOnlyNote({
   command,
 }: {
   access: ReadOnlyAccess;
-  /** What is off, as the start of a sentence: "Bulk export". */
+  /** What is off, as the start of a sentence: "ZIP export". */
   what: string;
   command?: string;
 }) {
@@ -39,6 +39,7 @@ export function ReadOnlyNote({
     <details className="read-only-note">
       <summary>{what} is off in read-only mode. How to get full access</summary>
       <p>{readOnlyText(access.reason, access.port)}</p>
+      <p>{READ_ONLY_SCOPE}</p>
       {command && (
         <p>
           In a terminal: <code>{command}</code>

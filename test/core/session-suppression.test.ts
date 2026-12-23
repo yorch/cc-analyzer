@@ -752,7 +752,7 @@ describe("project and session lookups agree with the dedupe", () => {
     const roots = [live, ...(await listArchiveRoots())];
     const orphanProject = (await listProjects(roots)).find((p) => p.root !== live.path);
     expect(orphanProject).toBeDefined();
-    expect(orphanProject?.sessionCount).toBe(0);
+    expect(orphanProject?.sessionCount).toBe(1);
     expect((await findProject(orphanProject?.id as string, roots)).status).toBe("found");
     expect(await listSessions(orphanProject?.id as string, roots)).toHaveLength(1);
     await run();
@@ -827,12 +827,15 @@ describe("no real API call is lost when copies disagree", () => {
     expect((await reindex(db, { pricing: samplePricing, roots, concurrency: 2 })).indexed).toBe(0);
   });
 
-  test("N10: an id that only has an orphan is not found (there is no main chain to open)", async () => {
+  test("N10: an orphan is found by its id only while no copy has the parent", async () => {
     put(subFile(), subagentLine());
     rmSync(liveSession());
     const roots = [live, ...(await listArchiveRoots())];
-    expect(await findSessionById(SESSION, roots)).toBeUndefined();
-    // But once any copy has its parent, that copy is found.
+    expect(await findSessionById(SESSION, roots)).toMatchObject({
+      path: liveSession(),
+      parentExists: false,
+    });
+    // Once any copy has its parent, that copy is found.
     put(archived(MACHINE_A), transcript());
     const withArchive = [live, ...(await listArchiveRoots())];
     expect((await findSessionById(SESSION, withArchive))?.path).toBe(archived(MACHINE_A));

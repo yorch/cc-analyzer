@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { basename, dirname } from "node:path";
 import type { SessionAnalysis } from "./analyze.ts";
 import { analyzeSessionStream } from "./analyze.ts";
 import {
@@ -33,6 +34,7 @@ import {
 } from "./prefs.ts";
 import type { PricingTable } from "./pricing.ts";
 import { aliasesForProjectPath, projectAliasId } from "./project-aliases.ts";
+import { ROW_CLAUDE_DIR } from "./queries.ts";
 import { loadIndexPricing } from "./repricing.ts";
 import { acquireLock } from "./state-files.ts";
 import { isPlausibleMs, localDayOfMs } from "./stats-types.ts";
@@ -78,6 +80,7 @@ export interface SessionRow {
   sidechain_cost: number;
   prompt_chars: number;
   retries: number;
+  test_retries: number;
   compactions: number;
   /** Calls that paid again for an already cached prefix, and what that cost. */
   cache_rewrites: number;
@@ -89,6 +92,7 @@ export interface SessionRow {
   parse_errors: number;
   unknown_events: number;
   test_fail_streak: number;
+  test_streak_edits: number;
   redundant_reads: number;
   correction_turns: number;
   interruption_turns: number;
@@ -136,6 +140,8 @@ export interface SessionUsageRow {
   sidechain_calls: number;
   sidechain_cost: number;
   cache_waste: number;
+  /** Of the largest single call: a maximum, so it does not add up to anything. */
+  max_prompt: number;
 }
 
 /**
@@ -198,6 +204,7 @@ export function toSessionRow(
     sidechain_cost: analysis.totals.sidechainCost,
     prompt_chars: analysis.promptChars,
     retries: analysis.retries,
+    test_retries: analysis.testRetries,
     // Own main-chain compactions only — the countable rollup signal.
     compactions: analysis.compactions.filter((c) => !c.isSidechain && !c.inherited).length,
     cache_rewrites: analysis.cacheWaste.rewrites,
@@ -212,6 +219,7 @@ export function toSessionRow(
     parse_errors: analysis.parseCoverage?.parseErrors ?? 0,
     unknown_events: analysis.parseCoverage?.unknownEvents ?? 0,
     test_fail_streak: analysis.testFailStreak,
+    test_streak_edits: analysis.testStreakEdits,
     redundant_reads: analysis.redundantReads,
     correction_turns: analysis.correctionTurns,
     interruption_turns: analysis.interruptionTurns,
@@ -275,6 +283,7 @@ export function toUsageRows(
       sidechain_calls: u.sidechainApiCalls,
       sidechain_cost: u.sidechainCost,
       cache_waste: u.cacheWaste,
+      max_prompt: u.maxPrompt,
     }),
   );
   const start = analysis.startTime ? new Date(analysis.startTime) : undefined;
@@ -298,6 +307,7 @@ export function toUsageRows(
       sidechain_calls: 0,
       sidechain_cost: 0,
       cache_waste: 0,
+      max_prompt: 0,
     });
   }
   return rows;
@@ -340,6 +350,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "sidechain_cost",
   "prompt_chars",
   "retries",
+  "test_retries",
   "compactions",
   "cache_rewrites",
   "cache_rewrite_cost",
@@ -349,6 +360,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "parse_errors",
   "unknown_events",
   "test_fail_streak",
+  "test_streak_edits",
   "redundant_reads",
   "correction_turns",
   "interruption_turns",
@@ -401,6 +413,7 @@ const USAGE_COLUMNS: (keyof SessionUsageRow)[] = [
   "sidechain_calls",
   "sidechain_cost",
   "cache_waste",
+  "max_prompt",
 ];
 
 function insertUsageStatement(db: Database) {
@@ -434,6 +447,11 @@ export interface ReindexResult {
   indexed: number;
   skipped: number;
   deleted: number;
+  /** Rows that stay in the index although this run could not look at their files
+   * (an unavailable archive, an unreadable directory). Absent when there are none. */
+  kept?: number;
+  /** Sessions archive-during-index copied and committed. Absent when nothing changed. */
+  archived?: number;
   /**
    * Rows whose project or root name changed though their file did not (this
    * computer's archive identity or the configured roots did): re-stamped, not
@@ -555,7 +573,7 @@ async function archiveBeforeScan(
   db: Database,
   sourceRoots: ClaudeRoot[],
   opts: ReindexOptions,
-): Promise<Pick<ReindexResult, "archiveSkipped" | "archiveIncomplete">> {
+): Promise<Pick<ReindexResult, "archiveSkipped" | "archiveIncomplete" | "archived">> {
   try {
     // `archiveSessions` refuses this too; here it is worded as one skipped step,
     // with what happens to the rows.
@@ -564,10 +582,12 @@ async function archiveBeforeScan(
       const why = unavailableArchiveWarning(repo, holdsArchiveRows(db, repo));
       return { archiveSkipped: `sessions were not archived: ${why}` };
     }
-    const lines = archiveIncompleteLines(
-      await archiveSessions(sourceRoots, { onWait: opts.onWait }),
-    );
-    return lines.length > 0 ? { archiveIncomplete: lines } : {};
+    const result = await archiveSessions(sourceRoots, { onWait: opts.onWait });
+    const lines = archiveIncompleteLines(result);
+    return {
+      ...(lines.length > 0 ? { archiveIncomplete: lines } : {}),
+      ...(result.committed && result.copied > 0 ? { archived: result.copied } : {}),
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { archiveSkipped: `sessions were not archived. ${reason}` };
@@ -585,6 +605,63 @@ function recordArchiveRead(roots: ClaudeRoot[]): void {
     recordArchivePathUsed(repo);
   } catch {
     // Unwritable settings must not stop an index run.
+  }
+}
+
+/**
+ * A session that records no working directory (an empty transcript) belongs to
+ * the project whose directory it lies in, so it takes that project's path and,
+ * with it, the alias: otherwise it stays behind as a second project when the
+ * path is given one. From then on the stored path makes it follow alias changes
+ * like any other row (`aliasNeedsReindex`).
+ */
+function settlePathlessRows(db: Database, now: number): void {
+  type Row = {
+    path: string;
+    dir: string;
+    project_path: string | null;
+    project_alias: string | null;
+    project_id: string;
+  };
+  const pathless = "SELECT 1 FROM sessions WHERE project_path IS NULL LIMIT 1";
+  if (db.query(pathless).get() === null) return;
+  const rows = db
+    .query(
+      `SELECT path, ${ROW_CLAUDE_DIR} AS dir, project_path, project_alias, project_id
+      FROM sessions ORDER BY path`,
+    )
+    .all() as Row[];
+  // One project directory is one project whichever root's copy it was read from.
+  const directoryOf = (row: Row) => `${row.dir}\0${basename(dirname(row.path))}`;
+  const owners = new Map<string, Map<string, { row: Row; count: number }>>();
+  for (const row of rows) {
+    if (row.project_path === null) continue;
+    const key = directoryOf(row);
+    const paths = owners.get(key) ?? new Map();
+    owners.set(key, paths);
+    const seen = paths.get(row.project_path);
+    if (seen) seen.count++;
+    else paths.set(row.project_path, { row, count: 1 });
+  }
+  const adopt = db.query(
+    `UPDATE sessions SET project_path = ?, project_alias = ?, project_id = ?, indexed_at = ?
+    WHERE path = ?`,
+  );
+  for (const row of rows) {
+    if (row.project_path !== null) continue;
+    // The directory's usual path, should its sessions disagree.
+    const [owner] = [...(owners.get(directoryOf(row))?.values() ?? [])].sort(
+      (a, b) => b.count - a.count,
+    );
+    if (!owner) continue;
+    const { project_path, project_alias, project_id } = owner.row;
+    adopt.run(
+      project_path,
+      project_alias,
+      project_alias ? project_id : row.project_id,
+      now,
+      row.path,
+    );
   }
 }
 
@@ -854,6 +931,7 @@ async function scanOnce(
       deleted++;
     }
     archivedDropped = droppedKeys.size;
+    settlePathlessRows(db, now);
     // Maintain the re-analysis debt (`reanalyze_keys`, session keys). A key is
     // OWED when (a) a pruned row shared it and some surviving row of the
     // session was not successfully re-analyzed this run, or (b) a re-analyzed
@@ -906,11 +984,13 @@ async function scanOnce(
 
   const indexed = rows.filter((r) => r !== null).length;
   const ingested = new Set(toIngest.map((f) => f.path));
+  const kept = [...existing.keys()].filter((p) => !pruned.has(p) && !currentPaths.has(p)).length;
   return {
     total: files.length,
     indexed,
     skipped: files.filter((f) => !ingested.has(f.path) && !regroup.has(f.path)).length,
     deleted,
+    ...(kept > 0 ? { kept } : {}),
     regrouped,
     failed,
     unreadable,

@@ -1,18 +1,33 @@
 import { Box, useInput, useStdout } from "ink";
 import { useMemo } from "react";
 import { fitHints, wrapText } from "../text.ts";
-import { palette, role } from "../theme.ts";
+import { palette, role, tint } from "../theme.ts";
 import { useLive } from "../useLive.ts";
 import { Text } from "./Text.tsx";
 
 /** The bottom hint bar, always exactly one line: `? help` is appended, and hints
  *  that do not fit are dropped rather than wrapped over the pane above. */
-export function KeyBar({ hints, width }: { hints: string; width: number }) {
-  const fitted = fitHints(hints, width);
+export function KeyBar({
+  hints,
+  width,
+  help = true,
+}: {
+  hints: string;
+  width: number;
+  /** Off while a filter takes `?` as text. */
+  help?: boolean;
+}) {
+  const fitted = fitHints(hints, width, help);
   return (
     <Box marginTop={1} flexShrink={0}>
       <Text color={role.muted} wrap="truncate-end">
-        {fitted.hints} · <Text color={palette.amberDim}>?</Text> help
+        {fitted.hints}
+        {help && (
+          <>
+            {" · "}
+            <Text color={palette.amberDim}>?</Text> help
+          </>
+        )}
         {fitted.quit ? " · ctrl-c quit" : ""}
       </Text>
     </Box>
@@ -85,7 +100,7 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
   {
     title: "Lists (portfolio / projects / sessions / insights)",
     keys: [
-      ["type", "filter"],
+      ["type", "filter: every word must match"],
       ["tab / shift-tab", "cycle sort / flip direction"],
       ["↑/↓ · PgUp/PgDn", "move · updates the preview"],
       ["↵", "open (drill in)"],
@@ -118,7 +133,10 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
       ["→ / tab", "show the turn's steps (turns mode); ← / tab / esc go back"],
       ["o / O", "cycle turn sort / flip direction (turns mode)"],
       ["r / m", "run / switch model (claude mode)"],
-      ["esc (while running)", "cancel the Claude run (leaving the tab cancels it too)"],
+      [
+        "esc (while running)",
+        "cancel the Claude run (leaving the session or opening another one cancels it too)",
+      ],
       ["f / r / t / w", "format / redact / transcript / write (export mode)"],
       ["↑/↓ · j/k", "move, or scroll (charts / summary / claude)"],
       ["↵ / space", "expand row (turns / transcript)"],
@@ -128,17 +146,17 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
   {
     title: "Session search",
     keys: [
-      ["/", "open session by ID or .jsonl path"],
-      ["type", "enter ID or path"],
-      ["↵", "open session"],
-      ["esc", "cancel"],
+      ["/", "open a session by ID or path, or find one"],
+      ["type", "ID, .jsonl path, or words from a title, project or alias (all must match)"],
+      ["↵", "open the exact one, or list the matches (type to narrow them)"],
+      ["esc", "back, then cancel"],
     ],
   },
   {
     title: "Session charts legend",
     keys: [
       ["▼", "context compaction"],
-      ["▲", "flagged turn (interrupted/correction/thrash)"],
+      ["▲", "flagged turn (interrupted/correction/thrash/tool error)"],
       ["braille rows", "the plotted series (context, burn, …)"],
     ],
   },
@@ -208,7 +226,7 @@ export function HelpOverlay({
   );
   const visible = lines.slice(at, at + size);
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={palette.amber} padding={1}>
+    <Box flexDirection="column" borderStyle="round" borderColor={tint(palette.amber)} padding={1}>
       <Text bold color={role.heading}>
         Keybindings
       </Text>

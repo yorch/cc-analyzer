@@ -49,15 +49,19 @@ export function costNoun(basis: CostBasis): string {
 }
 
 /**
- * The money words the portfolio findings (and the Insights surfaces around
- * them) use, per basis. On a flat plan nobody paid per token and a cheaper
- * model saves no money, so no phrase here may say otherwise; the numbers beside
- * them are the same. The rules take the basis as data and pick their words here,
- * which keeps every wording decision in this file.
+ * The money words every surface uses (findings, headings, chart titles, row
+ * labels), per basis. On a flat plan nobody paid per token and a cheaper model
+ * saves no money, so no phrase here may say otherwise; the numbers beside them
+ * are the same. "Cost" is not among them: it names the column in both bases,
+ * since the framing note says what the usage would cost at API rates. The rules
+ * take the basis as data and pick their words here, which keeps every wording
+ * decision in this file.
  */
 export interface CostWords {
   /** What dollars measure: "a few sessions carry most of the …". */
   spend: string;
+  /** The same at the start of a heading: "… by month". */
+  Spend: string;
   /** The same as an adjective-noun for a total: "of total …". */
   totalSpend: string;
   /** After a dollar figure: "$12.00 …". */
@@ -74,6 +78,7 @@ export interface CostWords {
 
 const API_WORDS: CostWords = {
   spend: "spend",
+  Spend: "Spend",
   totalSpend: "total spend",
   writtenToCache: "paid to write cache",
   cacheWriteSpend: "cache-write spend",
@@ -86,6 +91,7 @@ const API_WORDS: CostWords = {
 
 const SUBSCRIPTION_WORDS: CostWords = {
   spend: "usage",
+  Spend: "Usage",
   totalSpend: "total API-equivalent value",
   writtenToCache: "of cache writes at API rates",
   cacheWriteSpend: "in cache writes at API rates",

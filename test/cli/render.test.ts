@@ -6,9 +6,11 @@ import {
   renderStats,
 } from "../../src/cli/render.ts";
 import { analyzeSession, type SessionAnalysis } from "../../src/core/analyze.ts";
+import { costFramingNote } from "../../src/core/cost-framing.ts";
 import { openDb } from "../../src/core/db.ts";
 import type { PortfolioDiagnostic } from "../../src/core/portfolio-diagnostics.ts";
 import { knownProjectLabels } from "../../src/core/queries.ts";
+import { buildSessionMarkdown } from "../../src/core/session-markdown.ts";
 import {
   analyticsRollup,
   buildPortfolioStats,
@@ -16,7 +18,11 @@ import {
   contextTax,
   whatIfRepricing,
 } from "../../src/core/stats.ts";
-import { CONTEXT_GROWTH_CAVEAT, INDEXED_COST_CAVEAT } from "../../src/core/stats-types.ts";
+import {
+  CONTEXT_GROWTH_CAVEAT,
+  CORRECTION_CAVEAT,
+  INDEXED_COST_CAVEAT,
+} from "../../src/core/stats-types.ts";
 import { assistantEvent, clock, promptEvent } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 import { insertSession } from "../helpers/sessions.ts";
@@ -55,7 +61,37 @@ describe("renderSessionSummary · skills", () => {
   });
 });
 
+describe("the correction caveat", () => {
+  const withCorrections = (corrections: number) =>
+    analyzeSession(
+      Array.from({ length: 12 }, (_, i) =>
+        promptEvent(`p${i}`, at(i), i < corrections ? "no, use the other approach" : `step ${i}`),
+      ),
+      pricing,
+    );
+  const times = (text: string) => text.split(CORRECTION_CAVEAT).length - 1;
+
+  test("prints once, with the finding or without it", () => {
+    for (const corrections of [1, 6]) {
+      const a = withCorrections(corrections);
+      expect(a.correctionTurns).toBe(corrections);
+      expect(times(renderSessionSummary(a))).toBe(1);
+      expect(times(buildSessionMarkdown(a))).toBe(1);
+      // Redacting hides the finding's evidence, and the caveat in it.
+      expect(times(buildSessionMarkdown(a, { redact: true }))).toBe(1);
+    }
+    expect(times(renderSessionSummary(withCorrections(0)))).toBe(0);
+  });
+});
+
 describe("renderSessionSummary · outcomes, what-if, and subagent bursts", () => {
+  test("says once, and only on a flat plan, what the dollars are", () => {
+    const note = costFramingNote("subscription") as string;
+    const out = renderSessionSummary(sessionWithSkill(), { costBasis: "subscription" });
+    expect(out.split(note)).toHaveLength(2);
+    expect(renderSessionSummary(sessionWithSkill(), { costBasis: "api" })).not.toContain(note);
+  });
+
   test("prints cost-per-outcome rows with the caveat", () => {
     const out = renderSessionSummary(sessionWithSkill());
     expect(out).toContain("Cost per outcome");
@@ -74,7 +110,10 @@ describe("renderSessionSummary · outcomes, what-if, and subagent bursts", () =>
           bestModel: "claude-haiku-4-5",
           bestCost: 3,
           bestDelta: -9,
+          models: ["claude-haiku-4-5", "claude-sonnet-5"],
           fallbackAlternatives: true,
+          excluded: [{ model: "claude-sonnet-5", window: 200_000, prompt: 404_000 }],
+          unknownWindow: [],
         },
         rows: [
           {
@@ -88,6 +127,7 @@ describe("renderSessionSummary · outcomes, what-if, and subagent bursts", () =>
     });
     expect(withWhatIf).toContain("What-if repricing");
     expect(withWhatIf).toContain("cheapest single model: claude-haiku-4-5");
+    expect(withWhatIf).toContain("claude-sonnet-5 is left out: the largest prompt had 404.0k");
     expect(withWhatIf).toContain("read it as a rate comparison, not a bill");
   });
 
@@ -491,6 +531,22 @@ describe("renderStats · root column judged over the whole index", () => {
       first_prompt_tokens: 100,
     });
   };
+
+  test("a flat plan changes the money words and none of the numbers", () => {
+    const db = openDb(":memory:");
+    seed(db);
+    const render = (costBasis: "api" | "subscription") =>
+      renderStats(view(db), { color: false, costBasis });
+    const api = render("api");
+    const sub = render("subscription");
+    db.close();
+    expect(api).toContain("Spend by month");
+    expect(sub).toContain("Usage by month");
+    expect(sub).toContain("subagent usage");
+    expect(sub).not.toMatch(/\b(spen[dt]|spending|paid|real money)\b/i);
+    const dollars = (text: string) => text.match(/\$[\d.,]+/g);
+    expect(dollars(sub)).toEqual(dollars(api));
+  });
 
   test("top projects and context tax keep the column when the slice holds one root", () => {
     const db = openDb(":memory:");

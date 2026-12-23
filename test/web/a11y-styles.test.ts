@@ -63,3 +63,42 @@ describe("forced colors", () => {
     }
   });
 });
+
+describe("not by color or motion alone", () => {
+  test("the masthead cursor stops blinking within five seconds", () => {
+    const [, seconds, times] =
+      css.match(/animation: blink ([\d.]+)s steps\(1\) (\w+);/) ?? expect.unreachable();
+    expect(Number(seconds) * Number(times)).toBeLessThan(5);
+  });
+  test("the current page has a thicker underline", () => {
+    expect(css).toMatch(/\.masthead-nav a\.active \{\s*border-bottom: 2px solid/);
+  });
+  test("the cell being read is marked in contrast themes too", () => {
+    const block = media("(forced-colors: active)");
+    expect(block).toMatch(/\.heat-slot\.at \{\s*outline-color: Highlight;/);
+    expect(block).toMatch(/\.cal-at \{\s*stroke: Highlight;/);
+  });
+});
+
+test("the red error rate keeps 4.5:1 on a selected row, in both themes", () => {
+  const share = Number(css.match(/var\(--signal\) (\d+)%, var\(--panel\)/)?.[1]) / 100;
+  const rgb = (hex: string) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+  const luminance = (c: number[]) => {
+    const [r, g, b] = c.map((v) => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const light = css.indexOf(':root[data-theme="light"] {');
+  for (const theme of [css.slice(0, light), css.slice(light)]) {
+    const token = (name: string) => rgb(theme.match(new RegExp(`--${name}: (#\\w{6})`))?.[1] ?? "");
+    const signal = token("signal");
+    const row = token("panel").map((v, i) => v * (1 - share) + (signal[i] as number) * share);
+    const [hi, lo] = [luminance(token("red")), luminance(row)].sort((a, b) => b - a) as [
+      number,
+      number,
+    ];
+    expect((hi + 0.05) / (lo + 0.05)).toBeGreaterThanOrEqual(4.5);
+  }
+});

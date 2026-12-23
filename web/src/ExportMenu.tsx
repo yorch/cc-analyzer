@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { REDACTED_EXPORT_NOTE } from "../../src/core/stats-types.ts";
 import { api, errorText } from "./api.ts";
 import { copyText } from "./clipboard.ts";
 import {
@@ -7,6 +6,7 @@ import {
   type ExportPrivacy,
   type ExportScope,
   exportCommand,
+  exportNotes,
   FILE_FORMATS,
   normalizeChoice,
   PRIVACY_LABELS,
@@ -72,7 +72,10 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
   // and ZIP bundles only with full access.
   const readOnly = useReadOnly();
   const refused = readOnly !== undefined && !file;
+  // The buttons stay focusable while one works (`aria-disabled`): disabling the
+  // one just pressed would drop the keyboard's focus to the top of the page.
   const run = async (action: () => Promise<string>) => {
+    if (busy) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -85,14 +88,14 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
   };
   const download = () =>
     run(async () => {
-      const suffix = redact ? "-redacted" : "";
       if (file && sessionId) {
         const report = api.sessionReport(sessionId, {
           format: file,
           redact,
           transcript: choice.transcript,
         });
-        saveBlob(await report.fetch(), `cc-analyzer-${sessionId}${suffix}.${file}`);
+        const { blob, name } = await report.fetch();
+        saveBlob(blob, name);
       } else {
         const bundle = api.bulkExport({
           format: choice.format,
@@ -102,8 +105,8 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
           split: choice.privacy === "both",
           transcript: choice.transcript,
         });
-        const day = new Date().toISOString().slice(0, 10);
-        saveBlob(await bundle.fetch(), `cc-analyzer-export-${day}${suffix}.zip`);
+        const { blob, name } = await bundle.fetch();
+        saveBlob(blob, name);
       }
       return "Download started.";
     });
@@ -161,7 +164,11 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
               ))}
           </select>
         </label>
-        {choice.privacy !== "full" && <p className="muted export-hint">{REDACTED_EXPORT_NOTE}</p>}
+        {exportNotes(choice).map((note) => (
+          <p key={note} className="muted export-hint">
+            {note}
+          </p>
+        ))}
         <label className="export-check">
           <input
             type="checkbox"
@@ -171,14 +178,15 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
           Include transcript{scope === "session" ? "" : "s"}
         </label>
         <div className="digest-actions">
-          <button type="button" onClick={download} disabled={busy || refused}>
+          <button type="button" onClick={download} disabled={refused} aria-disabled={busy}>
             {busy ? "Working…" : "Download"}
           </button>
           {sessionId && (
             <button
               type="button"
               onClick={() => copyMarkdown(sessionId)}
-              disabled={busy || choice.privacy === "both"}
+              disabled={choice.privacy === "both"}
+              aria-disabled={busy}
             >
               Copy as Markdown
             </button>

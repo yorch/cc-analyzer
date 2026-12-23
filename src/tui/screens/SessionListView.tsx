@@ -46,8 +46,11 @@ export function SessionListView<T extends IndexedSession>({
   const [highlighted, setHighlighted] = useState<T | undefined>(rows[0]);
   // Project (when relevant) stays searchable but shows in the preview, not the
   // row, so the lean master row fits without wrapping.
-  const projectOf = (s: T): string =>
-    showProject && "projectPath" in s ? ((s as SessionWithProject).projectPath ?? "") : "";
+  const projectOf = (s: T): string => {
+    if (!showProject || !("projectPath" in s)) return "";
+    const { projectPath, projectAlias } = s as SessionWithProject;
+    return `${projectPath ?? ""} ${projectAlias ?? ""}`;
+  };
   const titleW = Math.max(8, masterRowWidth(columns) - (2 + 9 + 1 + WHEN_CELLS + 1));
 
   return (
@@ -61,6 +64,7 @@ export function SessionListView<T extends IndexedSession>({
           onSelect={onOpen}
           onBack={onBack}
           onHighlight={setHighlighted}
+          itemKey={(s) => s.path}
           sortLabel={sort.label}
           onCycleSort={sort.cycle}
           onReverseSort={sort.reverse}

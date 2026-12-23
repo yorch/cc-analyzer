@@ -1,4 +1,4 @@
-import { formatCompactDuration } from "../../src/core/format-shared.ts";
+import { formatCompactDuration, roundUSD } from "../../src/core/format-shared.ts";
 
 export function usd(n: number): string {
   const digits = n !== 0 && Math.abs(n) < 0.01 ? 4 : Math.abs(n) < 1000 ? 2 : 0;
@@ -7,7 +7,7 @@ export function usd(n: number): string {
     currency: "USD",
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
-  }).format(n);
+  }).format(roundUSD(n, digits));
 }
 
 export function count(n: number): string {
@@ -31,6 +31,17 @@ export const cacheOf = (t: TokenCounts): number =>
   t.cacheWrite5mTokens + t.cacheWrite1hTokens + t.cacheReadTokens;
 /** Token label from a TokenCounts: "213M +52B cache". */
 export const tokensOf = (t: TokenCounts): string => tokens(ioOf(t), cacheOf(t));
+
+/** One API call's tokens with its cache reads and writes apart, since a write
+ *  costs over ten times as much as a read: "661 · 155K cache read". */
+export function callTokens(t: TokenCounts): string {
+  const written = t.cacheWrite5mTokens + t.cacheWrite1hTokens;
+  return [
+    count(ioOf(t)),
+    ...(t.cacheReadTokens > 0 ? [`${count(t.cacheReadTokens)} cache read`] : []),
+    ...(written > 0 ? [`${count(written)} cache written`] : []),
+  ].join(" · ");
+}
 
 /**
  * The shared compact duration, re-exported under the SPA's own name. This was a

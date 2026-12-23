@@ -6,7 +6,7 @@ import type { PricingTable, TokenCounts } from "./pricing.ts";
 import { cacheTokens, ioTokens } from "./pricing.ts";
 import { GROUP_CLAUDE_DIR, ROW_CLAUDE_DIR, sessionRowById } from "./queries.ts";
 import { compareVersions } from "./release.ts";
-import { repriceModelMixes } from "./session-insights.ts";
+import { type CallGroup, repriceModelMixes } from "./session-insights.ts";
 import type {
   AnalyticsRollup,
   CacheSummary,
@@ -1341,10 +1341,10 @@ export function contextTax(db: Database, projectId?: string, limit = 30): Contex
 // The repricing fold itself lives bun-free in session-insights.ts, shared
 // with the per-session what-if — re-exported here so existing callers keep
 // their import site.
-export { FALLBACK_WHATIF_MODELS } from "./session-insights.ts";
+export { WHATIF_MODELS } from "./session-insights.ts";
 
 /**
- * Replay each model's ACTUAL portfolio-wide token mix at the other models'
+ * Replay each model's ACTUAL portfolio-wide token mix at the current models'
  * rates — the "should I have routed this work somewhere cheaper?" signal.
  * The fold (alternative selection, all four token categories, both cache-write
  * TTLs, the caveat contract) is `repriceModelMixes` in `session-insights.ts`,
@@ -1355,12 +1355,31 @@ export function whatIfRepricing(
   pricing: PricingTable,
   projectId?: string,
 ): WhatIfRepricing {
+  const groups = new Map<string, CallGroup[]>();
+  for (const { model, calls, maxPrompt, ...tokens } of scopedAll<
+    { model: string; calls: number; maxPrompt: number } & TokenCounts
+  >(
+    db,
+    `SELECT model, api_calls AS calls, max_prompt AS maxPrompt,
+        input_tokens AS inputTokens,
+        output_tokens AS outputTokens,
+        cache_write_5m AS cacheWrite5mTokens,
+        cache_write_1h AS cacheWrite1hTokens,
+        cache_read AS cacheReadTokens
+      FROM ${USAGE} WHERE model <> '' ${projectScope(projectId)}`,
+    projectId,
+  )) {
+    const list = groups.get(model) ?? [];
+    list.push({ calls, tokens, maxPrompt });
+    groups.set(model, list);
+  }
   return repriceModelMixes(
     [...modelTotals(db, projectId).entries()].map(([model, v]) => ({
       model,
       calls: v.calls,
       cost: v.cost,
       tokens: v.tokens,
+      groups: groups.get(model),
     })),
     pricing,
   );
@@ -1434,8 +1453,10 @@ export function analyticsRollup(
     month: string | null;
     cost: number | null;
     retriesN: number;
+    testRetriesN: number;
     turnsN: number;
     testFailStreakN: number;
+    testStreakEditsN: number;
     redundantReadsN: number;
     correctionTurnsN: number;
     interruptionTurnsN: number;
@@ -1460,8 +1481,10 @@ export function analyticsRollup(
     db,
     `SELECT project_id, day, month, cost_total AS cost,
         COALESCE(retries, 0) AS retriesN,
+        COALESCE(test_retries, 0) AS testRetriesN,
         COALESCE(turns, 0) AS turnsN,
         COALESCE(test_fail_streak, 0) AS testFailStreakN,
+        COALESCE(test_streak_edits, 0) AS testStreakEditsN,
         COALESCE(redundant_reads, 0) AS redundantReadsN,
         COALESCE(correction_turns, 0) AS correctionTurnsN,
         COALESCE(interruption_turns, 0) AS interruptionTurnsN,
@@ -1529,12 +1552,14 @@ export function analyticsRollup(
   let testSessions = 0;
 
   let retryTotal = 0;
+  let testReruns = 0;
   let retrySessions = 0;
   const retryAcc = new Map<string, { retries: number; sessions: number }>();
 
   // Thrash (schema v12 columns): cheap column folds plus one JSON fold for the
   // portfolio-wide top re-read files (per-session deduped, like hotFiles).
   let testThrashSessions = 0;
+  let editTestSessions = 0;
   let worstTestFailStreak = 0;
   let redundantReadsTotal = 0;
   let rereadSessions = 0;
@@ -1631,9 +1656,13 @@ export function analyticsRollup(
     if (ranTests) testSessions += 1;
 
     retryTotal += r.retriesN;
+    testReruns += r.testRetriesN;
     if (r.retriesN > 0) retrySessions += 1;
 
-    if (r.testFailStreakN >= THRASH_STREAK_MIN) testThrashSessions += 1;
+    if (r.testFailStreakN >= THRASH_STREAK_MIN) {
+      testThrashSessions += 1;
+      if (r.testStreakEditsN > 0) editTestSessions += 1;
+    }
     if (r.testFailStreakN > worstTestFailStreak) worstTestFailStreak = r.testFailStreakN;
     redundantReadsTotal += r.redundantReadsN;
     if (r.redundantReadsN >= THRASH_REREAD_MIN) rereadSessions += 1;
@@ -1744,6 +1773,7 @@ export function analyticsRollup(
     },
     retries: {
       total: retryTotal,
+      testReruns,
       sessions: retrySessions,
       byTool: [...retryAcc.entries()]
         .map(([tool, a]) => ({ tool, ...a }))
@@ -1751,6 +1781,7 @@ export function analyticsRollup(
     },
     thrash: {
       testThrashSessions,
+      editTestSessions,
       worstTestFailStreak,
       redundantReads: redundantReadsTotal,
       rereadSessions,

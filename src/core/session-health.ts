@@ -37,9 +37,35 @@ export type SessionHealthCode =
 export interface SessionHealthFinding {
   code: SessionHealthCode;
   severity: SessionHealthSeverity;
+  /** Our own sentences, counts at most: a redacted export keeps all three. What a
+   *  transcript says or a file is called goes in a field of its own. */
   title: string;
   evidence: string;
   action: string;
+  /** The first of the session ids `multiple-session-ids` counts. */
+  sessionIds?: string[];
+  /**
+   * Where the records are: line numbers, with the file for one of the session's
+   * subagents (its name only, as it stands in the session's own directory).
+   */
+  lines?: { line: number; file?: string }[];
+}
+
+/** A finding's evidence with the names it was kept apart from. */
+export const evidenceText = (f: SessionHealthFinding): string =>
+  f.sessionIds ? `${f.evidence} They include ${f.sessionIds.join(", ")}.` : f.evidence;
+
+/** Above this a list of lines says no more than "most of the file". */
+const MAX_FINDING_LINES = 100;
+
+function linesOf(errors: ParseError[]): Pick<SessionHealthFinding, "lines"> {
+  if (errors.length === 0) return {};
+  return {
+    lines: errors.slice(0, MAX_FINDING_LINES).map(({ line, path }) => {
+      const file = path?.match(/[\\/]subagents[\\/]([^\\/]+)$/)?.[1];
+      return file ? { line, file: `subagents/${file}` } : { line };
+    }),
+  };
 }
 
 export interface SessionHealthReport {
@@ -79,8 +105,10 @@ export function inspectSessionHealth(
   coverage?: ParseCoverage,
 ): SessionHealthReport {
   const findings: SessionHealthFinding[] = [];
-  const schemaErrors = parseErrors.filter((error) => error.error.startsWith("schema mismatch"));
-  const skippedErrors = parseErrors.length - schemaErrors.length;
+  const isDrift = (error: ParseError) => error.error.startsWith("schema mismatch");
+  const schemaErrors = parseErrors.filter(isDrift);
+  const skipped = parseErrors.filter((error) => !isDrift(error));
+  const skippedErrors = skipped.length;
   const unknownEvents = coverage?.unknownEvents ?? schemaErrors.length;
   const bookkeepingEvents = coverage?.bookkeepingEvents ?? 0;
 
@@ -92,6 +120,7 @@ export function inspectSessionHealth(
       evidence: `${plural(skippedErrors, "line")} could not be represented as session events and were skipped.`,
       action:
         "Preserve the source file and inspect the reported JSONL lines before relying on this history.",
+      ...linesOf(skipped),
     });
   }
   if (unknownEvents > 0) {
@@ -102,6 +131,7 @@ export function inspectSessionHealth(
       evidence: `${plural(unknownEvents, "line")} used an unfamiliar schema, or an unfamiliar type that carries a message or usage, and remained available through tolerant parsing.`,
       action:
         "Update cc-analyzer if possible; the installed Claude Code version may write newer fields.",
+      ...linesOf(schemaErrors),
     });
   }
 
@@ -158,9 +188,10 @@ export function inspectSessionHealth(
       code: "multiple-session-ids",
       severity: "error",
       title: "Multiple session IDs appear in one source",
-      evidence: `${sessionIds.size} distinct session IDs were recorded: ${[...sessionIds].slice(0, 3).join(", ")}${sessionIds.size > 3 ? ", …" : ""}.`,
+      evidence: `${sessionIds.size} distinct session IDs were recorded.`,
       action:
         "Do not resume this file until you verify whether histories were concatenated or copied incorrectly.",
+      sessionIds: [...sessionIds].slice(0, 3),
     });
   }
 

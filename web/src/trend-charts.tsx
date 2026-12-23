@@ -9,17 +9,21 @@ import {
   type CSSProperties,
   memo,
   type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { EmptyNotice } from "./AsyncNotice.tsx";
+import { announce } from "./announce.tsx";
 import type { DayRow, ModelDayRow, ScatterSession } from "./api.ts";
 import {
   type BurnMetric,
+  bucketRange,
   bucketSeries,
-  calendarDays,
   fillDailyGaps,
   fitGranularity,
   type Granularity,
@@ -27,7 +31,6 @@ import {
   metricValue,
   seriesAverage,
   seriesTotal,
-  weekOf,
 } from "./api.ts";
 import {
   ActiveDot,
@@ -43,11 +46,16 @@ import {
   viewBoxX,
 } from "./chart-hover.tsx";
 import { areaPath, linePath } from "./chart-path.ts";
+import { callDaysHref } from "./evidence-link.ts";
 import { maxOf } from "./extent.ts";
 import { count, duration, usd } from "./format.ts";
+import { useCostWords } from "./live-store.ts";
+import { type MixDay, modelMixData } from "./model-mix.ts";
 import { link, useHashParam } from "./router.ts";
 import { Seg } from "./Seg.tsx";
 import { SessionLink } from "./SessionLink.tsx";
+import { useWindowed } from "./useWindowed.tsx";
+import { pan, type ZoomWindow, zoomIn } from "./zoom-window.ts";
 
 export type { BurnMetric, Granularity };
 export { areaPath, linePath };
@@ -107,11 +115,14 @@ export function YAxis({
   scale?: number;
 }) {
   if (!(max > 0)) return null;
+  // A tick that prints the same text as another says nothing, or something
+  // wrong: an error rate that never left 0% read "0.0%" three times, and a peak
+  // of one session put a second "1" at the middle.
   const ticks = [
+    { key: "zero", value: 0 },
     { key: "max", value: max },
     { key: "mid", value: max / 2 },
-    { key: "zero", value: 0 },
-  ];
+  ].filter((t, i, all) => all.findIndex((o) => format(o.value) === format(t.value)) === i);
   // No aria-hidden: the enclosing svg is role="img" with its own label, so
   // assistive tech never walks into these marks anyway.
   return (
@@ -200,71 +211,101 @@ export function useChartFrame(baseHeight: number, width = CHART_W) {
   return { ref, scale, H: Math.round(baseHeight * clamp(scale, 1, MAX_CHART_STRETCH)) };
 }
 
-/** A collapsed data table whose rows exist only while it is open. `<details>`
+/** A collapsed data table for the chart called `name`, whose rows exist only while it is open. `<details>`
  *  hides its content but React still builds it, and a 30,000-call session
  *  carries five of these. */
-export function DataDetails({ summary, children }: { summary: string; children: () => ReactNode }) {
+export function DataDetails({ name, children }: { name: string; children: () => ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <details className="chart-data" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{summary}</summary>
+      <summary>View data: {name}</summary>
       {open ? children() : null}
     </details>
   );
 }
 
-/** The tabular fallback every chart carries: exact values for keyboard, touch,
- *  and assistive-technology users, and the app's copy/export escape hatch.
- *  Memoized: pass stable `labels` / `values` / `format` from a chart that
- *  re-renders on hover, or an open table is rebuilt on every pointer move.
- *  A null value is a period with nothing to measure. */
-export const ChartData = memo(function ChartData({
-  labels,
-  values,
-  format = String,
-  labelHeading = "Period",
-  valueHeading = "Value",
-}: {
-  labels: string[];
-  values: (number | null)[];
-  format?: (value: number) => string;
-  labelHeading?: string;
-  valueHeading?: string;
-}) {
-  return (
-    <DataDetails summary="View Chart Data">
-      {() => (
-        <div className="tablewrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{labelHeading}</th>
-                <th className="num">{valueHeading}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {labels.map((label, index) => {
-                const value = values[index] ?? null;
-                return (
-                  <tr key={label}>
-                    <td>{label}</td>
-                    <td className="num">{value === null ? "—" : format(value)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </DataDetails>
-  );
-});
+export interface DataColumn<R> {
+  heading: string;
+  /** Null, undefined or "" is a value the row does not have. */
+  cell: (row: R, index: number) => ReactNode;
+  /** Words rather than a number: left-aligned. */
+  text?: boolean;
+}
 
-/** x position of point i out of n across a `width` viewport. */
+/** Rows a data table shows at first: a session can hold tens of thousands of calls. */
+const DATA_ROWS = 1000;
+
+function DataTable<R>({
+  name,
+  rows,
+  columns,
+}: {
+  name: string;
+  rows: readonly R[];
+  columns: readonly DataColumn<R>[];
+}) {
+  const { limit, more } = useWindowed(`data:${name}`, rows.length, DATA_ROWS);
+  const cls = (column: DataColumn<R>) => (column.text ? undefined : "num");
+  return (
+    <>
+      <div className="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              {columns.map((c) => (
+                <th key={c.heading} className={cls(c)}>
+                  {c.heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice(0, limit).map((row, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: point order is fixed
+              <tr key={i}>
+                {columns.map((c) => {
+                  const value = c.cell(row, i);
+                  return (
+                    <td key={c.heading} className={cls(c)}>
+                      {value === null || value === undefined || value === "" ? "—" : value}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {more}
+    </>
+  );
+}
+
+/** The tabular fallback every chart carries: exact values for keyboard, touch,
+ *  and assistive-technology users, and the app's copy/export escape hatch. It
+ *  holds everything the chart and its tooltip show, one column each, not just
+ *  the plotted value.
+ *  Memoized: pass stable `rows` and `columns` from a chart that re-renders on
+ *  hover, or an open table is rebuilt on every pointer move. */
+export const ChartData = memo(function ChartData<R>(props: {
+  name: string;
+  rows: readonly R[];
+  columns: readonly DataColumn<R>[];
+}) {
+  return <DataDetails name={props.name}>{() => <DataTable {...props} />}</DataDetails>;
+}) as <R>(props: {
+  /** What the chart is called; a page carries several of these. */
+  name: string;
+  rows: readonly R[];
+  columns: readonly DataColumn<R>[];
+}) => ReactNode;
+
+/** x position of point i out of n across a `width` viewport. A lone point sits in
+ *  the middle: at the left edge it would hide under the y labels. */
 export const xScale =
   (n: number, width = CHART_W, pad = CHART_PAD) =>
   (i: number): number =>
-    n <= 1 ? pad : (i / (n - 1)) * (width - pad * 2) + pad;
+    n <= 1 ? width / 2 : (i / (n - 1)) * (width - pad * 2) + pad;
 
 /** The marks of a line chart: everything that does not depend on the pointer,
  *  so a hover re-renders one crosshair instead of the whole series. */
@@ -317,6 +358,7 @@ export function LineChart({
   area = false,
   title,
   color = "var(--signal)",
+  hrefOf,
 }: {
   /** One per label; null is a period with nothing to measure, drawn as a gap. */
   values: (number | null)[];
@@ -327,14 +369,16 @@ export function LineChart({
   /** What the line measures: the tooltip row, svg title and aria-label. */
   title: string;
   color?: string;
+  /** The sessions behind a point, linked from its pinned tooltip and the table. */
+  hrefOf?: (label: string) => string | undefined;
 }) {
   const { ref, scale, H } = useChartFrame(height);
   const tick = format;
   const full = values.length;
-  // Brush-to-zoom keeps a window [lo, hi] into the full series; drag across the
-  // chart to set it, and everything below (hover, dots, axis) reads the window
+  // Zoom keeps a window [lo, hi] into the full series; drag across the chart or
+  // use the buttons under it to set it, and everything below (hover, dots, axis) reads the window
   // while the tabular fallback still shows every point.
-  const [zoom, setZoom] = useState<[number, number] | null>(null);
+  const [zoom, setZoom] = useState<ZoomWindow | null>(null);
   const lo = zoom ? clamp(zoom[0], 0, Math.max(full - 1, 0)) : 0;
   const hi = zoom ? clamp(zoom[1], lo, Math.max(full - 1, 0)) : Math.max(full - 1, 0);
   const zoomed = zoom !== null && hi - lo >= 1 && (lo > 0 || hi < full - 1);
@@ -345,8 +389,8 @@ export function LineChart({
   const vLabels = zoomed ? labels.slice(lo, hi + 1) : labels;
   const n = vValues.length;
   const max = maxOf(present(vValues), 1e-9);
-  // aria-label describes the whole series, not the mouse-only zoom window — an
-  // AT user can't brush, so the summary must not silently narrow.
+  // aria-label describes the whole series, zoomed or not: the summary must not
+  // silently narrow.
   const fullMax = maxOf(present(values), 1e-9);
   const x = xScale(n);
   const y = valueScale(max, H);
@@ -431,6 +475,26 @@ export function LineChart({
     setBrush(null);
     bind.onPointerLeave();
   };
+  const columns = useMemo<DataColumn<string>[]>(
+    () => [
+      {
+        heading: "Period",
+        text: true,
+        cell: (label) => {
+          const href = hrefOf?.(label);
+          return href ? <a href={href}>{label}</a> : label;
+        },
+      },
+      {
+        heading: title,
+        cell: (_, i) => {
+          const v = values[i] ?? null;
+          return v === null ? null : format(v);
+        },
+      },
+    ],
+    [title, values, format, hrefOf],
+  );
   const brushRect = brush
     ? { x: Math.min(brush.a, brush.b), w: Math.abs(brush.a - brush.b) }
     : null;
@@ -483,37 +547,122 @@ export function LineChart({
               value={active.p === null ? "no data" : tick(active.p)}
               color={color}
             />
+            {pinned && <SessionsLink href={hrefOf?.(vLabels[active.i] ?? "")} />}
           </ChartTip>
         )}
       </div>
       <div className="axis">
         <span>{vLabels[0]}</span>
-        {zoomed ? (
-          <button type="button" className="chart-reset" onClick={() => setZoom(null)}>
-            reset zoom ({n} of {full})
-          </button>
-        ) : (
-          <span className="muted">drag to zoom · click to pin</span>
-        )}
         <span>{vLabels[n - 1]}</span>
       </div>
-      <ChartData labels={labels} values={values} format={format} valueHeading={title} />
+      {full > 2 && (
+        <ZoomControls
+          title={title}
+          labels={labels}
+          window={[lo, hi]}
+          zoomed={zoomed}
+          center={pinned && active ? lo + active.i : undefined}
+          onChange={(next) => {
+            setZoom(next);
+            unpin();
+          }}
+        />
+      )}
+      <ChartData name={title.toLowerCase()} rows={labels} columns={columns} />
     </>
+  );
+}
+
+const SessionsLink = ({ href }: { href: string | undefined }) =>
+  href ? <a href={href}>show sessions →</a> : null;
+
+/** The way to zoom without dragging: halve the window (around a pinned point),
+ *  then move it. */
+function ZoomControls({
+  title,
+  labels,
+  window: view,
+  zoomed,
+  center,
+  onChange,
+}: {
+  title: string;
+  labels: string[];
+  window: ZoomWindow;
+  zoomed: boolean;
+  center?: number;
+  onChange: (next: ZoomWindow | null) => void;
+}) {
+  const full = labels.length;
+  const [lo, hi] = view;
+  const enlarge = useRef<HTMLButtonElement>(null);
+  // The other buttons leave with the zoom; the keyboard stays on this one.
+  const reset = useRef(false);
+  useEffect(() => {
+    if (reset.current && !zoomed) enlarge.current?.focus({ preventScroll: true });
+    reset.current = false;
+  }, [zoomed]);
+  const go = (next: ZoomWindow) => {
+    if (next[0] === lo && next[1] === hi) return;
+    onChange(next);
+    announce(
+      `${title}: ${labels[next[0]]} to ${labels[next[1]]}, ${next[1] - next[0] + 1} of ${full} points`,
+    );
+  };
+  // Never `disabled` at an end: that would drop the focus of whoever just
+  // pressed it.
+  const step = (label: string, next: ZoomWindow, ref?: RefObject<HTMLButtonElement | null>) => (
+    <button
+      ref={ref}
+      type="button"
+      className="chart-button"
+      aria-disabled={next[0] === lo && next[1] === hi}
+      onClick={() => go(next)}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <fieldset className="chart-zoom">
+      <legend className="sr-only">Zoom: {title}</legend>
+      {step("Zoom in", zoomIn(view, center), enlarge)}
+      {zoomed ? (
+        <>
+          {step("← Earlier", pan(view, -1, full))}
+          {step("Later →", pan(view, 1, full))}
+          <button
+            type="button"
+            className="chart-button"
+            onClick={() => {
+              reset.current = true;
+              onChange(null);
+              announce(`${title}: all ${full} points`);
+            }}
+          >
+            Reset zoom ({hi - lo + 1} of {full})
+          </button>
+        </>
+      ) : (
+        <span className="muted">or drag across the chart · click to pin</span>
+      )}
+    </fieldset>
   );
 }
 
 /* ——— Burn panel (owns its metric/granularity controls) ———————————————— */
 
-const BURN_TITLES: Record<BurnMetric, string> = {
-  cost: "Spend",
-  tokens: "Tokens",
-  sessions: "Sessions",
-};
-
-export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] }) {
+export const BurnPanel = memo(function BurnPanel({
+  daily,
+  projectId,
+}: {
+  daily: DayRow[];
+  projectId?: string;
+}) {
   const metrics = ["cost", "tokens", "sessions"] as const;
   const granularities = ["day", "week", "month"] as const;
   const [metric, setMetric] = useHashParam<BurnMetric>("burn", "cost", metrics);
+  const words = useCostWords();
+  const title = { cost: words.Spend, tokens: "Tokens", sessions: "Sessions" }[metric];
   // Day granularity plots one point per calendar day, and a long history
   // collapses into moiré. `fitGranularity` picks the finest bucketing that
   // still gives each point `MIN_PX_PER_POINT`.
@@ -543,6 +692,13 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
   const series = useMemo(() => bucketSeries(filled, granularity), [filled, granularity]);
   const values = useMemo(() => series.map((p) => metricValue(p, metric)), [series, metric]);
   const labels = useMemo(() => series.map((p) => p.label), [series]);
+  const hrefOf = useCallback(
+    (label: string) =>
+      series.some((p) => p.label === label && p.sessions > 0)
+        ? callDaysHref(bucketRange(label, granularity), projectId)
+        : undefined,
+    [series, granularity, projectId],
+  );
   const total = seriesTotal(daily, metric);
   const peakIdx = values.reduce((b, v, i) => (v > (values[b] ?? -1) ? i : b), 0);
   const avg = seriesAverage(values, metric);
@@ -585,7 +741,8 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
             format={(v) => fmt(metric, v)}
             height={220}
             area
-            title={BURN_TITLES[metric]}
+            title={title}
+            hrefOf={hrefOf}
           />
         </>
       )}
@@ -595,9 +752,6 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
 
 /* ——— Model mix stacked area ————————————————————————————————————————— */
 
-/** Distinct band colors (`mix-0`…`mix-6`). Past this the tail folds into one
- *  "other" band — reusing a color would make two bands claim one swatch. */
-const MAX_MIX_BANDS = 7;
 /** The band fill colors, in `mix-0`…`mix-6` order — mirrors styles.css so the
  *  tooltip keys match the stacked bands. */
 const MIX_COLORS = [
@@ -609,71 +763,47 @@ const MIX_COLORS = [
   "var(--data-clay)",
   "var(--data-neutral)",
 ];
-/** Past this many days the tabular fallback buckets by ISO week; a two-year
- *  daily table is data, not a reading. */
-const MIX_TABLE_MAX_DAYS = 92;
-
-export const ModelMix = memo(function ModelMix({ rows }: { rows: ModelDayRow[] }) {
+export const ModelMix = memo(function ModelMix({
+  rows,
+  projectId,
+}: {
+  rows: ModelDayRow[];
+  projectId?: string;
+}) {
   // Guard here so the chart body's hooks stay unconditional (rules of hooks).
-  if (rows.length === 0) return <EmptyNotice>No dated model spend in the index.</EmptyNotice>;
-  return <ModelMixChart rows={rows} />;
+  if (rows.length === 0) return <EmptyNotice>No dated model usage in the index.</EmptyNotice>;
+  return <ModelMixChart rows={rows} projectId={projectId} />;
 });
 
-function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
-  const firstDay = rows[0]?.day ?? "";
-  const lastDay = rows[rows.length - 1]?.day ?? "";
-  const modelTotals = new Map<string, number>();
-  for (const r of rows) modelTotals.set(r.model, (modelTotals.get(r.model) ?? 0) + r.cost);
-  const ranked = [...modelTotals.entries()]
-    .sort((a, b) => b[1] - a[1] || (a[0] === "other" ? 1 : -1))
-    .map(([m]) => m);
-  // Keep the top N-1 as themselves and fold the tail into one labelled band, so
-  // every band on screen owns exactly one color.
-  const folded = ranked.length > MAX_MIX_BANDS ? ranked.slice(MAX_MIX_BANDS - 1) : [];
-  const otherLabel = folded.length > 0 ? `other (${folded.length} models)` : null;
-  const foldedSet = new Set(folded);
-  const bandOf = (model: string) => (foldedSet.has(model) ? (otherLabel as string) : model);
-  const models = otherLabel ? [...ranked.slice(0, MAX_MIX_BANDS - 1), otherLabel] : [...ranked];
-  const totals = new Map<string, number>();
-  for (const [model, cost] of modelTotals) {
-    const band = bandOf(model);
-    totals.set(band, (totals.get(band) ?? 0) + cost);
-  }
-  const grandTotal = [...totals.values()].reduce((s, v) => s + v, 0);
-  const days = calendarDays(firstDay, lastDay);
-  const byDay = new Map<string, Map<string, number>>();
-  for (const r of rows) {
-    let m = byDay.get(r.day);
-    if (!m) {
-      m = new Map();
-      byDay.set(r.day, m);
-    }
-    const band = bandOf(r.model);
-    m.set(band, (m.get(band) ?? 0) + r.cost);
-  }
+/** Half the width of the column a one-day model mix is drawn as. */
+const LONE_DAY_HALF_W = 40;
+
+function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: string }) {
+  const words = useCostWords();
+  const { bands: mix, days, other, total: grandTotal } = useMemo(() => modelMixData(rows), [rows]);
   const W = CHART_W;
   const pad = CHART_PAD;
   const { ref, scale, H } = useChartFrame(220);
-  const maxTotal = Math.max(
-    ...days.map((d) => models.reduce((s, m) => s + (byDay.get(d)?.get(m) ?? 0), 0)),
+  const maxTotal = maxOf(
+    days.map((d) => d.total),
     1e-9,
   );
-  const x = (i: number) => (days.length <= 1 ? pad : (i / (days.length - 1)) * (W - pad * 2) + pad);
+  const x = xScale(days.length, W, pad);
+  // One day has no width to fill between, so its bands become one stacked column.
+  const edges = days.length === 1 ? [-LONE_DAY_HALF_W, LONE_DAY_HALF_W] : [0];
   const y = (v: number) => H - pad - (v / maxTotal) * (H - pad * 2);
   // Cumulative tops per band: band k fills between top(k-1) and top(k).
   const cum = days.map(() => 0);
-  const bands = models.map((model, mi) => {
+  const bands = mix.map(({ name: model, total }, mi) => {
     const lower = [...cum];
     days.forEach((d, i) => {
-      cum[i] = (cum[i] ?? 0) + (byDay.get(d)?.get(model) ?? 0);
+      cum[i] = (cum[i] ?? 0) + (d.costs[mi] ?? 0);
     });
     const upper = [...cum];
-    const fwd = upper.map((v, i) => `${i === 0 ? "M" : "L"} ${x(i).toFixed(1)},${y(v).toFixed(1)}`);
-    const back = lower
-      .map((v, i) => `L ${x(i).toFixed(1)},${y(v).toFixed(1)}`)
-      .reverse()
-      .join(" ");
-    return { model, path: `${fwd.join(" ")} ${back} Z`, cls: `mix-${mi}` };
+    const along = (tops: number[]) =>
+      tops.flatMap((v, i) => edges.map((dx) => `${(x(i) + dx).toFixed(1)},${y(v).toFixed(1)}`));
+    const path = `M ${[...along(upper), ...along(lower).reverse()].join(" L ")} Z`;
+    return { model, total, path, cls: `mix-${mi}` };
   });
   const share = (v: number) => (grandTotal > 0 ? `${((v / grandTotal) * 100).toFixed(0)}%` : "—");
   // Crosshair finds the day; the tooltip lists every band at that day. A legend
@@ -681,7 +811,22 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
   const { hover, pinned, bind } = usePointerIndex(days.length, lineLocate(days.length, W, pad), W);
   const hd = activeAt(hover, days, days.length, x);
   const [focusBand, setFocusBand] = useState<string | null>(null);
-  const dayTotal = (day: string) => models.reduce((s, m) => s + (byDay.get(day)?.get(m) ?? 0), 0);
+  const columns = useMemo<DataColumn<MixDay>[]>(
+    () => [
+      {
+        heading: "Day",
+        text: true,
+        cell: ({ day, used }) =>
+          used ? <a href={callDaysHref({ start: day, end: day }, projectId)}>{day}</a> : day,
+      },
+      ...mix.map(({ name }, i) => ({
+        heading: name,
+        cell: (d: MixDay) => usd(d.costs[i] ?? 0),
+      })),
+      { heading: "Total", cell: (d) => usd(d.total) },
+    ],
+    [mix, projectId],
+  );
   return (
     <>
       <div className="chart-wrap">
@@ -691,10 +836,10 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
           viewBox={`0 0 ${W} ${H}`}
           style={chartBox(W, H)}
           role="img"
-          aria-label={`Daily model spend as a stacked area chart across ${bands.length} models`}
+          aria-label={`Daily ${words.spend} per model as a stacked area chart across ${bands.length} models`}
           {...bind}
         >
-          <title>Spend per model over time</title>
+          <title>{`${words.Spend} per model over time`}</title>
           {bands.map((b) => (
             <path
               key={b.model}
@@ -710,9 +855,9 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
         </svg>
         {hd && (
           <ChartTip x={hd.x} width={W} pinned={pinned}>
-            <TipHead>{hd.p}</TipHead>
-            {models.map((m, mi) => {
-              const v = byDay.get(hd.p)?.get(m) ?? 0;
+            <TipHead>{hd.p.day}</TipHead>
+            {mix.map(({ name: m }, mi) => {
+              const v = hd.p.costs[mi] ?? 0;
               return v > 0 ? (
                 <TipRow
                   key={m}
@@ -723,13 +868,22 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
                 />
               ) : null;
             })}
-            <TipRow label="total" value={usd(dayTotal(hd.p))} />
+            <TipRow label="total" value={usd(hd.p.total)} />
+            {pinned && (
+              <SessionsLink
+                href={
+                  hd.p.used
+                    ? callDaysHref({ start: hd.p.day, end: hd.p.day }, projectId)
+                    : undefined
+                }
+              />
+            )}
           </ChartTip>
         )}
       </div>
       <div className="axis">
-        <span>{days[0]}</span>
-        <span>{days[days.length - 1]}</span>
+        <span>{days[0]?.day}</span>
+        <span>{days.at(-1)?.day}</span>
       </div>
       <div className="legend">
         {bands.map((b) => (
@@ -743,82 +897,17 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
             onBlur={() => setFocusBand(null)}
           >
             <span className={`legend-swatch ${b.cls}`} />
-            {b.model} · {usd(totals.get(b.model) ?? 0)} · {share(totals.get(b.model) ?? 0)}
+            {b.model} · {usd(b.total)} · {share(b.total)}
           </button>
         ))}
       </div>
-      {otherLabel && (
+      {other && (
         <p className="muted spark-cap">
-          “{otherLabel}” folds {folded.join(", ")}.
+          “{other.name}” folds {other.models.join(", ")}.
         </p>
       )}
-      <ModelMixTable bands={models} days={days} byDay={byDay} />
+      <ChartData name="model mix" rows={days} columns={columns} />
     </>
-  );
-}
-
-/** The model mix's tabular fallback: the daily series the bands are built from,
- *  bucketed by ISO week once a daily table stops being readable. */
-function ModelMixTable({
-  bands,
-  days,
-  byDay,
-}: {
-  bands: string[];
-  days: string[];
-  byDay: Map<string, Map<string, number>>;
-}) {
-  const bucketed = days.length > MIX_TABLE_MAX_DAYS;
-  const periods = new Map<string, Map<string, number>>();
-  for (const day of days) {
-    const key = bucketed ? `wk ${weekOf(day)}` : day;
-    let into = periods.get(key);
-    if (!into) {
-      into = new Map<string, number>();
-      periods.set(key, into);
-    }
-    for (const [band, cost] of byDay.get(day) ?? []) into.set(band, (into.get(band) ?? 0) + cost);
-  }
-  const entries = [...periods.entries()].filter(([, m]) => [...m.values()].some((v) => v > 0));
-  return (
-    <DataDetails summary="View Chart Data">
-      {() => (
-        <>
-          <p className="muted spark-cap">
-            {bucketed ? "bucketed by ISO week" : "one row per day"} · {entries.length} periods ·
-            dollars per model
-          </p>
-          <div className="tablewrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Period</th>
-                  {bands.map((b) => (
-                    <th key={b} className="num">
-                      {b}
-                    </th>
-                  ))}
-                  <th className="num">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map(([key, m]) => (
-                  <tr key={key}>
-                    <td>{key}</td>
-                    {bands.map((b) => (
-                      <td key={b} className="num">
-                        {usd(m.get(b) ?? 0)}
-                      </td>
-                    ))}
-                    <td className="num">{usd(bands.reduce((s, b) => s + (m.get(b) ?? 0), 0))}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
-    </DataDetails>
   );
 }
 
@@ -906,7 +995,7 @@ export const Scatter = memo(function Scatter({
   const yOf = (v: number) => H - pad - Math.sqrt(v / maxY) * (H - pad * 2);
   // Nearest-point hit test: the reader only has to be closest, not dead-center
   // on a 3.5px dot. Hooks run before the empty-state early return.
-  const { hover, pinned, bind } = usePointerNearest(usable, x, y, W, H);
+  const { hover, pinned, bind } = usePointerNearest(usable, (p) => p.path, x, y, W, H);
   const hp = hover !== null ? usable[hover] : null;
   // Built once per series, not per hover; the active point is drawn on top.
   // biome-ignore lint/correctness/useExhaustiveDependencies: x/y are pure functions of these
@@ -914,7 +1003,7 @@ export const Scatter = memo(function Scatter({
     () =>
       usable.map((p) =>
         link.sessionRow(p) ? (
-          // Pointer-only: hundreds of unnamed links inside a role="img" would
+          // Pointer-only: hundreds of unnamed links would
           // block the keyboard from everything after the chart. The data table
           // below lists the same links by title.
           <a key={p.path} href={link.sessionRow(p)} tabIndex={-1}>
@@ -935,8 +1024,8 @@ export const Scatter = memo(function Scatter({
           className="scatter"
           viewBox={`0 0 ${W} ${H}`}
           style={chartBox(W, H)}
-          role="img"
-          aria-label={`Session cost by ${xAxis === "wall" ? "wall time" : "active time"} scatter plot`}
+          // Not itself the image: one may not hold links, so the axis below is it.
+          role="presentation"
           {...bind}
         >
           <title>Session cost vs duration</title>
@@ -948,7 +1037,13 @@ export const Scatter = memo(function Scatter({
             )}
           </g>
           {/* After the dots, so a label's backdrop sits on top — see YAxis's doc. */}
-          <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} scale={scale} />
+          {/* biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: a plain group, nothing in it is interactive */}
+          <g
+            role="img"
+            aria-label={`Session cost by ${xAxis === "wall" ? "wall time" : "active time"} scatter plot`}
+          >
+            <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} scale={scale} />
+          </g>
         </svg>
         {hp && (
           <ChartTip
@@ -981,7 +1076,7 @@ export const Scatter = memo(function Scatter({
           {dropped === 1 ? "is" : "are"} not plotted.
         </p>
       )}
-      <DataDetails summary="View Session Data">
+      <DataDetails name="cost × duration">
         {() => (
           <div className="tablewrap">
             <table>
@@ -991,6 +1086,7 @@ export const Scatter = memo(function Scatter({
                   <th className="num">Cost</th>
                   <th className="num">Wall</th>
                   <th className="num">Active</th>
+                  <th className="num">Turns</th>
                 </tr>
               </thead>
               <tbody>
@@ -1002,6 +1098,7 @@ export const Scatter = memo(function Scatter({
                     <td className="num">{usd(point.cost)}</td>
                     <td className="num">{duration(point.durationMs)}</td>
                     <td className="num">{duration(point.activeMs)}</td>
+                    <td className="num">{count(point.turns)}</td>
                   </tr>
                 ))}
               </tbody>

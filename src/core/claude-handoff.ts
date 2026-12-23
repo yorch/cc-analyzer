@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { SessionAnalysis } from "./analyze.ts";
+import { endingSignals, signalExitCode } from "./ending-signals.ts";
 import { formatCount, formatUSD, pct } from "./format-shared.ts";
 import { cacheTokens, ioTokens } from "./pricing.ts";
 import type { WhatIfRepricing } from "./stats-types.ts";
@@ -169,7 +170,8 @@ export function buildAnalysisPrompt(
 export type AnalysisEvent =
   | { type: "text"; delta: string }
   | { type: "result"; text: string; costUsd?: number; model: string }
-  | { type: "error"; message: string };
+  /** `costUsd`: what the run cost before it failed, when Claude Code said so. */
+  | { type: "error"; message: string; costUsd?: number };
 
 /** The subset of a spawned process this module consumes — injectable for tests. */
 export interface SpawnedProcess {
@@ -182,19 +184,102 @@ export interface SpawnedProcess {
 
 export type Spawner = (cmd: string[], cwd: string) => SpawnedProcess;
 
+/** How long a child may take to end when asked, before it is killed. Shorter than
+ *  what service managers and `docker stop` give cc-analyzer itself. */
+const STOP_GRACE_MS = 3000;
+
+interface Child {
+  kill(signal?: NodeJS.Signals): void;
+  exited: Promise<number>;
+}
+
+/** The children of runs in progress, for `stopWithUs`. */
+const running = new Set<Child>();
+/** Set while `stopWithUs` waits for them. */
+let ending = false;
+
+/** Ask a child to end, and kill it when it does not. */
+function stop(child: Child): void {
+  child.kill();
+  const timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+  const done = () => clearTimeout(timer);
+  void child.exited.then(done, done);
+}
+
+/** Stop every run and wait until each is gone. For just before `process.exit()`,
+ *  which would leave a child that was only asked to end, and does not. */
+export async function stopClaudeRuns(): Promise<void> {
+  for (const child of running) stop(child);
+  // A run that starts while `stopWithUs` waits is stopped by `start`.
+  while (running.size > 0) await Promise.allSettled([...running].map((c) => c.exited));
+}
+
+/**
+ * A signal that ends this process ends its Claude runs: they cost money and have
+ * nobody left to read them. A closed terminal or `kill` reaches only this process,
+ * and a signal nothing listens for runs no cleanup at all. Once the children are
+ * gone the signal is raised again without this listener, so whoever else
+ * handles it (the CLI, Ink restoring the terminal) or the default action decides
+ * how the process exits. A second signal does not wait for them.
+ *
+ * SIGQUIT's default action also writes a core dump. One of ours helps nobody and
+ * can take many seconds, so then the process just exits with the same code.
+ */
+function stopWithUs(signal: NodeJS.Signals): void {
+  if (ending) {
+    for (const child of running) child.kill("SIGKILL");
+    return;
+  }
+  ending = true;
+  void (async () => {
+    await stopClaudeRuns();
+    unlisten();
+    ending = false;
+    if (signal === "SIGQUIT" && process.listenerCount(signal) === 0)
+      process.exit(signalExitCode(signal));
+    process.kill(process.pid, signal);
+  })();
+}
+
+function unlisten(): void {
+  for (const s of endingSignals()) process.off(s, stopWithUs);
+}
+
+/**
+ * Start a child that ends with this process. The listeners come first: a signal
+ * between the two would end this process and leave the child. One that arrives
+ * while the child starts is delivered after it is in `running`.
+ */
+function start<T extends Child>(spawn: () => T): T {
+  if (running.size === 0 && !ending) for (const s of endingSignals()) process.on(s, stopWithUs);
+  const unlistenIfLast = () => {
+    if (running.size === 0 && !ending) unlisten();
+  };
+  let child: T;
+  try {
+    child = spawn();
+  } catch (error) {
+    unlistenIfLast();
+    throw error;
+  }
+  running.add(child);
+  if (ending) stop(child);
+  const done = () => {
+    if (running.delete(child)) unlistenIfLast();
+  };
+  void child.exited.then(done, done);
+  return child;
+}
+
 const defaultSpawner: Spawner = (cmd, cwd) => {
-  const child = Bun.spawn(cmd, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const child = start(() =>
+    Bun.spawn(cmd, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }),
+  );
   return {
     stdout: child.stdout,
     stderr: child.stderr,
     exited: child.exited,
-    kill: () => {
-      try {
-        child.kill();
-      } catch {
-        // already gone
-      }
-    },
+    kill: () => stop(child),
   };
 };
 
@@ -246,8 +331,13 @@ export function analysisArgv(opts: RunAnalysisOptions): string[] {
   ];
 }
 
-async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+/** The lines of `stream`, until it closes or `ended` resolves. */
+async function* readLines(
+  stream: ReadableStream<Uint8Array>,
+  ended: Promise<void>,
+): AsyncGenerator<string> {
   const reader = stream.getReader();
+  void ended.then(() => reader.cancel().catch(() => {}));
   const decoder = new TextDecoder();
   let buf = "";
   try {
@@ -267,6 +357,18 @@ async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<st
   } finally {
     reader.releaseLock();
   }
+}
+
+/** All of `stream` until it closes or `ended` resolves; what was read when it fails.
+ *  Cancelled through its reader: `stream.cancel()` keeps the pipe open in Bun 1.3. */
+async function textOf(stream: ReadableStream<Uint8Array>, ended: Promise<void>): Promise<string> {
+  let text = "";
+  try {
+    for await (const line of readLines(stream, ended)) text += `${line}\n`;
+  } catch {
+    // best-effort
+  }
+  return text;
 }
 
 /**
@@ -292,11 +394,20 @@ export async function* runClaudeAnalysis(
       exited = true;
     },
   );
-  const onAbort = () => proc.kill?.();
+  // A cancelled run is over when the child is: something it started can still
+  // hold the pipe open.
+  const cancelled = Promise.withResolvers<void>();
+  const onAbort = () => {
+    if (!exited) proc.kill?.();
+    const done = () => cancelled.resolve();
+    void proc.exited.then(done, done);
+  };
   if (opts.signal?.aborted) onAbort();
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
+  // Read from the start, so a child that writes much of it never waits for us.
+  const errorText = proc.stderr ? textOf(proc.stderr, cancelled.promise) : Promise.resolve("");
   try {
-    for await (const line of readLines(proc.stdout)) {
+    for await (const line of readLines(proc.stdout, cancelled.promise)) {
       const trimmed = line.trim();
       if (trimmed.length === 0) continue;
       let obj: Record<string, unknown>;
@@ -314,15 +425,16 @@ export async function* runClaudeAnalysis(
       }
       if (obj.type === "result") {
         sawResult = true;
+        const costUsd = typeof obj.total_cost_usd === "number" ? obj.total_cost_usd : undefined;
         if (obj.is_error === true || typeof obj.result !== "string") {
           const msg =
             typeof obj.result === "string" ? obj.result : (obj.subtype as string) || "run failed";
-          yield { type: "error", message: msg };
+          yield { type: "error", message: msg, costUsd };
         } else {
           yield {
             type: "result",
             text: obj.result,
-            costUsd: typeof obj.total_cost_usd === "number" ? obj.total_cost_usd : undefined,
+            costUsd,
             model: opts.model,
           };
         }
@@ -335,18 +447,11 @@ export async function* runClaudeAnalysis(
   } finally {
     opts.signal?.removeEventListener("abort", onAbort);
     // Early termination (consumer stopped, abort, error): don't leak the child.
-    if (!drained && !exited) proc.kill?.();
+    if (!drained) onAbort();
   }
   const code = await proc.exited;
   if (!sawResult) {
-    let stderr = "";
-    if (proc.stderr) {
-      try {
-        stderr = await new Response(proc.stderr).text();
-      } catch {
-        // best-effort
-      }
-    }
+    const stderr = await errorText;
     yield {
       type: "error",
       message:

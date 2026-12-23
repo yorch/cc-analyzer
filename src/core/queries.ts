@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import type { IndexedProject, IndexedSession, SessionWithProject } from "./api-types.ts";
 import { ownCompactions } from "./compactions.ts";
 import { type ProjectRefMatch, resolveProjectRef } from "./project-labels.ts";
+import { foldText, hasTerms, words } from "./search-words.ts";
 
 /** SQL fragments summing the two token buckets shown next to cost. */
 const IO_TOKENS = "input_tokens + output_tokens";
@@ -16,6 +17,14 @@ const CACHE_TOKENS = "cache_write_5m + cache_write_1h + cache_read";
  */
 export const LAST_ACTIVITY_MS =
   "COALESCE(CAST(ROUND((julianday(end_time) - 2440587.5) * 86400000) AS INTEGER), mtime_ms)";
+
+/**
+ * `LAST_ACTIVITY_MS` over a group. A session without a single timestamp (an
+ * empty transcript) knows only when its file was written, so it dates the group
+ * only when nothing else can.
+ */
+const GROUP_LAST_ACTIVITY_MS = `COALESCE(
+  MAX(CASE WHEN julianday(end_time) IS NOT NULL THEN ${LAST_ACTIVITY_MS} END), MAX(mtime_ms))`;
 
 /**
  * SQL expression for the Claude root a session belongs to. For this computer's
@@ -58,6 +67,7 @@ const SESSION_COLUMNS = `session_id AS sessionId,
   path,
   title,
   project_path AS projectPath,
+  project_alias AS projectAlias,
   cost_total AS cost,
   cost_estimated AS costEstimated,
   (${IO_TOKENS}) AS ioTokens,
@@ -87,7 +97,7 @@ export function listIndexedProjects(db: Database): IndexedProject[] {
         SUM(cost_total) AS cost,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens,
-        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs
+        ${GROUP_LAST_ACTIVITY_MS} AS lastActivityMs
       FROM sessions
       GROUP BY project_id
       ORDER BY lastActivityMs DESC`,
@@ -257,33 +267,70 @@ export function listAllSessions(db: Database): SessionWithProject[] {
   return rows.map(toSessionWithProject);
 }
 
+/**
+ * What an open page or TUI compares to notice that the indexed rows changed:
+ * every write that alters a row stamps `indexed_at`, and a removal changes the
+ * count. A scan that found nothing new leaves it alone (unlike the write
+ * counter in `db.ts`), so it never makes a reader reload everything.
+ */
+export function indexRevision(db: Database): string {
+  const r = db
+    .query("SELECT COUNT(*) AS n, COALESCE(MAX(indexed_at), 0) AS t FROM sessions")
+    .get() as { n: number; t: number };
+  return `${r.n}:${r.t}`;
+}
+
 /** Escape LIKE wildcards so user input matches literally (used with ESCAPE '\'). */
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
-const SEARCH_WHERE =
-  "(title LIKE ? ESCAPE '\\' OR session_id LIKE ? ESCAPE '\\' OR project_path LIKE ? ESCAPE '\\')";
-
-/** How many sessions `searchSessions` would match without its limit, so a
- *  capped result list can say so. `exceptPath` leaves one row out. */
-export function countSearchSessions(db: Database, q: string, exceptPath = ""): number {
-  const like = `%${escapeLike(q)}%`;
-  const row = db
-    .query(`SELECT COUNT(*) AS n FROM sessions WHERE ${SEARCH_WHERE} AND path <> ?`)
-    .get(like, like, like, exceptPath) as { n: number };
-  return row.n;
+export interface SessionSearchOptions {
+  limit?: number;
+  /** Narrows the matches of `q` further; the same rule applies to its words. */
+  narrow?: string;
+  /** Leaves this row out of the matches and the total. */
+  exceptPath?: string;
 }
 
-/** Sessions across all projects matching a query on title / session id / project path. */
-export function searchSessions(db: Database, q: string, limit = 100): SessionWithProject[] {
-  const like = `%${escapeLike(q)}%`;
+/**
+ * Sessions across all projects that hold every word of `q` somewhere in their
+ * title, session id, project path or project alias, most recent first, and how
+ * many match without the limit. The one rule behind the TUI's `/` and the web
+ * search (see `search-words.ts`).
+ *
+ * Matched here rather than with LIKE: that folds case for ASCII only, so
+ * "übersicht" would miss "Übersicht", and a pasted text of a thousand words
+ * is more expression than SQLite parses.
+ */
+export function searchSessions(
+  db: Database,
+  q: string,
+  { limit = 100, narrow = "", exceptPath }: SessionSearchOptions = {},
+): { sessions: SessionWithProject[]; total: number } {
+  const all = db
+    .query(
+      `SELECT path, project_path, title, session_id, project_alias FROM sessions
+      ORDER BY ${LAST_ACTIVITY_MS} DESC, path`,
+    )
+    .values() as [string, ...(string | null)[]][];
+  // A typed path that has spaces means that path, not its pieces.
+  const isPath = /^(?:[/\\]|[A-Za-z]:[\\/])/.test(q.trim()) && /\s/.test(q.trim());
+  const path = foldText(q.trim());
+  const wanted = isPath && all.some((r) => foldText(r[1] ?? "").includes(path)) ? [path] : words(q);
+  const terms = [...wanted, ...words(narrow)];
+  if (wanted.length === 0) return { sessions: [], total: 0 };
+  const paths: string[] = [];
+  let total = 0;
+  for (const [rowPath, ...fields] of all) {
+    if (rowPath === exceptPath || !hasTerms(fields.join("\n"), terms)) continue;
+    if (total++ < limit) paths.push(rowPath);
+  }
   const rows = db
     .query(
       `SELECT ${SESSION_COLUMNS} FROM sessions
-      WHERE ${SEARCH_WHERE}
-      ORDER BY mtimeMs DESC LIMIT ?`,
+      WHERE path IN (SELECT value FROM json_each(?)) ORDER BY mtimeMs DESC, path`,
     )
-    .all(like, like, like, limit) as RawSessionWithProject[];
-  return rows.map(toSessionWithProject);
+    .all(JSON.stringify(paths)) as RawSessionWithProject[];
+  return { sessions: rows.map(toSessionWithProject), total };
 }
 
 export function isIndexEmpty(db: Database): boolean {
@@ -297,6 +344,22 @@ export interface SessionRefRow {
   path: string;
   projectId: string;
   cost: number;
+}
+
+/** What the index counts for one row: its cost and calls, which leave out calls
+ *  another row owns, and the lines its files held then. */
+export function indexedTotals(
+  db: Database,
+  path: string,
+): { cost: number; apiCalls: number; lines: number } | undefined {
+  return (
+    (db
+      .query(
+        `SELECT COALESCE(cost_total, 0) AS cost, COALESCE(api_calls, 0) AS apiCalls,
+          COALESCE(parse_lines, 0) AS lines FROM sessions WHERE path = ?`,
+      )
+      .get(path) as { cost: number; apiCalls: number; lines: number } | null) ?? undefined
+  );
 }
 
 /** The session file's name without its directory or `.jsonl`. Handles both

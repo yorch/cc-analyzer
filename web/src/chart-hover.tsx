@@ -10,14 +10,14 @@
  * replacing the browser's native `<title>` tooltip (slow, unstyled, and dead on
  * dense charts whose dots are suppressed past `MAX_LINE_DOTS`).
  *
- * The tabular `<details>` fallback (`ChartData` in trend-charts.tsx) remains the
- * keyboard/no-JS path; this layer is a pointer-and-touch enhancement on top.
+ * The tabular `<details>` fallback (`ChartData` in trend-charts.tsx) is the
+ * keyboard path (cell grids also take the arrow keys, see cell-grid.ts); this layer is a pointer-and-touch enhancement on top.
  *
  * Nothing here touches the core series math (`chart-series.ts`/`stats-types.ts`)
  * — it is presentation only, so the TUI/web number parity is unaffected.
  */
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { nextTip, type Tip, type TipEvent } from "./chart-pin.ts";
 import { CHART_PAD, CHART_W } from "./trend-charts.tsx";
 
@@ -52,6 +52,9 @@ export function useOutsideClick(open: boolean, setter: unknown, close: () => voi
   useEffect(() => {
     if (!open) return;
     const onClick = (e: MouseEvent) => {
+      // Following the tooltip's own link: closing it now would take the link away
+      // before the page changes, and with it the place Back returns the focus to.
+      if ((e.target as Element | null)?.closest?.(".chart-tip a")) return;
       if (chartClicks.get(e) !== setter) latest.current();
     };
     window.addEventListener("click", onClick);
@@ -179,6 +182,7 @@ export function usePointerIndex(
  */
 export function usePointerNearest<T>(
   points: readonly T[],
+  keyOf: (p: T) => string,
   xOf: (p: T) => number,
   yOf: (p: T) => number,
   width: number,
@@ -250,11 +254,14 @@ export function usePointerNearest<T>(
     cancel();
     apply({ type: "dismiss" });
   };
-  // A new series under a pin would put it on an unrelated session.
+  // A new series: a pin stays on its own point, wherever that is now. An index
+  // left alone would name an unrelated session.
   const [prevPoints, setPrevPoints] = useState(points);
   if (points !== prevPoints) {
     setPrevPoints(points);
-    setTip(null);
+    const held = tip?.pinned ? prevPoints[tip.i] : undefined;
+    const i = held === undefined ? -1 : points.findIndex((p) => keyOf(p) === keyOf(held));
+    setTip(i < 0 ? null : { i, pinned: true });
   }
   useEscape(tip !== null, dismiss);
   useOutsideClick(tip?.pinned === true, setTip, dismiss);
@@ -331,7 +338,8 @@ function PinNote() {
  * chart too tall to carry it at the top (the timeline). Positioned as an HTML overlay inside a `.chart-wrap`
  * whose width equals the SVG's, so a viewBox x maps to a left-percentage that
  * lands on the crosshair. It anchors left, centered, or right depending on
- * where the pointer is, so it never spills past the chart edge.
+ * where the pointer is, and is moved back inside when a narrow chart leaves no
+ * room for it there.
  */
 export function ChartTip({
   x,
@@ -342,7 +350,7 @@ export function ChartTip({
 }: {
   x: number;
   width?: number;
-  y?: { top: number } | { bottom: number };
+  y?: { top: number | string } | { bottom: number | string };
   pinned?: boolean;
   children: ReactNode;
 }) {
@@ -354,8 +362,19 @@ export function ChartTip({
       : side === "start"
         ? { left: `${frac * 100}%` }
         : { left: `${frac * 100}%`, transform: "translateX(-50%)" };
+  const tip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = tip.current;
+    if (!el?.parentElement) return;
+    el.style.translate = "";
+    const box = el.parentElement.getBoundingClientRect();
+    const own = el.getBoundingClientRect();
+    const dx = Math.max(box.left - own.left, Math.min(0, box.right - own.right));
+    if (dx !== 0) el.style.translate = `${dx}px 0`;
+  });
   return (
     <div
+      ref={tip}
       className={`chart-tip ${side}${pinned ? " pinned" : ""}`}
       style={{ ...style, ...(y && "bottom" in y ? { top: "auto" } : {}), ...y }}
       role="presentation"

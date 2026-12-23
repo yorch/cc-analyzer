@@ -108,8 +108,12 @@ describe("cacheVerdict", () => {
     expect(verdict(8, { waste: 0.01, rewrites: 1, sessions: 50 })).toBe("efficient");
   });
 
-  test("no cache writes at all never divides by zero", () => {
-    expect(cacheVerdict({ ratio: 5, writeCost: 0, waste: 0, rewrites: 0 })).toBe("efficient");
+  test("too few cache writes get no verdict", () => {
+    const small = (writeCost: number) =>
+      cacheVerdict({ ratio: 0, writeCost, waste: writeCost, rewrites: 0 });
+    expect(small(0)).toBe("unrated");
+    expect(small(0.0023)).toBe("unrated");
+    expect(small(0.5)).toBe("leaky");
   });
 });
 

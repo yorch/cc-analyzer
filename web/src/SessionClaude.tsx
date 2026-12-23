@@ -61,6 +61,7 @@ export function useClaudeRun(id: string): ClaudeRun {
             } else {
               ended = true;
               failure = event.message;
+              setCost(event.costUsd);
             }
           },
           ctl.signal,
@@ -140,10 +141,10 @@ export function SessionClaude({ run, id }: { run: ClaudeRun; id: string }) {
   return (
     <div className="claude-analyze">
       <p className="muted">
-        Runs the Claude Code CLI on your machine over this session (read-only), grounded in the
-        metrics above. It’s a real Claude Code run and costs tokens, so it only starts when you
-        click Analyze. It keeps going while you read the other tabs; leaving this session stops it
-        and clears the result.
+        Runs the Claude Code CLI on the computer that runs cc-analyzer over this session
+        (read-only), grounded in the metrics above. It’s a real Claude Code run and costs tokens, so
+        it only starts when you click Analyze. It keeps going while you read the other tabs; leaving
+        this session stops it and clears the result.
       </p>
       <div className="digest-actions">
         <label>

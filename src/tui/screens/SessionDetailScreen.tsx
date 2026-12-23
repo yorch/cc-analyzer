@@ -21,7 +21,9 @@ import {
   buildTurnSeries,
   burstAttributionNote,
   type ContextGrowthEntry,
+  cacheHitPct,
   groupSidechainBursts,
+  headroomTarget,
   modelMixRows,
   pctOfLimit,
   projectHeadroom,
@@ -36,7 +38,9 @@ import {
   CLAUDE_NOT_FOUND_MESSAGE,
   resolveClaudeBinary,
   runClaudeAnalysis,
+  type Spawner,
 } from "../../core/claude-handoff.ts";
+import { type CostBasis, costFramingNote } from "../../core/cost-framing.ts";
 import { openDb } from "../../core/db.ts";
 import { sessionSourceAt, sessionTree } from "../../core/discover.ts";
 import { writePrivateFile } from "../../core/export.ts";
@@ -44,6 +48,7 @@ import { parseSessionTree } from "../../core/parser.ts";
 import { getAnalysisModel, getCostBasis, setAnalysisModel } from "../../core/prefs.ts";
 import { cacheTokens, ioTokens, type PricingTable } from "../../core/pricing.ts";
 import type { IndexedSession } from "../../core/queries.ts";
+import { ownValue } from "../../core/records.ts";
 import { buildSessionDiagnostics } from "../../core/session-diagnostics.ts";
 import { sessionExporter, sessionExportFilename } from "../../core/session-export.ts";
 import {
@@ -51,11 +56,13 @@ import {
   outcomeRows,
   sessionOutcomes,
   sessionWhatIf,
+  whatIfNotes,
 } from "../../core/session-insights.ts";
 import { sessionCostRank } from "../../core/stats.ts";
 import {
   CONTEXT_GROWTH_CAVEAT,
   CORRECTION_CAVEAT,
+  FULL_EXPORT_NOTE,
   REDACTED_EXPORT_NOTE,
   SKILL_COST_CAVEAT,
   WHATIF_CAVEAT,
@@ -68,10 +75,22 @@ import { brailleChart, markerRow, sparkline } from "../charts.ts";
 import { ScrollView } from "../components/ScrollView.tsx";
 import { Text } from "../components/Text.tsx";
 import { KeyBar, Lines, Loading, ScrollRange } from "../components/ui.tsx";
+import { hints, useHints } from "../hints.ts";
 import { clampWindow } from "../scroll.ts";
 import { masterRowWidth, masterWidth } from "../shell/MasterDetail.tsx";
 import { cells, padCells, plural, truncate, wrapText } from "../text.ts";
-import { KIND_COLOR, palette, role, STEP_COLOR, STEP_ICON, selection } from "../theme.ts";
+import {
+  KIND_COLOR,
+  palette,
+  pick,
+  plain,
+  role,
+  STEP_COLOR,
+  STEP_ICON,
+  selection,
+  tab,
+  tint,
+} from "../theme.ts";
 import { useItemWindow } from "../useItemWindow.ts";
 import { useLive } from "../useLive.ts";
 import { type SortField, useSort } from "../useSort.ts";
@@ -84,6 +103,17 @@ interface Props {
   columns: number;
   rows: number;
   onBack: () => void;
+  /** Reports whether a Claude run is going on, which leaving the session ends. */
+  onClaudeRunning?: (running: boolean) => void;
+  /** Frames the dollars of the summary tab; never changes them. */
+  costBasis?: CostBasis;
+  /** Stands in for the local `claude` in tests. */
+  claudeSeams?: ClaudeSeams;
+}
+
+export interface ClaudeSeams {
+  resolve?: () => string | undefined;
+  spawn?: Spawner;
 }
 
 type Mode = "turns" | "charts" | "transcript" | "summary" | "claude" | "export";
@@ -124,7 +154,17 @@ const MIN_STEP_ROWS = 4;
 /** Stable empty list, so memos keyed on a turn's steps hold when there is none. */
 const NO_STEPS: TurnStep[] = [];
 
-export function SessionDetailScreen({ session, pricing, isActive, columns, rows, onBack }: Props) {
+export function SessionDetailScreen({
+  session,
+  pricing,
+  isActive,
+  columns,
+  rows,
+  onBack,
+  onClaudeRunning,
+  costBasis = "api",
+  claudeSeams,
+}: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   const [mode, setMode] = useState<Mode>("turns");
   // The turns pane's cursor, lifted to the screen so `t` can open the
@@ -132,7 +172,11 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
   // charts/turns → transcript trail. The nonce makes a repeat request a new
   // event, exactly as the web focus protocol does.
   const [, setSelectedTurn, readSelectedTurn] = useLive(0);
+  // What the tabs say about their keys, for the key bar.
   const [turnsPane, setTurnsPane] = useState<"turns" | "steps">("turns");
+  const [turnsHints, setTurnsHints] = useState("");
+  const [transcriptHints, setTranscriptHints] = useState("");
+  const [scrolls, setScrolls] = useState(false);
   const [transcriptFocus, setTranscriptFocus] = useState<{ turn: number; nonce: number } | null>(
     null,
   );
@@ -142,9 +186,10 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
   };
 
   const [loadError, setLoadError] = useState<string | null>(null);
-  // The Claude run lives here, not in ClaudeView, so a finished retrospective
-  // survives a tab switch and an in-flight one can be cancelled on the way out.
-  const claude = useClaudeRun(session.path);
+  // The Claude run lives here, not in ClaudeView, so it carries on across tabs
+  // (it is paid for) and is cancelled only by esc on its tab, or by leaving the
+  // session or the TUI.
+  const claude = useClaudeRun(session.path, claudeSeams);
 
   useEffect(() => {
     let cancelled = false;
@@ -169,13 +214,12 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
     };
   }, [session.path, pricing]);
 
-  // Leaving the Claude tab cancels a run in flight (it is billable and nobody
-  // is watching it); a finished result stays in `claude` for when they return.
-  const cancelClaude = claude.cancel;
   const claudeRunning = claude.state.running;
   useEffect(() => {
-    if (mode !== "claude" && claudeRunning) cancelClaude();
-  }, [mode, claudeRunning, cancelClaude]);
+    if (!claudeRunning) return;
+    onClaudeRunning?.(true);
+    return () => onClaudeRunning?.(false);
+  }, [claudeRunning, onClaudeRunning]);
 
   // Before the data arrives (or when it fails to) the mode keys are inert, but
   // esc must still leave the screen.
@@ -213,7 +257,7 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
   // Computed at the screen boundary (has `pricing`) and handed down as a prop
   // — SummaryView only sees the analysis otherwise.
   const whatIf = useMemo<WhatIfRepricing | undefined>(
-    () => (data ? sessionWhatIf(data.analysis.models, pricing) : undefined),
+    () => (data ? sessionWhatIf(data.analysis, pricing) : undefined),
     [data, pricing],
   );
 
@@ -253,8 +297,10 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
         <Box marginTop={1} height={1} overflow="hidden">
           {(["turns", "charts", "transcript", "summary", "claude", "export"] as Mode[]).map((m) => (
             <Text key={m} {...(m === mode ? selection(true) : { color: role.muted })}>
-              {" "}
-              {m}{" "}
+              {m === "claude" && claudeRunning
+                ? // Same width either way: the ellipsis takes the trailing space.
+                  tab(`${m}…`, m === mode).slice(0, m === mode && plain() ? undefined : -1)
+                : tab(m, m === mode)}
             </Text>
           ))}
         </Box>
@@ -279,11 +325,12 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
               onBack={onBack}
               onSelectTurn={setSelectedTurn}
               onPane={setTurnsPane}
+              onHints={setTurnsHints}
             />
           )}
         </Box>
         {mode === "charts" && (
-          <ScrollView height={bodyRows} isActive={isActive}>
+          <ScrollView height={bodyRows} isActive={isActive} onOverflow={setScrolls}>
             <ChartsView a={analysis} columns={columns} rows={bodyRows} />
           </ScrollView>
         )}
@@ -295,11 +342,12 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
             isActive={isActive}
             a={analysis}
             focus={transcriptFocus}
+            onHints={setTranscriptHints}
           />
         )}
         {mode === "summary" && (
-          <ScrollView height={bodyRows} isActive={isActive}>
-            <SummaryView a={analysis} whatIf={whatIf} />
+          <ScrollView height={bodyRows} isActive={isActive} onOverflow={setScrolls}>
+            <SummaryView a={analysis} whatIf={whatIf} costBasis={costBasis} />
           </ScrollView>
         )}
         {mode === "claude" && (
@@ -311,60 +359,96 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
             width={width}
             rows={bodyRows}
             claudeBin={claude.claudeBin}
+            onOverflow={setScrolls}
           />
         )}
         {mode === "export" && (
-          <ScrollView height={bodyRows} isActive={isActive}>
-            <ExportView
-              key={`${session.path}-${mode}`}
-              analysis={analysis}
-              events={data.events}
-              coverage={data.coverage}
-              errors={data.errors}
-              pricing={pricing}
-              path={session.path}
-              sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
-              isActive={isActive}
-            />
-          </ScrollView>
+          <ExportView
+            key={`${session.path}-${mode}`}
+            analysis={analysis}
+            events={data.events}
+            coverage={data.coverage}
+            errors={data.errors}
+            pricing={pricing}
+            path={session.path}
+            sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
+            isActive={isActive}
+            rows={bodyRows}
+            onOverflow={setScrolls}
+          />
         )}
       </Box>
       <KeyBar
         width={width}
-        hints={
-          mode === "turns"
-            ? analysis.turns.length === 0
-              ? "1-6 tabs · esc back"
-              : turnsPane === "steps"
-                ? "↑↓ step · ↵ expand · g/G jump · esc back to turns · 1-6 tabs"
-                : "↑↓ turn · →/tab steps · t read turn · o/O sort · 1-6 tabs · g/G jump · esc back"
-            : mode === "claude"
-              ? claudeRunning
-                ? "↑↓ scroll · esc cancel run"
-                : "r run · m model · ↑↓ scroll · 1-6 tabs · esc turns"
-              : mode === "export"
-                ? "f format · r redact · t transcript · w write · esc turns"
-                : mode === "charts" || mode === "summary"
-                  ? "↑↓ scroll · 1-6 tabs · esc turns"
-                  : "↑↓ move · ↵ expand · g/G jump · 1-6 tabs · esc turns"
-        }
+        hints={footerHints({
+          mode,
+          leaves: mode === "turns" && (analysis.turns.length === 0 || turnsPane === "turns"),
+          running: claudeRunning,
+          tabHints:
+            mode === "turns"
+              ? analysis.turns.length === 0
+                ? "1-6 tabs · esc back"
+                : turnsHints
+              : mode === "transcript"
+                ? transcriptHints
+                : scrolls
+                  ? "↑↓ scroll"
+                  : "",
+          canRun: claude.claudeBin !== undefined,
+        })}
       />
     </Box>
   );
 }
 
+/** The key hints of the screen. While a Claude run is going on behind another
+ *  tab, they say so first (hints are dropped from the end), and that leaving the
+ *  session ends it. */
+function footerHints({
+  mode,
+  leaves,
+  running,
+  tabHints,
+  canRun,
+}: {
+  mode: Mode;
+  /** Esc closes the session from here. */
+  leaves: boolean;
+  running: boolean;
+  /** The keys that work in the tab as it is now. */
+  tabHints: string;
+  canRun: boolean;
+}): string {
+  if (mode === "claude")
+    return running
+      ? hints(tabHints, "esc cancel run", "1-6 tabs (run goes on)")
+      : hints(canRun && "r run · m model", tabHints, "1-6 tabs", "esc turns");
+  const away = running && `claude running${leaves ? ", esc ends it" : " (5)"}`;
+  if (mode === "turns") return hints(away, tabHints);
+  if (mode === "export")
+    return hints(
+      away,
+      "w write · f format · r redact · t transcript",
+      tabHints,
+      "1-5 tabs",
+      "esc turns",
+    );
+  return hints(away, tabHints, "1-6 tabs", "esc turns");
+}
+
 /** One-line vitals for the session, always visible above the body. */
 function SummaryBand({ a }: { a: SessionAnalysis }) {
-  const io = ioTokens(a.totals.tokens);
-  const cache = cacheTokens(a.totals.tokens);
-  const cachePct = io + cache > 0 ? `${Math.round((cache / (io + cache)) * 100)}%` : "—";
+  // The number the charts tab shows, not cached tokens over all tokens: that is
+  // near 100% in any long session, however often the cache was missed.
+  const hit = useMemo(() => cacheHitPct(a), [a]);
   const models = Object.keys(a.models).join(", ") || "-";
   return (
     <Text color={role.muted} wrap="truncate-end">
       <Text color={role.cost}>{formatUSD(a.totals.cost.total)}</Text>
       {a.totals.cost.estimated ? " (est)" : ""} · {plural(a.totals.turns, "turn")} ·{" "}
-      {plural(a.totals.apiCalls, "call")} · {plural(a.totals.toolCalls, "tool")} · cache {cachePct}{" "}
-      · {truncate(models, 28)} · {formatDuration(a.durationMs)}
+      {plural(a.totals.apiCalls, "call")} · {plural(a.totals.toolCalls, "tool")} · cache hit{" "}
+      {hit === undefined ? "—" : `${hit}%`} · {truncate(models, 28)} ·{" "}
+      {formatDuration(a.durationMs)}
     </Text>
   );
 }
@@ -464,6 +548,7 @@ function TurnsPane({
   onBack,
   onSelectTurn,
   onPane,
+  onHints,
 }: {
   a: SessionAnalysis;
   columns: number;
@@ -477,6 +562,7 @@ function TurnsPane({
   onSelectTurn?: (turnIndex: number) => void;
   /** Reports which half has the keyboard, for the key bar. */
   onPane?: (pane: "turns" | "steps") => void;
+  onHints?: (hints: string) => void;
 }) {
   const all = useMemo(() => turnRows(a), [a]);
   // Ascending by default so the list opens in session order; `o` cycles the
@@ -591,6 +677,28 @@ function TurnsPane({
     { isActive },
   );
 
+  const step = steps[stepWin.cursor];
+  useHints(
+    onHints,
+    pane === "turns"
+      ? hints(
+          rows.length > 1 && "↑↓ turn",
+          (steps.length > 0 || !wide) && "→/tab steps",
+          "t read turn",
+          rows.length > 1 && "o/O sort",
+          "1-6 tabs",
+          rows.length > 1 && "g/G jump",
+          "esc back",
+        )
+      : hints(
+          (steps.length > 1 || !stepWin.fits) && "↑↓ step",
+          step && hasDetail(step) && "↵ expand",
+          steps.length > 1 && "g/G jump",
+          "esc back to turns",
+          "1-6 tabs",
+        ),
+  );
+
   const indexW = String(rows.length).length;
   // marker, "#N", cost, share, with the spaces between them.
   const promptW = Math.max(8, masterRowWidth(columns) - (2 + 1 + indexW + 1 + 8 + 1 + 4 + 1));
@@ -679,7 +787,7 @@ function TurnsPane({
         width={masterWidth(columns)}
         flexShrink={0}
         borderStyle="single"
-        borderColor={palette.line}
+        borderColor={tint(palette.line)}
         borderTop={false}
         borderBottom={false}
         borderLeft={false}
@@ -705,6 +813,8 @@ function Position({ label, at, total }: { label: string; at: number; total: numb
   );
 }
 
+const hasDetail = (step: TurnStep): boolean => Boolean(step.detail?.input || step.detail?.result);
+
 function StepRow({
   step,
   width,
@@ -716,14 +826,14 @@ function StepRow({
   selected: boolean;
   expanded: boolean;
 }) {
-  const hasDetail = Boolean(step.detail?.input || step.detail?.result);
-  const chevron = hasDetail ? (expanded ? "▾" : "▸") : " ";
+  const chevron = hasDetail(step) ? (expanded ? "▾" : "▸") : " ";
   const mark = step.status === "error" ? " ✗" : step.status === "ok" ? " ✓" : "";
   const head = `${STEP_ICON[step.kind]} ${singleLine(step.label)}`;
   const summaryW = Math.max(0, width - 2 - cells(head) - 1 - cells(mark));
   return (
     <Text wrap="truncate-end" {...selection(selected)}>
-      {chevron} <Text color={selected ? palette.bg : STEP_COLOR[step.kind]}>{head}</Text>
+      {pick(selected, chevron)}{" "}
+      <Text color={selected ? palette.bg : STEP_COLOR[step.kind]}>{head}</Text>
       {step.summary ? <Text> {truncate(step.summary, summaryW)}</Text> : null}
       <Text color={selected ? palette.bg : step.status === "error" ? role.error : role.ok}>
         {mark}
@@ -829,7 +939,7 @@ function ChartsView({
     ? ` (${pctOfLimit(ctx.peakTokens, ctx.contextLimit)}% of ${formatCount(ctx.contextLimit)})`
     : "";
   const headroomLabel = headroom
-    ? ` · ~${formatCount(headroom.callsToLimit)} calls to window (+${formatCount(
+    ? ` · ~${formatCount(headroom.callsToLimit)} calls to ${headroomTarget(headroom)} (+${formatCount(
         Math.round(headroom.perCallTokens),
       )} tok/call)`
     : "";
@@ -940,7 +1050,7 @@ function ChartsView({
             {flagMarkers}
           </Text>,
           <Text key="flag-legend" color={role.muted} wrap="truncate-end">
-            ▲ = interrupted/correction/thrash turns ({flaggedTurns.length})
+            ▲ = interrupted/correction/thrash/tool-error turns ({flaggedTurns.length})
           </Text>,
         ]
       : []),
@@ -1033,6 +1143,7 @@ function TranscriptView({
   isActive,
   a,
   focus,
+  onHints,
 }: {
   items: TranscriptItem[];
   width: number;
@@ -1043,6 +1154,7 @@ function TranscriptView({
   /** Open at this turn (see `openTranscriptAt`). The nonce re-fires the jump
    *  when the same turn is requested twice. */
   focus?: { turn: number; nonce: number } | null;
+  onHints?: (hints: string) => void;
 }) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   // `TranscriptItem.turnIndex` is what lets the reader's position in the words
@@ -1081,6 +1193,14 @@ function TranscriptView({
     [items, bodies, turnStarts],
   );
   const win = useItemWindow(heights, Math.max(1, rows - 1));
+  useHints(
+    onHints,
+    hints(
+      (items.length > 1 || !win.fits) && "↑↓ move",
+      items[win.cursor]?.body && "↵ expand",
+      items.length > 1 && "g/G jump",
+    ),
+  );
 
   // Depends on the whole `focus` object, not its fields: the nonce inside it is
   // what makes asking for the same turn twice jump twice (the web session view
@@ -1120,7 +1240,7 @@ function TranscriptView({
         const selected = i === win.cursor;
         const body = bodies.get(item.index);
         const chevron = item.body ? (body ? "▾" : "▸") : " ";
-        const head = `${chevron} ${singleLine(item.label)}${item.isError ? " ✗" : ""}`;
+        const head = `${pick(selected, chevron)} ${singleLine(item.label)}${item.isError ? " ✗" : ""}`;
         const preview = truncate(item.body.split("\n")[0] ?? "", width - cells(head) - 1);
         const turnCost = costByTurn.get(item.turnIndex);
         const out: React.ReactNode[] = [];
@@ -1207,8 +1327,9 @@ interface ClaudeRun {
  * `runClaudeAnalysis`, which kills the spawned `claude` child; it fires on
  * cancel, on re-run, and on unmount (quitting the TUI).
  */
-function useClaudeRun(sessionPath: string): ClaudeRun {
-  const claudeBin = useMemo(() => resolveClaudeBinary(), []);
+function useClaudeRun(sessionPath: string, seams?: ClaudeSeams): ClaudeRun {
+  const claudeBin = useMemo(() => (seams?.resolve ?? resolveClaudeBinary)(), [seams]);
+  const spawn = seams?.spawn;
   const [state, setState] = useState<ClaudeRunState>(IDLE_CLAUDE);
   const controller = useRef<AbortController | null>(null);
 
@@ -1249,14 +1370,10 @@ function useClaudeRun(sessionPath: string): ClaudeRun {
       setState({ ...IDLE_CLAUDE, started: true, running: true });
       (async () => {
         try {
-          for await (const event of runClaudeAnalysis({
-            claudeBin,
-            sessionPath,
-            analysis,
-            model,
-            whatIf,
-            signal: mine.signal,
-          })) {
+          for await (const event of runClaudeAnalysis(
+            { claudeBin, sessionPath, analysis, model, whatIf, signal: mine.signal },
+            { spawn },
+          )) {
             if (mine.signal.aborted) return;
             if (event.type === "text") {
               streamed = true;
@@ -1268,7 +1385,7 @@ function useClaudeRun(sessionPath: string): ClaudeRun {
                 cost: event.costUsd,
               }));
             } else {
-              setState((prev) => ({ ...prev, error: event.message }));
+              setState((prev) => ({ ...prev, error: event.message, cost: event.costUsd }));
             }
           }
         } catch (err) {
@@ -1285,7 +1402,7 @@ function useClaudeRun(sessionPath: string): ClaudeRun {
         }
       })();
     },
-    [claudeBin, sessionPath],
+    [claudeBin, sessionPath, spawn],
   );
 
   return { state, claudeBin, start, cancel };
@@ -1299,6 +1416,7 @@ function ClaudeView({
   width,
   rows,
   claudeBin,
+  onOverflow,
 }: {
   a: SessionAnalysis;
   whatIf: WhatIfRepricing | undefined;
@@ -1308,6 +1426,7 @@ function ClaudeView({
   /** Rows this view may fill. */
   rows: number;
   claudeBin: string | undefined;
+  onOverflow: (overflows: boolean) => void;
 }) {
   const [model, setModel] = useState(() => getAnalysisModel());
   // Remounts the output pane per run, so each one starts following its own end.
@@ -1324,6 +1443,7 @@ function ClaudeView({
       }
       // Starting a run is explicit and snapshots the chosen model: changing the
       // model must not silently start a new (billable) run.
+      if (!claudeBin) return;
       if (input === "r") {
         setRuns((n) => n + 1);
         run.start({ analysis: a, whatIf, model });
@@ -1349,16 +1469,18 @@ function ClaudeView({
       "real Claude Code run — it costs tokens.",
     width,
   );
-  const problems = [...(claudeBin ? [] : [CLAUDE_NOT_FOUND_MESSAGE]), ...(error ? [error] : [])]
-    .filter((message, i, all) => all.indexOf(message) === i)
-    .map((message) => wrapText(message, width));
-  // Everything above the output, each block with its margin, plus the output's own.
-  const usedRows = intro.length + 2 + problems.reduce((n, lines) => n + 1 + lines.length, 0) + 1;
+  const problem = claudeBin ? error : CLAUDE_NOT_FOUND_MESSAGE;
+  const hasPane = Boolean(problem || output);
+  // Everything around the pane: the model line and the pane's margin. Once there is
+  // something to read, a short terminal gives the intro's rows to it.
+  const paneRows = rows - 2;
+  const withIntro = paneRows - intro.length - 1;
+  const showIntro = !hasPane || withIntro >= 3;
 
   return (
     <Box flexDirection="column">
-      <Lines lines={intro} />
-      <Box marginTop={1}>
+      {showIntro && <Lines lines={intro} />}
+      <Box marginTop={showIntro ? 1 : 0}>
         <Text wrap="truncate-end">
           Model <Text color={role.heading}>{model}</Text>
           {"  ·  "}
@@ -1366,6 +1488,10 @@ function ClaudeView({
             <Text color={palette.amber}>analyzing…</Text>
           ) : cancelled ? (
             <Text color={palette.amber}>cancelled (r to re-run)</Text>
+          ) : !claudeBin ? (
+            <Text color={palette.red}>not installed</Text>
+          ) : error ? (
+            <Text color={palette.red}>failed (r to retry)</Text>
           ) : started ? (
             <Text color={role.muted}>done (r to re-run)</Text>
           ) : (
@@ -1376,17 +1502,21 @@ function ClaudeView({
           ) : null}
         </Text>
       </Box>
-      {problems.map((lines) => (
-        <Box key={lines[0]} marginTop={1}>
-          <Lines lines={lines} color={palette.red} />
-        </Box>
-      ))}
-      {output && (
+      {hasPane && (
         <Box marginTop={1}>
-          {/* Paragraphs arrive as one long line each, so the pane scrolls by the
-           * lines they wrap to. */}
-          <ScrollView key={runs} height={Math.max(3, rows - usedRows)} isActive={isActive} follow>
-            <Text>{stripControl(output).replaceAll("\t", "  ")}</Text>
+          {/* One pane for both, scrolled by the lines they wrap to: an error can be
+           * as long as an answer. It starts at the error, and otherwise follows the
+           * answer as it grows. */}
+          <ScrollView
+            key={`${runs}:${problem ? "problem" : "output"}`}
+            height={Math.max(3, showIntro ? withIntro : paneRows)}
+            isActive={isActive}
+            follow={!problem}
+            onOverflow={onOverflow}
+          >
+            {problem && <Lines lines={wrapText(problem, width)} color={palette.red} />}
+            {problem && output && <Text> </Text>}
+            {output && <Text>{stripControl(output).replaceAll("\t", "  ")}</Text>}
           </ScrollView>
         </Box>
       )}
@@ -1394,7 +1524,16 @@ function ClaudeView({
   );
 }
 
-function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricing | undefined }) {
+function SummaryView({
+  a,
+  whatIf,
+  costBasis,
+}: {
+  a: SessionAnalysis;
+  whatIf: WhatIfRepricing | undefined;
+  costBasis: CostBasis;
+}) {
+  const framing = costFramingNote(costBasis);
   const c = a.totals.cost;
   const est = c.estimated ? " (estimated)" : "";
   const diagnostics = buildSessionDiagnostics(a);
@@ -1422,6 +1561,7 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
       {line("  output", formatUSD(c.output))}
       {line("  cache write", formatUSD(c.cacheWrite))}
       {line("  cache read", formatUSD(c.cacheRead))}
+      {framing && <Text color={role.muted}>{framing}</Text>}
       {line("tokens", formatTokens(ioTokens(a.totals.tokens), cacheTokens(a.totals.tokens)))}
       {line(
         "  input/output",
@@ -1438,7 +1578,7 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
           (() => {
             const sorted = Object.entries(a.tools).sort((x, y) => y[1] - x[1]);
             const shown = sorted.slice(0, 6).map(([tool, count]) => {
-              const errs = a.toolErrors[tool] ?? 0;
+              const errs = ownValue(a.toolErrors, tool) ?? 0;
               return `${tool}:${count} (${errs} err ${errorRate(errs, count)})`;
             });
             const more = sorted.length > 6 ? ` +${sorted.length - 6} more` : "";
@@ -1452,8 +1592,8 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
             (() => {
               const sorted = Object.entries(a.skills).sort((x, y) => y[1] - x[1]);
               const shown = sorted.slice(0, 6).map(([skill, uses]) => {
-                const attr = a.skillTurnCosts[skill];
-                const errs = a.skillErrors[skill] ?? 0;
+                const attr = ownValue(a.skillTurnCosts, skill);
+                const errs = ownValue(a.skillErrors, skill) ?? 0;
                 const errPct = errorRate(errs, uses);
                 const cost = formatUSD(attr?.cost ?? 0);
                 return `${skill}:${uses} (${attr?.turns ?? 0} turns ${cost} ${errs} err ${errPct})`;
@@ -1544,6 +1684,7 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
             <Text color={role.cost}>{formatUSD(whatIfSummary.bestCost)}</Text> (
             {formatSignedUSD(whatIfSummary.bestDelta)} vs actual)
           </Text>
+          <Text color={role.muted}>{whatIfNotes(whatIfSummary).join(" ")}</Text>
           <Text color={role.muted}>{WHATIF_CAVEAT}</Text>
         </Box>
       )}
@@ -1560,6 +1701,8 @@ function ExportView({
   path,
   sessionId,
   isActive,
+  rows,
+  onOverflow,
 }: {
   analysis: SessionAnalysis;
   events: import("../../core/events.ts").SessionEvent[];
@@ -1570,14 +1713,20 @@ function ExportView({
   path: string;
   sessionId: string;
   isActive: boolean;
+  /** Rows this view may fill. */
+  rows: number;
+  onOverflow: (overflows: boolean) => void;
 }) {
   const [format, setFormat] = useState<ExportFormat>("md");
   const [redact, setRedact] = useState(false);
   const [includeTranscript, setIncludeTranscript] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // What a key did shows at the top, which a short terminal may have scrolled away.
+  const [acted, setActed] = useState(0);
+  const act = () => setActed((n) => n + 1);
 
-  const filename = sessionExportFilename(sessionId, format);
+  const filename = sessionExportFilename(sessionId, format, redact);
 
   const write = async () => {
     if (busy) return;
@@ -1616,11 +1765,13 @@ function ExportView({
       setStatus(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
+      act();
     }
   };
 
   useInput(
     (input) => {
+      if (input && "frtw".includes(input)) act();
       if (input === "f") {
         setFormat((prev) => (prev === "md" ? "html" : prev === "html" ? "json" : "md"));
         setStatus(null);
@@ -1638,12 +1789,17 @@ function ExportView({
   );
 
   return (
-    <Box flexDirection="column">
-      <Text color={role.heading}>Export session</Text>
-      <Text color={role.muted}>
-        Same builders as CLI <Text color={role.accent}>analyze --md/--html/--json --out</Text> and
-        Web Download — byte-identical reports.
+    <ScrollView height={rows} isActive={isActive} topKey={acted} onOverflow={onOverflow}>
+      {/* The action and its result first: a short terminal shows only the top. */}
+      <Text color={role.heading} wrap="truncate-end">
+        Export session ·{" "}
+        <Text color={busy ? role.muted : palette.amber}>
+          {busy ? "writing…" : "press w to write"}
+        </Text>
       </Text>
+      {status && (
+        <Text color={status.startsWith("Wrote") ? palette.green : palette.red}>{status}</Text>
+      )}
       <Box marginTop={1} flexDirection="column">
         <Text>
           <Text color={role.muted}>format </Text>
@@ -1663,18 +1819,14 @@ function ExportView({
           <Text color={role.muted}> (t to toggle — off by default)</Text>
         </Text>
         <Text color={role.muted}>file {filename}</Text>
-        {redact && <Text color={role.muted}>{REDACTED_EXPORT_NOTE}</Text>}
+        <Text color={role.muted}>{redact ? REDACTED_EXPORT_NOTE : FULL_EXPORT_NOTE}</Text>
       </Box>
-      <Box marginTop={1}>
-        <Text color={busy ? role.muted : palette.amber}>
-          {busy ? "writing…" : "press w to write"}
+      <Box marginTop={1} flexDirection="column">
+        <Text color={role.muted}>
+          Same builders as CLI <Text color={role.accent}>analyze --md/--html/--json --out</Text> and
+          Web Download — byte-identical reports.
         </Text>
       </Box>
-      {status && (
-        <Box marginTop={1}>
-          <Text color={status.startsWith("Wrote") ? palette.green : palette.red}>{status}</Text>
-        </Box>
-      )}
-    </Box>
+    </ScrollView>
   );
 }

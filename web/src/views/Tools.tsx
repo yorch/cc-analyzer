@@ -1,16 +1,20 @@
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
+import { FilterStatus, useFilterStatus } from "../announce.tsx";
 import {
   type AnalyticsResponse,
   api,
   type BashCommandRow,
   CORRECTION_CAVEAT,
   type CompactionUsage,
+  calendarDays,
   type IndexedProject,
   type NameUsageRow,
   PARSE_COVERAGE_MAX_UNPARSED_SHARE,
   PARSE_COVERAGE_MIN_LINES,
   type ParseCoverageStats,
   type PluginUsageRow,
+  pctParsed,
+  pctUnparsed,
   SETUP_AUDIT_CAVEAT,
   type SessionSignal,
   type SetupAudit,
@@ -21,6 +25,7 @@ import {
   type ToolUsageRow,
   type TurnDepthStats,
   weeklySeries,
+  weekOf,
 } from "../api.ts";
 import {
   ActiveDot,
@@ -37,12 +42,22 @@ import { sectionId, signalHref } from "../evidence-link.ts";
 import { maxOf, minOf } from "../extent.ts";
 import { count, distinctTails, plural, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
+import { useCostWords } from "../live-store.ts";
+import { tabTitle } from "../page-title.ts";
 import { projectMatches, shortRootLabeller } from "../project-label.ts";
 import { useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { SortTh } from "../SortTh.tsx";
-import { areaPath, chartBox, linePath, xScale } from "../trend-charts.tsx";
+import {
+  areaPath,
+  ChartData,
+  chartBox,
+  type DataColumn,
+  linePath,
+  xScale,
+} from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { useSectionFocus } from "../useSectionFocus.ts";
 import { type Accessors, useSort } from "../useSort.ts";
@@ -89,7 +104,7 @@ function ErrRate({ rate }: { rate: number }) {
   );
 }
 
-function SkillSpark({ values }: { values: number[] }) {
+function SkillSpark({ values, weeks }: { values: number[]; weeks: string[] }) {
   const W = 640;
   const H = 64;
   const pad = 4;
@@ -122,7 +137,7 @@ function SkillSpark({ values }: { values: number[] }) {
       </svg>
       {active && (
         <ChartTip x={active.x} width={W} pinned={pinned}>
-          <TipHead>{`week ${active.i + 1} of ${n}`}</TipHead>
+          <TipHead>{`week of ${weeks[active.i]}`}</TipHead>
           <TipRow label="invocations" value={count(active.p)} color="var(--signal)" />
         </ChartTip>
       )}
@@ -132,6 +147,15 @@ function SkillSpark({ values }: { values: number[] }) {
 
 function SkillDetail({ skill }: { skill: SkillUsageRow }) {
   const series = weeklySeries(skill.daily);
+  const days = skill.daily.map((d) => d.day).sort();
+  // The Monday of every week in `series`.
+  const weeks = days.length
+    ? calendarDays(weekOf(days[0] as string), weekOf(days[days.length - 1] as string), 7)
+    : [];
+  const columns: DataColumn<string>[] = [
+    { heading: "Week of", text: true, cell: (week) => week },
+    { heading: "Invocations", cell: (_, i) => count(series[i] ?? 0) },
+  ];
   return (
     <div className="skill-detail">
       <div className="skill-detail-head">
@@ -145,14 +169,13 @@ function SkillDetail({ skill }: { skill: SkillUsageRow }) {
       </div>
       {series.length > 0 ? (
         <>
-          <SkillSpark values={series} />
-          {/* The sparkline's own tabular fallback: it carries no hover titles,
-              so the numbers that bound it have to be readable in text. */}
+          <SkillSpark values={series} weeks={weeks} />
           <span className="muted spark-cap">
             invocations / week · {series.length} week{series.length === 1 ? "" : "s"} · min{" "}
             {count(minOf(series))} · max {count(maxOf(series))} · total{" "}
             {count(series.reduce((s, v) => s + v, 0))}
           </span>
+          <ChartData name={`${skill.name} by week`} rows={weeks} columns={columns} />
         </>
       ) : (
         <span className="muted">no dated sessions</span>
@@ -400,14 +423,15 @@ function Compactions({
   known: IndexedProject[] | null;
 }) {
   const s = data.summary;
-  if (s.compactions === 0 && s.sidechain === 0 && s.inherited === 0) {
-    return <EmptyNotice>No compactions recorded. Reindex if this seems wrong.</EmptyNotice>;
-  }
   const q = query.trim().toLowerCase();
   const projectLabel = shortRootLabeller(data.byProject, known);
   const rows = q
     ? data.byProject.filter((p) => projectMatches(q, p, projectLabel(p)))
     : data.byProject;
+  useFilterStatus(q, matched([rows, data.byProject, "project"]));
+  if (s.compactions === 0 && s.sidechain === 0 && s.inherited === 0) {
+    return <EmptyNotice>No compactions recorded. Reindex if this seems wrong.</EmptyNotice>;
+  }
   return (
     <>
       <p className="muted">
@@ -469,7 +493,6 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
   }
   const q = query.trim().toLowerCase();
   const rows = data.byVersion.filter((r) => !q || r.version.toLowerCase().includes(q));
-  const share = (v: number) => `${(v * 100).toFixed(2)}%`;
   const newest = data.byVersion[0];
   const behind =
     newest !== undefined &&
@@ -478,7 +501,7 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
   return (
     <>
       <p className="muted">
-        <strong>{share(1 - s.unparsedShare)}</strong> of {count(s.lines)} indexed lines fully parsed
+        <strong>{pctParsed(s.unparsedShare)}</strong> of {count(s.lines)} indexed lines fully parsed
         across {plural(s.sessions, "session")} · {count(s.parseErrors)} unreadable ·{" "}
         {count(s.unknownEvents)} kept as unknown events
       </p>
@@ -494,7 +517,7 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
                 count(r.lines),
                 count(r.parseErrors),
                 count(r.unknownEvents),
-                share(r.unparsedShare),
+                pctUnparsed(r.unparsedShare),
               ])}
           />
           {rows.length > VERSION_ROW_LIMIT && (
@@ -506,7 +529,7 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
       )}
       <p className="muted spark-cap">
         {behind
-          ? `Claude Code ${newest?.version} sessions are ${share(newest?.unparsedShare ?? 0)} unparsed — run ` +
+          ? `Claude Code ${newest?.version} sessions are ${pctUnparsed(newest?.unparsedShare ?? 0)} unparsed — run ` +
             "`cc-analyzer update`; the session format may have moved ahead of this parser."
           : "Unparsed lines are excluded from every metric. A version is attributed per session " +
             "(the newest version the session ran under), so this is a best-effort split."}
@@ -586,6 +609,7 @@ function SetupAuditBody({ audit, query }: { audit: SetupAudit; query: string }) 
   const findings = q
     ? audit.findings.filter((f) => `${f.subject} ${f.code} ${f.title}`.toLowerCase().includes(q))
     : audit.findings;
+  useFilterStatus(q, matched([findings, audit.findings, "finding"]));
   return (
     <>
       <h2 className="section-h">Setup audit · what’s installed vs what you use</h2>
@@ -633,14 +657,16 @@ function SetupAuditBody({ audit, query }: { audit: SetupAudit; query: string }) 
         {c.hookEvents === 1 ? "event" : "events"} · {c.permissionAllow} allow / {c.permissionDeny}{" "}
         deny / {c.permissionAsk} ask
       </p>
-      <PluginsTable rows={audit.plugins} />
+      {!audit.noSessions && <PluginsTable rows={audit.plugins} />}
       {findings.length === 0 ? (
         <EmptyNotice>
-          {audit.findings.length > 0
-            ? "No findings match this filter."
-            : c.skills + c.agents + c.plugins + c.mcpServers === 0
-              ? "No skills, subagents, plugins or MCP servers are installed, so there is nothing to check."
-              : "Everything installed is in use, and nothing crossed a threshold."}
+          {audit.noSessions
+            ? "No sessions are indexed yet, so there is no use to compare this setup with."
+            : audit.findings.length > 0
+              ? "No findings match this filter."
+              : c.skills + c.agents + c.plugins + c.mcpServers === 0
+                ? "No skills, subagents, plugins or MCP servers are installed, so there is nothing to check."
+                : "Everything installed is in use, and nothing crossed a threshold."}
         </EmptyNotice>
       ) : (
         <DiagnosticList items={findings} keyOf={(f) => `${f.code}:${f.subject}`} />
@@ -662,6 +688,10 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
   const rereadRows = q
     ? th.topRereadFiles.filter((row) => row.file.toLowerCase().includes(q))
     : th.topRereadFiles;
+  useFilterStatus(
+    q,
+    matched([retryRows, r.byTool, "retried tool"], [rereadRows, th.topRereadFiles, "re-read file"]),
+  );
   const rereadNames = distinctTails(rereadRows.map((row) => row.file));
   return (
     <>
@@ -706,13 +736,14 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
       ) : (
         r.byTool.length > 0 && <EmptyNotice>No retried tools match this filter.</EmptyNotice>
       )}
-      <h2 className="section-h">Thrash · edit-test loops &amp; redundant re-reads</h2>
+      <h2 className="section-h">Thrash · failing test streaks &amp; redundant re-reads</h2>
       <p className="muted">
-        Edit-test loops:{" "}
+        Failing test streaks:{" "}
         {th.testThrashSessions > 0 ? (
           <>
             <a href={signalHref("test-streak")}>{plural(th.testThrashSessions, "session")}</a> hit
-            3+ consecutive failing test runs (worst streak: {count(th.worstTestFailStreak)})
+            3+ consecutive failing test runs (worst streak: {count(th.worstTestFailStreak)}), with a
+            file edit between the runs in {count(th.editTestSessions)}
           </>
         ) : (
           "none detected"
@@ -770,6 +801,15 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
   );
 }
 
+/** "3 of 20 tools, 5 of 40 shell commands": what a filter left of each table. */
+const matched = (
+  ...tables: [shown: unknown[], all: unknown[], noun: string, many?: string][]
+): string =>
+  tables
+    .filter(([, all]) => all.length > 0)
+    .map(([shown, all, noun, many]) => `${shown.length} of ${plural(all.length, noun, many)}`)
+    .join(", ");
+
 const TOOL_VIEWS = [
   "tools",
   "reliability",
@@ -784,12 +824,14 @@ type ToolView = (typeof TOOL_VIEWS)[number];
 export function Tools() {
   const { data, error, loading, retry } = useAsync(() => api.analytics(), [], "analytics");
   const known = useProjects().data;
+  const words = useCostWords();
   useSectionFocus();
   const [view, setView] = useHashParam<ToolView>("view", "tools", TOOL_VIEWS);
+  usePageTitle(tabTitle(view), "Tools & skills");
   const [query, setQuery] = useHashParam<string>("q", "");
   if (loading) return <LoadingNotice>Loading analytics…</LoadingNotice>;
   if (error)
-    return <ErrorNotice error={error} retry={retry} label="Couldn’t load tool analytics." />;
+    return <ErrorNotice error={error} retry={retry} label="Couldn’t load tool analytics." page />;
   if (!data) return null;
   const wt = data.webTools;
   const sc = data.sidechain;
@@ -809,6 +851,31 @@ export function Tools() {
   const wtLabel = shortRootLabeller(wt.byProject, known);
   const versionRows = data.versions.filter((row) => matches(row.version));
   const branchRows = data.branches.filter((row) => matches(row.branch));
+  const toolRows = data.tools.filter((row) => matches(row.tool));
+  const bashRows = data.bash.filter((row) => matches(row.command));
+  const skillRows = data.skills.filter((row) => matches(row.name));
+  const agentRows = data.subagents.filter((row) => matches(row.name));
+  const scRows = sc.byProject.filter((row) => projectMatches(q, row, scLabel(row)));
+  const wtRows = wt.byProject.filter((row) => projectMatches(q, row, wtLabel(row)));
+  const modeRows = data.permissionModes.filter((row) => matches(row.mode));
+  const stopRows = data.stopReasons.filter((row) => matches(row.reason));
+  // The other views announce their own counts: they filter their own rows.
+  const results: Partial<Record<ToolView, string>> = {
+    tools: matched([toolRows, data.tools, "tool"], [bashRows, data.bash, "command"]),
+    skills: matched([skillRows, data.skills, "skill"]),
+    agents: matched(
+      [agentRows, data.subagents, "subagent"],
+      [scRows, sc.byProject, "project with subagents", "projects with subagents"],
+      [wtRows, wt.byProject, "project with web tools", "projects with web tools"],
+    ),
+    environment: matched(
+      [modeRows, data.permissionModes, "permission mode"],
+      [stopRows, data.stopReasons, "stop reason"],
+      [versionRows, data.versions, "version"],
+      [branchRows, data.branches, "branch", "branches"],
+    ),
+  };
+  const result = results[view];
   return (
     <>
       <header className="top">
@@ -828,19 +895,14 @@ export function Tools() {
         value={query}
         onChange={setQuery}
       />
+      {result !== undefined && <FilterStatus query={q} result={result} />}
 
       {view === "tools" && (
         <ViewPanel id="analytics" view={view}>
           <h2 className="section-h">Tools · by invocations, with error rate</h2>
-          <ToolsTable
-            tools={data.tools.filter((row) => matches(row.tool))}
-            empty={empty("tools")}
-          />
+          <ToolsTable tools={toolRows} empty={empty("tools")} />
           <h2 className="section-h">Shell commands · what Bash actually runs</h2>
-          <BashTable
-            rows={data.bash.filter((row) => matches(row.command))}
-            empty={empty("shell commands")}
-          />
+          <BashTable rows={bashRows} empty={empty("shell commands")} />
         </ViewPanel>
       )}
 
@@ -863,39 +925,30 @@ export function Tools() {
       {view === "skills" && (
         <ViewPanel id="analytics" view={view}>
           <h2 className="section-h">Skills · invocations, reach, reliability &amp; cost</h2>
-          <SkillsTable
-            skills={data.skills.filter((row) => matches(row.name))}
-            empty={empty("skills")}
-          />
+          <SkillsTable skills={skillRows} empty={empty("skills")} />
         </ViewPanel>
       )}
 
       {view === "agents" && (
         <ViewPanel id="analytics" view={view}>
           <h2 className="section-h">Subagents · by sessions</h2>
-          <NameTable
-            label="Subagent"
-            rows={data.subagents.filter((row) => matches(row.name))}
-            empty={empty("subagents")}
-          />
+          <NameTable label="Subagent" rows={agentRows} empty={empty("subagents")} />
           {sc.summary.cost > 0 && (
             <>
               <p className="muted">
-                Sidechain (subagent) spend: <strong>{usd(sc.summary.cost)}</strong> ·{" "}
+                Sidechain (subagent) {words.spend}: <strong>{usd(sc.summary.cost)}</strong> ·{" "}
                 {(sc.summary.share * 100).toFixed(0)}% of total · {count(sc.summary.calls)} API
                 calls
               </p>
               <FactsTable
                 head={["Project", "Subagent $", "Share", "Total $"]}
                 empty={empty("projects")}
-                rows={sc.byProject
-                  .filter((row) => projectMatches(q, row, scLabel(row)))
-                  .map((p) => [
-                    scLabel(p),
-                    usd(p.sidechainCost),
-                    `${(p.share * 100).toFixed(0)}%`,
-                    usd(p.cost),
-                  ])}
+                rows={scRows.map((p) => [
+                  scLabel(p),
+                  usd(p.sidechainCost),
+                  `${(p.share * 100).toFixed(0)}%`,
+                  usd(p.cost),
+                ])}
               />
             </>
           )}
@@ -912,9 +965,7 @@ export function Tools() {
               <FactsTable
                 head={["Project", "Searches", "Fetches"]}
                 empty={empty("projects")}
-                rows={wt.byProject
-                  .filter((row) => projectMatches(q, row, wtLabel(row)))
-                  .map((p) => [wtLabel(p), count(p.searches), count(p.fetches)])}
+                rows={wtRows.map((p) => [wtLabel(p), count(p.searches), count(p.fetches)])}
               />
             </>
           )}
@@ -933,9 +984,12 @@ export function Tools() {
           <FactsTable
             head={["Mode", "Turns", "Sessions", "Avg $/session"]}
             empty={empty("permission modes")}
-            rows={data.permissionModes
-              .filter((row) => matches(row.mode))
-              .map((m) => [m.mode, count(m.turns), count(m.sessions), usd(m.avgCostPerSession)])}
+            rows={modeRows.map((m) => [
+              m.mode,
+              count(m.turns),
+              count(m.sessions),
+              usd(m.avgCostPerSession),
+            ])}
           />
           <p className="muted spark-cap">
             Avg cost is session-scoped (a session using several modes counts toward each) —
@@ -945,9 +999,7 @@ export function Tools() {
           <FactsTable
             head={["Reason", "Calls", "Sessions"]}
             empty={empty("stop reasons")}
-            rows={data.stopReasons
-              .filter((row) => matches(row.reason))
-              .map((r) => [r.reason, count(r.count), count(r.sessions)])}
+            rows={stopRows.map((r) => [r.reason, count(r.count), count(r.sessions)])}
           />
           <h2 className="section-h">Claude Code versions</h2>
           <FactsTable

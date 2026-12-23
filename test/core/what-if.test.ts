@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { openDb } from "../../src/core/db.ts";
 import type { PricingTable, TokenCounts } from "../../src/core/pricing.ts";
 import { bundledPricing } from "../../src/core/pricing-source.ts";
-import { FALLBACK_WHATIF_MODELS, sessionCostRank, whatIfRepricing } from "../../src/core/stats.ts";
+import { sessionCostRank, WHATIF_MODELS, whatIfRepricing } from "../../src/core/stats.ts";
 import { cheapPricing, flatPricing } from "../helpers/pricing.ts";
 import { insertSession } from "../helpers/sessions.ts";
 
@@ -48,9 +48,11 @@ function seed(
   });
 }
 
+/** Wide enough for the few huge calls these mixes are made of. */
+const wide = { maxInputTokens: 50_000_000 };
 const TWO_MODEL_TABLE: PricingTable = {
-  "claude-opus-4-7": flatPricing,
-  "claude-haiku-4-5": cheapPricing,
+  "claude-opus-4-7": { ...flatPricing, ...wide },
+  "claude-haiku-5-5": { ...cheapPricing, ...wide },
 };
 
 describe("whatIfRepricing", () => {
@@ -59,7 +61,7 @@ describe("whatIfRepricing", () => {
     const actual = expectedCost(flatPricing);
     seed(db, "s1", {
       "claude-opus-4-7": { apiCalls: 4, cost: actual, tokens: MIX },
-      "claude-haiku-4-5": { apiCalls: 1, cost: 0.5, tokens: MIX },
+      "claude-haiku-5-5": { apiCalls: 1, cost: 0.5, tokens: MIX },
     });
 
     const { rows } = whatIfRepricing(db, TWO_MODEL_TABLE);
@@ -67,8 +69,8 @@ describe("whatIfRepricing", () => {
     expect(opus?.calls).toBe(4);
     expect(opus?.cost).toBeCloseTo(actual, 10);
 
-    // The only alternative is the other model the user actually ran.
-    expect(opus?.alternatives.map((a) => a.model)).toEqual(["claude-haiku-4-5"]);
+    // Opus 5.6 borrows this very price, so it is the same model here.
+    expect(opus?.alternatives.map((a) => a.model)).toEqual(["claude-haiku-5-5"]);
     const alt = opus?.alternatives[0];
     expect(alt?.cost).toBeCloseTo(expectedCost(cheapPricing), 10);
     // Every category is 10× cheaper, so the whole mix is exactly 10× cheaper —
@@ -84,7 +86,7 @@ describe("whatIfRepricing", () => {
     const one = expectedCost(flatPricing);
     seed(db, "s1", { "claude-opus-4-7": { apiCalls: 2, cost: one, tokens: MIX } });
     seed(db, "s2", { "claude-opus-4-7": { apiCalls: 3, cost: one, tokens: MIX } });
-    seed(db, "s3", { "claude-haiku-4-5": { apiCalls: 1, cost: 1, tokens: MIX } });
+    seed(db, "s3", { "claude-haiku-5-5": { apiCalls: 1, cost: 1, tokens: MIX } });
 
     const { rows } = whatIfRepricing(db, TWO_MODEL_TABLE);
     const opus = rows.find((r) => r.model === "claude-opus-4-7");
@@ -101,16 +103,15 @@ describe("whatIfRepricing", () => {
     const actual = expectedCost(flatPricing);
     seed(db, "s1", {
       "claude-opus-4-7": { apiCalls: 4, cost: actual, tokens: MIX },
-      "claude-haiku-4-5": { apiCalls: 1, cost: expectedCost(cheapPricing), tokens: MIX },
+      "claude-haiku-5-5": { apiCalls: 1, cost: expectedCost(cheapPricing), tokens: MIX },
     });
     const { summary } = whatIfRepricing(db, TWO_MODEL_TABLE);
-    expect(summary.bestModel).toBe("claude-haiku-4-5");
+    expect(summary.bestModel).toBe("claude-haiku-5-5");
     // All on haiku = two mixes at the cheap rate; actual = one dear + one cheap.
     expect(summary.bestCost).toBeCloseTo(expectedCost(cheapPricing) * 2, 10);
     expect(summary.actualCost).toBeCloseTo(actual + expectedCost(cheapPricing), 10);
     expect(summary.bestDelta).toBeCloseTo(summary.bestCost - summary.actualCost, 10);
     expect(summary.bestDelta).toBeLessThan(0);
-    expect(summary.fallbackAlternatives).toBe(false);
     db.close();
   });
 
@@ -128,42 +129,22 @@ describe("whatIfRepricing", () => {
     db.close();
   });
 
-  test("falls back to the canonical ladder with fewer than two priceable models", () => {
+  test("drops alternatives the pricing table cannot resolve at all", () => {
     const db = openDb(":memory:");
     seed(db, "s1", { "claude-opus-4-7": { apiCalls: 2, cost: 5, tokens: MIX } });
-    // The fallback ids resolve here only by the opus/sonnet/haiku family
-    // heuristic, which is exactly how they resolve against a real table.
-    const { rows, summary } = whatIfRepricing(db, {
-      "claude-opus-4-7": flatPricing,
-      "claude-haiku-4-5": cheapPricing,
-      "claude-sonnet-4-5": flatPricing,
-    });
-    expect(summary.fallbackAlternatives).toBe(true);
-    const alts = rows[0]?.alternatives.map((a) => a.model) ?? [];
-    expect(alts.length).toBeGreaterThan(0);
-    for (const a of alts) expect(FALLBACK_WHATIF_MODELS).toContain(a);
-    expect(alts).not.toContain("claude-opus-4-7"); // still never itself
-    db.close();
-  });
-
-  test("drops fallback ids the pricing table cannot resolve at all", () => {
-    const db = openDb(":memory:");
-    seed(db, "s1", { "claude-opus-4-7": { apiCalls: 2, cost: 5, tokens: MIX } });
-    // Only an opus entry exists: the sonnet/haiku fallbacks have no family to
+    // Only an opus entry exists: sonnet and haiku have no family to
     // match, so they must be dropped instead of priced at $0.
     const { rows, summary } = whatIfRepricing(db, { "claude-opus-4-7": flatPricing });
-    expect(summary.fallbackAlternatives).toBe(true);
-    const alts = rows[0]?.alternatives.map((a) => a.model) ?? [];
-    expect(alts).not.toContain("claude-sonnet-5");
-    expect(alts).not.toContain("claude-haiku-4-5");
+    expect(summary.models).toEqual(["claude-opus-5-6"]);
+    expect(rows[0]?.alternatives).toEqual([]);
     db.close();
   });
 
   test("an alternative's long-prompt tier applies when the mix's average prompt crosses it", () => {
     const db = openDb(":memory:");
-    // 10 calls at 1M cache-read each: far above Haiku 5.5's 100K threshold.
+    // 20 calls at 500K cache-read each: far above Haiku 5.5's 100K threshold.
     const long = { ...MIX, cacheReadTokens: 10_000_000 };
-    seed(db, "s1", { "claude-opus-5-6": { apiCalls: 10, cost: 5, tokens: long } });
+    seed(db, "s1", { "claude-opus-5-6": { apiCalls: 20, cost: 5, tokens: long } });
     const haiku = whatIfRepricing(db, bundledPricing).rows[0]?.alternatives.find(
       (a) => a.model === "claude-haiku-5-5",
     );
@@ -181,11 +162,11 @@ describe("whatIfRepricing", () => {
     db.close();
   });
 
-  test("every fallback id exists in the bundled pricing snapshot", () => {
+  test("every alternative exists in the bundled pricing snapshot", () => {
     // The list is documented as the newest model of each family *present in the
-    // bundled snapshot*; a fallback the snapshot cannot resolve would silently
+    // bundled snapshot*; one the snapshot cannot resolve would silently
     // shrink to nothing offline.
-    for (const model of FALLBACK_WHATIF_MODELS) {
+    for (const model of WHATIF_MODELS) {
       expect(bundledPricing[model]).toBeDefined();
     }
   });

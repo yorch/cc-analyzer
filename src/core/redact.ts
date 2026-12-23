@@ -32,6 +32,7 @@ import type { CostBasis } from "./cost-framing.ts";
 import type { WeeklyDigest } from "./digest.ts";
 import { buildPortfolioDiagnostics, type PortfolioSignals } from "./portfolio-diagnostics.ts";
 import type { PricingTable } from "./pricing.ts";
+import { emptyRecord, ownValue } from "./records.ts";
 import type { SessionHealthReport } from "./session-health.ts";
 import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
 import type { TranscriptItem } from "./transcript.ts";
@@ -154,6 +155,7 @@ const PREFIXES = {
   tools: "tool-",
   models: "model-",
   files: "file-",
+  transcripts: "subagent-",
   // Names a sentence uses.
   projects: "Project ",
   roots: "Root ",
@@ -183,6 +185,7 @@ function emptyNames(models: ModelNames = modelNames()): Names {
     agents: new Map(),
     tools: new Map(),
     files: new Map(),
+    transcripts: new Map(),
     projects: new Map(),
     roots: new Map(),
     ...models,
@@ -238,6 +241,7 @@ const SESSION_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ["model", redactModel],
   ["models", redactModel],
   ["bestModel", redactModel],
+  ["unknownWindow", redactModel],
   ["tool", toolName],
   ["label", (v, names) => (FIXED_LABELS.has(v) ? v : toolName(v, names))],
   ["subagentType", agentName],
@@ -251,6 +255,14 @@ const SESSION_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ["trigger", oneOf(KNOWN_COMPACT_TRIGGERS)],
   ["stopReason", oneOf(KNOWN_STOP_REASONS)],
   ["permissionMode", oneOf(KNOWN_PERMISSION_MODES)],
+]);
+
+/** Strings of a health report. Its sentences are ours (`SessionHealthFinding`). */
+const HEALTH_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  ...["status", "code", "severity", "title", "evidence", "action"].map(
+    (key) => [key, keep] as const,
+  ),
+  ["file", (v, names) => alias(names, "transcripts", v)],
 ]);
 
 /** Records whose keys are names or enum values, by the record's key. */
@@ -270,7 +282,7 @@ const RECORD_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
 
 /** Several unknown enum values share the key `REDACTED`: their counts add up. */
 function addTo(out: Record<string, unknown>, k: string, v: unknown): void {
-  const prev = out[k];
+  const prev = ownValue(out, k);
   out[k] = typeof prev === "number" && typeof v === "number" ? prev + v : v;
 }
 
@@ -279,7 +291,7 @@ function scrub(value: unknown, key: string, names: Names, rules = SESSION_RULES)
   if (Array.isArray(value)) return value.map((v) => scrub(v, key, names, rules));
   if (!isPlainObject(value)) return value; // number | boolean | null | undefined
   if (REDACT_DROPPED_KEYS.has(key)) return {};
-  const out: Record<string, unknown> = {};
+  const out = emptyRecord<unknown>();
   const keyRule = RECORD_RULES.get(key);
   for (const [k, v] of Object.entries(value)) {
     // The key of an entry in such a record is a name, never a field: a skill
@@ -308,6 +320,7 @@ function namesOf(analysis: SessionAnalysis, models: ModelNames): Names {
 export interface SessionParts {
   analysis: SessionAnalysis;
   whatIf?: WhatIfRepricing;
+  health?: SessionHealthReport;
   transcript?: readonly TranscriptItem[];
 }
 
@@ -321,7 +334,11 @@ export function redactSession<T extends SessionParts>(
   parts: T,
   models: ModelNames = modelNames(),
 ): T {
-  return scrub(parts, "", namesOf(parts.analysis, models)) as T;
+  const { health, ...rest } = parts;
+  const names = namesOf(parts.analysis, models);
+  const out = scrub(rest, "", names) as T;
+  if (health) out.health = scrub(health, "", names, HEALTH_RULES) as SessionHealthReport;
+  return out;
 }
 
 /** `redactSession` for the analysis alone. */
@@ -361,6 +378,7 @@ const DIGEST_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ["start", date],
   ["end", date],
   ["today", date],
+  ["newestDay", date],
   ["week", date],
   // Fixed vocabularies in our own code.
   ["bucket", keep],
@@ -368,7 +386,9 @@ const DIGEST_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ["code", keep],
   ["costBasis", keep],
   ["model", redactModel],
+  ["models", redactModel],
   ["bestModel", redactModel],
+  ["unknownWindow", redactModel],
   ["tool", toolName],
   ["version", version],
   ["file", (v, names) => alias(names, "files", v)],
@@ -464,6 +484,7 @@ export function buildSessionJsonPayload(
   const parts: SessionParts = {
     analysis,
     whatIf: opts.whatIf,
+    health: opts.health,
     ...(opts.includeTranscript && opts.transcript
       ? { transcript: capTranscript(opts.transcript) }
       : {}),
@@ -472,7 +493,7 @@ export function buildSessionJsonPayload(
   const payload: Record<string, unknown> = {
     ...shown.analysis,
     parseErrors: opts.parseErrors ?? 0,
-    health: opts.health,
+    health: shown.health,
     whatIf: shown.whatIf,
     rank: opts.rank,
     costBasis: opts.costBasis,

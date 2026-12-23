@@ -68,7 +68,8 @@ pay-as-you-go API billing, those numbers are API-equivalent *value*, not a
 bill. Run `cc-analyzer cost-basis subscription` to frame them that way across
 the CLI, TUI, and web app (`cc-analyzer cost-basis` shows the current setting;
 `api` is the default) — or, in the web app, flip the toggle beside the
-Dashboard's cost figure.
+Dashboard's cost figure. Labels follow it: "Spend by month" reads "Usage by month"
+on a flat plan. The numbers stay the same.
 
 **What the numbers aren't.** cc-analyzer never reads the deprecated
 pre-computed `costUSD` field some older Claude Code JSONL files carry — it
@@ -114,7 +115,7 @@ curl -fL -o cc-analyzer \
   https://github.com/yorch/cc-analyzer/releases/latest/download/cc-analyzer-darwin-arm64
 chmod +x cc-analyzer
 sudo mv cc-analyzer /usr/local/bin/     # or anywhere on your PATH
-cc-analyzer --help
+cc-analyzer --help                    # or: cc-analyzer help <command>
 ```
 
 On macOS the binary is unsigned, so Gatekeeper quarantines the download. Clear it once:
@@ -175,7 +176,7 @@ bun run build                        # compile a single binary -> dist/cc-analyz
 ```bash
 cc-analyzer                          # launch the interactive TUI (builds an empty index)
 cc-analyzer projects                 # list all projects, by session count
-cc-analyzer sessions <project>       # list sessions in a project (its id or its path)
+cc-analyzer sessions <project>       # list sessions in a project (its id, path, or alias), last active first
 cc-analyzer analyze <id|path>        # analyze one session (human-readable)
 cc-analyzer analyze <id|path> --json # analyze one session (machine-readable)
 cc-analyzer analyze <id|path> --md --out share.md --redact  # shareable Markdown/HTML/JSON (also --html/--json, --include-transcript)
@@ -312,11 +313,11 @@ project's own path. `projects` and `sessions` take `--json` for scripts.
 
 ### Sharing a session
 
-Every session can be exported as a **single-file, shareable artifact** — Markdown, standalone HTML (inline dark theme, print stylesheet) or JSON — built by the same bun-free `src/core/session-markdown.ts` so the CLI, web (`GET /api/sessions/:id/report?format=md&redact=1&transcript=1`) and TUI (`e` → `f`/`r`/`t` → `w` writes `./cc-analyzer-<id>.*`) are byte-identical. By default exports omit the transcript (opt-in with `--include-transcript`, capped at 600 items × 2000 chars, sampled charts at 300) and show file paths; add `--redact` for external sharing: it hides prompts, transcript bodies, title, project path and file lists, numbers custom tools, MCP servers, skills, subagents and private model ids (`tool-1`, `model-1`), and keeps costs, counts, dates, session ids and the names of public models and built-in tools (sanitized filenames, `Content-Disposition: attachment` on the web). See the [Recipes & Use Cases](https://cc-analyzer.brnby.com/docs/10-recipes) for redacted team share, pre-standup thrash triage, post-mortem with transcript, what-if, and weekly digest recipes.
+Every session can be exported as a **single-file, shareable artifact** — Markdown, standalone HTML (light or dark with the reader's system, compact in print) or JSON — built by the same bun-free `src/core/session-markdown.ts` so the CLI, web (`GET /api/sessions/:id/report?format=md&redact=1&transcript=1`) and TUI (`e` → `f`/`r`/`t` → `w` writes `./cc-analyzer-<id>[-redacted].*`) are byte-identical. By default exports omit the transcript (opt-in with `--include-transcript`, capped at 600 items × 2000 chars, sampled charts at 300) and show file paths; add `--redact` for external sharing: it hides prompts, transcript bodies, title, project path, branches, commands and file lists, numbers custom tools, MCP servers, skills, subagents and private model ids (`tool-1`, `model-1`), and keeps costs, counts, dates and times, session ids, cost ranks and the names of public models and built-in tools (sanitized filenames, `Content-Disposition: attachment` on the web). `analyze --out` never replaces an existing file; add `--force` to replace an earlier report. See the [Recipes & Use Cases](https://cc-analyzer.brnby.com/docs/10-recipes) for redacted team share, pre-standup thrash triage, post-mortem with transcript, what-if, and weekly digest recipes.
 
 ### Bulk export (portfolio / project / session)
 
-`cc-analyzer export` writes a **folder** (add `--zip` for `...zip`) covering all three scopes — portfolio (default), `--project <id>`, or `--session <id|path>` — in any mix of formats via `--format json,csv,md,html|all` (default `json`). It reuses the same bun-free builders as `analyze` (`session-markdown.ts`, `analyze.ts`) so the Web `GET /api/export?format=&project=&session=&redact=&split=&transcript=` and CLI are byte-identical. Output is `manifest.json` + `portfolio.json`/`project.json`/`session.json` + `sessions.json` + `sessions/<id>.json` + `markdown/<id>.md` + `html/<id>.html` + `csv/sessions.csv` + `csv/turns.csv` + `csv/models.csv`; the manifest lists the other files with their SHA-256. An existing export is replaced only with `--force`, which stops without changing anything when files it did not write are in the way. When several transcripts share one session id, the later files are named `<id>-2`, `<id>-3`, in the order of `sessions.json`. To pick one of them, pass its path or the `<id>~<tag>` reference the web UI shows; `analyze` and `doctor` accept both too. Privacy is `private` by default, `--redact` for shareable, or `--split` for both trees `private/` + `shareable/` (shareable keeps the same things as `analyze --redact`; `model-1` is the same model in every file). Add `--include-transcript` to embed the capped transcript (600×2000). Examples:
+`cc-analyzer export` writes a **folder** (add `--zip` for `...zip`) covering all three scopes — portfolio (default), `--project <id>`, or `--session <id|path>` — in any mix of formats via `--format json,csv,md,html|all` (default `json`). It reuses the same bun-free builders as `analyze` (`session-markdown.ts`, `analyze.ts`) so the Web `GET /api/export?format=&project=&session=&redact=&split=&transcript=` and CLI are byte-identical. Output is `manifest.json` + `portfolio.json`/`project.json`/`session.json` + `sessions.json` + `sessions/<id>.json` + `markdown/<id>.md` + `html/<id>.html` + `csv/sessions.csv` + `csv/turns.csv` + `csv/models.csv`; the manifest lists the other files with their SHA-256. An existing export is replaced only with `--force`, which stops without changing anything when files it did not write are in the way. When several transcripts share one session id, the later files are named `<id>-2`, `<id>-3`, in the order of `sessions.json`. To pick one of them, pass its path or the `<id>~<tag>` reference the web UI shows; `analyze` and `doctor` accept both too. The export is full by default, `--redact` makes it shareable, and `--split` writes both trees `private/` + `shareable/`, of which you send only the second (shareable keeps the same things as `analyze --redact`; `model-1` is the same model in every file). Add `--include-transcript` to embed the capped transcript (600×2000). Examples:
 
 ```bash
 cc-analyzer export --format all --out ./export --split   # whole portfolio, both trees
@@ -325,7 +326,7 @@ cc-analyzer export --session <id> --format md --redact --out ./share
 curl "http://localhost:4317/api/export?format=json,csv&project=<id>&redact=1" -o export.zip
 ```
 
-CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, prompt redacted when `--redact`) + `models.csv` (one row per model per session). Parquet is deferred — CSV covers the analytics use-case for now. See `cc-analyzer help` for export flags and the **Export** menu on the web Dashboard, Project and Session pages.
+CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, prompt redacted when `--redact`) + `models.csv` (one row per model per session), in UTF-8 with a byte order mark so Excel reads it correctly (Python: `encoding="utf-8-sig"`). `turn_index` counts from 0 and `turn` from 1; `models` and `tools` in `sessions.csv` hold JSON, `model_names` is the readable list. Without `--out`, and for web downloads, the name says what is inside: `cc-analyzer-export-<portfolio|project-<name>|session-<id>>-<full|redacted|both>-<day>`. Parquet is deferred — CSV covers the analytics use-case for now. See `cc-analyzer help` for export flags and the **Export** menu on the web Dashboard, Project and Session pages.
 
 ### What the analysis reports
 
@@ -340,7 +341,7 @@ CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, pro
 - **Cost per outcome**: spend divided into observable units — per turn, per file
   touched, per test run, per active hour (a ratio is absent, not $0, when its
   denominator is zero; the ratios measure activity, not value).
-- **What-if repricing** of this session's token mix at the other models' rates —
+- **What-if repricing** of this session's token mix at the current models' rates —
   a rate comparison only, with the caveat printed alongside.
 - **Subagent bursts**: per-burst sidechain spend (calls, cost, spawning turn).
   Claude Code writes each subagent's transcript beside the session, so bursts are
@@ -388,7 +389,8 @@ only — it never `--resume`s the reviewed session. Because this starts a normal
 Claude Code process, session content may be sent to the model provider and your
 normal hooks/configuration may run. It uses your normal Claude Code login (no API
 key needed), and each run is a real, billable Claude Code session, so it only
-starts when you ask. Default model is `sonnet`; override per run, or set a default with
+starts when you ask. Ending cc-analyzer (Ctrl-C, `kill`, closing the terminal) also
+ends the run; started with `nohup`, cc-analyzer ignores the closed terminal. Default model is `sonnet`; override per run, or set a default with
 `cc-analyzer analyze … --model` / the web picker. Requires the `claude` CLI on
 your `PATH`.
 
@@ -521,7 +523,8 @@ are used. It is designed to respect the tool's read-only, privacy-first nature:
   and exits immediately. That is the second `cc-analyzer` process you may see
   briefly in `ps` — it sends one small request and stops. When telemetry is off,
   nothing is spawned and nothing is sent.
-- **On by default, easy to opt out.** The first run prints a one-time notice.
+- **On by default, easy to opt out.** The first command you run in a terminal asks
+  once: "Disable anonymous telemetry? [y/N]". Scripts and pipes are never asked.
 
 Opt out in any of these ways (any one is enough):
 
@@ -565,8 +568,9 @@ and the cache is disposable (delete and rebuild anytime).
 - The most expensive sessions.
 - Your **skills ranked by the cost of the turns that invoked them**.
 - **What-if model repricing** — replays each model's actual token mix (all four
-  categories, both cache-write TTLs) at the rates of the other models you ran. A
-  rate comparison only: a different model would produce different tokens, and
+  categories, both cache-write TTLs) at the rates of the current Opus, Sonnet and
+  Haiku. A model whose context window is too small for your prompts is left out,
+  and the report says so. A rate comparison only: a different model would produce different tokens, and
   quality is not priced in.
 - **Context tax** — the median/p90 tokens each project's sessions pay before you
   type anything (system prompt + CLAUDE.md + MCP tool schemas, from the first
@@ -644,7 +648,8 @@ into something you read on a schedule: one week of usage, what changed against
 the week before, and what to fix. It prints:
 
 - A headline (cost, sessions, active time, tokens) with signed deltas.
-- The week's top projects, model mix, and cache economics.
+- The top projects of both weeks, so one that fell shows too, with the rest in
+  one line; the model mix; and cache economics.
 - Reliability — tool errors, test runs, retries, thrash, corrections.
 - The skills that cost the most turn-scoped dollars.
 - A snapshot of the portfolio insights.
@@ -663,7 +668,9 @@ stay.
 
 The default period is the **last complete ISO week** (Monday–Sunday) — a
 half-finished current week would always read as a decline; `--week YYYY-MM-DD`
-reports the week containing any given day. Spend, tokens, cache figures and
+reports the week containing any given day. A week still in progress is marked as
+such, one that has not started is refused, and an empty one names the newest week
+with sessions. Spend, tokens, cache figures and
 session counts go by the **day of each API call**, here and in every burn chart,
 so a session running past midnight is split and counts as active on both days.
 Active time, turns, tools, corrections and skills go by the day the session
@@ -671,7 +678,8 @@ started (the digest says so wherever it renders). The insight snapshot is
 deliberately **not** period-scoped — it is current state across the whole
 portfolio, because one week rarely carries enough evidence to fire those
 thresholds honestly. The same digest is served at `/api/report` and summarized
-in a card on the web app's Dashboard, which can copy the identical markdown to
+in a card on the web app's Dashboard, which steps through the weeks, links to the
+sessions behind each, and can copy the identical markdown of the week shown to
 your clipboard, **Full** or **Redacted**.
 
 The index carries a schema version; when it changes (e.g. new columns for the
@@ -700,7 +708,8 @@ The views:
   cache-write spend: an estimate of what it cost to write an already cached prefix
   again (after an idle gap, or because the prompt kept changing), plus writes
   nothing read back. Each row has a verdict that counts both, not only the
-  read:write ratio, drilling into the leakiest sessions. Its header opens with
+  read:write ratio, or "unrated" under $0.50 of cache writes, drilling into the
+  leakiest sessions. Its header opens with
   the top **portfolio insight** findings (`→` lists all of them, `↵` opens
   one: its text, where the terminal is too small to show it beside the list, then the
   sessions behind it, then a session), plus the portfolio **context tax** (median/p90
@@ -756,7 +765,8 @@ Navigation is a two-zone focus model. In a list, start typing to **filter**,
 `tab`/`shift-tab` cycles the **sort**, `↑/↓` moves (updating the preview), and
 `enter` drills in; closing a session returns to the same row, sort and filter. Press `esc` on an empty filter to focus the nav rail, then
 `↑/↓` (or `1`-`6`) to switch views and `enter`/`→` to return to the list. `?`
-shows the full keybinding cheatsheet; `ctrl-c` quits. The layout is responsive —
+shows the full keybinding cheatsheet; `ctrl-c` quits. `/` finds sessions by the
+words in their title, project path or alias. The layout is responsive —
 the rail collapses to icons, then to a single pane, on narrow terminals (below 90
 columns an open session shows its turns and steps one at a time: `→` or `tab`
 opens the steps, `esc` goes back) — and
@@ -772,7 +782,7 @@ default browser (best-effort, loopback hosts only). The server listens on
 loopback only (`127.0.0.1`), since sessions contain full conversation
 transcripts; pass `--host=0.0.0.0` only if you deliberately want to expose it to
 your network. Such a server is **read-only**: preference changes,
-Analyze-with-Claude and bulk (ZIP) export return `403`, and the UI disables those
+Analyze-with-Claude and ZIP export return `403`, and the UI disables those
 controls and says how to get full access. Everything else, transcripts and
 single-session reports included, can still be read by anyone who reaches it.
 
@@ -785,7 +795,8 @@ ssh -L 4317:localhost:4317 <computer>
 
 Every request's host name is checked, so a website you visit cannot reach the
 server through its own domain name. On a network bind, open the UI by IP address,
-by this machine's hostname (or `<hostname>.local`), or by the `--host` value. For
+by this machine's hostname (or `<hostname>.local`), or by the `--host` value; with
+`--host=0.0.0.0`, `serve` prints the addresses other devices can open. For
 any other name, such as a reverse proxy's, add `--allow-host=<name>` (repeatable).
 
 **Behind a reverse proxy, start it with `--read-only`** and keep the original
@@ -808,6 +819,11 @@ is read-only anyway. But a proxy that rewrites `Host` and adds no header looks
 exactly like a local program and cannot be detected, so only `--read-only` is
 certain. The server has no login of its own; add one in the proxy.
 
+An open page keeps itself current: after `cc-analyzer index` or a cost-basis change
+on the command line, every view refreshes within half a minute, or as soon as you
+return to the tab. When there are sessions the index does not hold yet, a banner
+says so.
+
 The UI's pages:
 
 - **Dashboard** — the portfolio overview, with a monthly spend bar chart above
@@ -823,7 +839,8 @@ The UI's pages:
 - **Sessions** — every session ranked by one signal: cost, retries, failing test
   streak, redundant reads, corrections, interruptions, compactions, cache waste,
   first-call tokens, subagent cost, tool errors, estimated or unpriced cost, or
-  unread lines. Insights, Tools, and project pages link here, already filtered.
+  unread lines. Insights, Tools, and project pages link here, already filtered. So
+  do the weekly digest and a pinned calendar day or burn or model-mix point: for the days clicked, with the same total.
 - **Trends** — 30-day, peak-spend, and error-rate headlines plus burn (opens at
   the finest day/week/month granularity that still fits the chart's width, so a
   long portfolio history doesn't cram hundreds of daily points into it; the
@@ -840,15 +857,19 @@ another point moves it, and clicking the same point, anywhere else, or pressing
 Escape releases it. The context and cache session charts share one cursor, so
 both show the same call, pinned or not. On the scatter a mouse click on a dot
 opens its session, while a tap pins the dot's values with an "open session"
-link. **Dragging across a trend line zooms** to that range (with a reset
-control). Section and chart controls are
-URL-backed, keyboard navigable, and shareable; each major chart includes a
-collapsible data table so its values stay usable without a pointer. Projects and
-sessions can be **filtered** by name.
+link. **Dragging across a trend line zooms** to that range; the buttons under it
+do the same, and move the zoomed part. Calendar and heatmap cells show their
+value on a tap, or with the arrow keys once the chart has the focus; a tap or Enter
+on a calendar day also offers a link to its sessions. Section and
+chart controls are URL-backed, keyboard navigable, and shareable; every chart
+includes a collapsible data table with everything the chart shows, so its values
+stay usable without a pointer. Projects and sessions can be **filtered** by name.
 
 Keyboard focus stays visible: the page and its sideways-scrolling tables keep a
 focused control out from under the sticky section tabs and first column (on a
-short screen, such as a zoomed desktop, the tabs scroll away instead). Under a
+short screen, such as a zoomed desktop, the tabs scroll away instead). Going back
+returns the focus to the link or tab you left from, and filters announce how many
+rows match. Under a
 Windows contrast theme (`forced-colors`), selected options, tabs and rows use
 the system highlight colors, and heat cells, legend swatches and bars stay
 visible.
@@ -878,7 +899,8 @@ The per-session view offers:
   cache churn, long generation, or a long context read many times over. Each
   expanded API call shows the **tokens its steps added to the context**
   (`+47.0k ctx`), so "this `Read` filled the window" is readable rather than
-  inferred. It is an attribution heuristic over token counts, never a derived
+  inferred, and tells tokens **read from the cache** from tokens written to it.
+  Turns with corrections, retries or failing tests say so. It is an attribution heuristic over token counts, never a derived
   dollar figure. The color-coded **transcript** reader shows a page at
   a time (a jump lands on the turn's first words, with "show earlier" and "show
   more" around it) and carries a **priced turn divider** at each boundary
@@ -886,7 +908,8 @@ The per-session view offers:
   words are one trail rather than three separate views.
 - **Charts** — context-window fill per API call (compaction markers annotated
   with the tokens each reclaimed, a dashed window-limit line, and a headroom
-  projection when the context is growing), a **cache-efficiency** chart (per-call
+  projection when the context is growing, up to the level this session was
+  compacted at automatically before), a **cache-efficiency** chart (per-call
   hit rate against a fixed 0–100% y-axis, cold calls), cumulative cost with
   **idle-gap** markers, per-turn bars toggling cost/tokens/calls/depth/time (the
   cost metric stacks the four token categories; interrupted/correction/thrash
@@ -896,12 +919,16 @@ The per-session view offers:
   **model mix**, and a **subagent bursts** table attributing sidechain spend to
   the specific agents that ran (typed best-effort from their spawn prompts when
   metadata is unavailable).
-- **Summary** — groups spend/tokens, execution, and environment details, then
+- **Summary** — groups cost/tokens, execution (test runs, retries, corrections,
+  redundant reads, cache waste, first-call tokens), and environment details, then
   explainable context and cost diagnostics with suggested next actions,
   **cost-per-outcome** ratios, a **costliest turns** block with share and
-  cumulative-share columns that jumps straight into the Turns tab, a session-scoped **what-if repricing** summary, and
+  cumulative-share columns that jumps straight into the Turns tab, the **largest context additions**, a session-scoped **what-if repricing** summary, and
   a **cost rank** card placing the session's spend among its project's (and the
   portfolio's) sessions.
+
+The page also says when lines of the session could not be read, and why the lists
+count a different cost for it (for example a copy whose calls count once).
 
 The SPA is built by Vite into a single self-contained HTML file
 (`bun run build:web`) and baked into the binary, so the release build serves the

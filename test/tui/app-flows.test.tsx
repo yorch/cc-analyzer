@@ -1,7 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Spawner } from "../../src/core/claude-handoff.ts";
 import { openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import { App } from "../../src/tui/App.tsx";
@@ -157,7 +159,7 @@ async function goTo(t: Term, key: string, shows: string): Promise<void> {
 
 /** Open a session by id through the search box, from anywhere. */
 async function openById(t: Term, id: string): Promise<void> {
-  await writeUntil(t.stdin, "/", t.lastFrame, "Open session by ID", { retryEvery: 300 });
+  await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
   t.stdin.write(id);
   await waitForFrame(t.lastFrame, `❯ ${id}`);
   t.stdin.write("\r");
@@ -234,7 +236,7 @@ describe("App: opening and closing a session", () => {
     t.stdin.write("x");
     await waitForFrame(t.lastFrame, "parse cover");
     t.stdin.write("/");
-    await waitForFrame(t.lastFrame, "Open session by ID");
+    await waitForFrame(t.lastFrame, "Open or find a session");
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, "parse cover");
     t.unmount();
@@ -357,7 +359,9 @@ describe("App: keys that arrive in one burst all count", () => {
 
 describe("App: session keys act on what is on screen", () => {
   test("esc leaves every tab for the turns list", async () => {
-    const t = start();
+    // Stubbed: the claude tab names its run key only where Claude Code is installed.
+    const seams = { resolve: () => "/bin/claude" };
+    const t = renderTerminal(<App db={db} pricing={pricing} claudeSeams={seams} />, 80, 24);
     await openById(t, "efront-0");
     for (const [key, shows] of [
       ["c", "context window"],
@@ -408,7 +412,7 @@ describe("App: session keys act on what is on screen", () => {
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, `turns · ${TURNS}`);
     t.stdin.write(ESC);
-    await waitForFrame(t.lastFrame, "type to filter");
+    await waitForFrame(t.lastFrame, "switch view");
     expect(t.lastFrame().split("\n")[1]).toContain("portfolio");
     t.unmount();
   });
@@ -554,15 +558,58 @@ describe("App: 62x15", () => {
     t.unmount();
   });
 
+  test("what w did shows on the first screen of the export tab", async () => {
+    const before = process.cwd();
+    const out = mkdtempSync(join(tmpdir(), "cc-analyzer-export-flow-"));
+    process.chdir(out);
+    try {
+      const t = start(62, 15);
+      await openById(t, "efront-0");
+      t.stdin.write("e");
+      await waitForFrame(t.lastFrame, "press w to write");
+      await settle();
+      t.stdin.write("w");
+      await waitForFrame(t.lastFrame, "Wrote");
+      expectFits(t, 62, 15);
+      // Also from the bottom of the tab, where the reader checked what it keeps.
+      t.stdin.write("G");
+      await waitForFrame(t.lastFrame, "byte-identical");
+      await settle();
+      t.stdin.write("w");
+      await waitForFrame(t.lastFrame, "already exists");
+      expectFits(t, 62, 15);
+      t.unmount();
+    } finally {
+      process.chdir(before);
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  test("the portfolio list keeps its rows, and says where the totals went", async () => {
+    const t = start(62, 15);
+    await waitForFrame(t.lastFrame, "totals need a taller terminal");
+    const listed = t.lastFrame().match(/\$\d+\.\d\d /g) ?? [];
+    expect(listed.length).toBeGreaterThanOrEqual(5);
+    // No total without the notes that belong to it.
+    expect(t.lastFrame()).not.toContain(" total ·");
+    expectFits(t, 62, 15);
+    t.resize(80, 24);
+    await waitForFrame(t.lastFrame, " total ·");
+    expect(t.lastFrame()).toContain("Indexed costs count each real API call once");
+    t.unmount();
+  });
+
   test("the export tab scrolls instead of printing rows over each other", async () => {
     const t = start(62, 15);
     await openById(t, "efront-0");
     t.stdin.write("e");
-    await waitForFrame(t.lastFrame, "1–5 / 10");
-    expect(t.lastFrame()).toContain("Export session");
+    await waitForFrame(t.lastFrame, "↑↓ scroll");
+    // The action is on the first screen, in the pane and in the key bar.
+    expect(t.lastFrame()).toContain("Export session · press w to write");
+    expect(t.lastFrame()).toContain("w write · f format");
     await settle();
     t.stdin.write("G");
-    await waitForFrame(t.lastFrame, "press w to write");
+    await waitForFrame(t.lastFrame, "byte-identical");
     expectFits(t, 62, 15);
     t.unmount();
   });
@@ -607,7 +654,7 @@ describe("App: sessions with nothing usual to show", () => {
 
   test("? is an ordinary character in the search box", async () => {
     const t = start();
-    await writeUntil(t.stdin, "/", t.lastFrame, "Open session by ID", { retryEvery: 300 });
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
     t.stdin.write("a");
     await waitForFrame(t.lastFrame, "❯ a█");
     t.stdin.write("?");
@@ -737,6 +784,17 @@ describe("App: the findings at small sizes", () => {
     t.unmount();
   });
 
+  test("↵ is offered only for a finding it opens", async () => {
+    const t = open(130, 40);
+    await goTo(t, "4", "→ findings");
+    await waitForFrame(t.lastFrame, "waste ↓");
+    await writeUntil(t.stdin, RIGHT, t.lastFrame, (f) => !f.includes("→ findings"));
+    await waitForFrame(t.lastFrame, "↵ open");
+    await writeUntil(t.stdin, "setup audit", t.lastFrame, "/ setup audit");
+    await waitForFrameGone(t.lastFrame, "↵ open");
+    t.unmount();
+  });
+
   test("the findings are not offered where → does not open them", async () => {
     const t = open(80, 24);
     await goTo(t, "4", "opens them");
@@ -755,5 +813,499 @@ describe("App: the findings at small sizes", () => {
     await writeUntil(t.stdin, "shopfront", t.lastFrame, "/ shopfront");
     expect(selectedRow(t)).toContain("cache writes was");
     t.unmount();
+  });
+});
+
+/** A `claude` that says one thing and then runs until told to end. */
+function fakeClaude() {
+  const runs: { killed: boolean; finish: (failure?: string, cost?: number) => void }[] = [];
+  const spawn: Spawner = () => {
+    let out!: ReadableStreamDefaultController<Uint8Array>;
+    let exit!: (code: number) => void;
+    let err = "";
+    const exited = new Promise<number>((r) => {
+      exit = r;
+    });
+    const send = (o: unknown) => out.enqueue(new TextEncoder().encode(`${JSON.stringify(o)}\n`));
+    const run = {
+      killed: false,
+      finish: (failure?: string, cost?: number) => {
+        if (failure && cost !== undefined)
+          send({ type: "result", is_error: true, result: failure, total_cost_usd: cost });
+        else if (failure) err = failure;
+        else send({ type: "result", result: "all of it", total_cost_usd: 0.5 });
+        out.close();
+        exit(failure ? 1 : 0);
+      },
+    };
+    runs.push(run);
+    const stdout = new ReadableStream<Uint8Array>({
+      start: (c) => {
+        out = c;
+        send({
+          type: "stream_event",
+          event: { delta: { type: "text_delta", text: "first words" } },
+        });
+      },
+    });
+    const stderr = new ReadableStream<Uint8Array>({
+      pull: async (c) => {
+        await exited;
+        c.enqueue(new TextEncoder().encode(err));
+        c.close();
+      },
+    });
+    return {
+      stdout,
+      stderr,
+      exited,
+      kill: () => {
+        if (run.killed) return;
+        run.killed = true;
+        out.close();
+        exit(143);
+      },
+    };
+  };
+  return { runs, seams: { resolve: () => "/fake/claude", spawn } };
+}
+
+describe("App: a Claude run", () => {
+  async function running(columns = 80, rows = 24) {
+    const claude = fakeClaude();
+    const t = renderTerminal(
+      <App db={db} pricing={pricing} claudeSeams={claude.seams} />,
+      columns,
+      rows,
+    );
+    await openById(t, "efront-0");
+    t.stdin.write("a");
+    await waitForFrame(t.lastFrame, "press r to run");
+    await writeUntil(t.stdin, "r", t.lastFrame, "first words", { retryEvery: 500 });
+    await settle();
+    return { t, claude };
+  }
+
+  test("a failed run is not called done", async () => {
+    const { t, claude } = await running();
+    claude.runs[0]?.finish("Invalid API key");
+    await waitForFrame(t.lastFrame, "failed (r to retry)");
+    expect(t.lastFrame()).toContain("Invalid API key");
+    expect(t.lastFrame()).not.toContain("done (r to re-run)");
+    t.unmount();
+  });
+
+  test("a failed run says what it cost", async () => {
+    const { t, claude } = await running();
+    claude.runs[0]?.finish("Reached the limit", 0.05);
+    await waitForFrame(t.lastFrame, "run cost $0.05");
+    expect(t.lastFrame()).toContain("failed (r to retry)");
+    expect(t.lastFrame()).toContain("Reached the limit");
+    t.unmount();
+  });
+
+  test("a long error scrolls instead of printing over itself (62x15)", async () => {
+    const { t, claude } = await running(62, 15);
+    const lines = Array.from({ length: 12 }, (_, i) => `problem line ${i + 1}.`);
+    claude.runs[0]?.finish(lines.join("\n"));
+    await waitForFrame(t.lastFrame, "failed (r to retry)");
+    await waitForFrame(t.lastFrame, "problem line 1.");
+    const seen = new Set<string>();
+    for (let i = 0; i < 14; i++) {
+      expectFits(t, 62, 15);
+      for (const line of t.lastFrame().split("\n"))
+        if (line.includes("problem")) seen.add(Bun.stripANSI(line).trim());
+      await settle();
+      t.stdin.write(DOWN);
+      await settle();
+    }
+    expect([...seen]).toEqual(lines);
+    // The answer so far is still there, under the error.
+    expect(t.lastFrame()).toContain("first words");
+    t.unmount();
+  });
+
+  test("the search box says that opening another session ends the run", async () => {
+    const { t, claude } = await running(62, 15);
+    const warning = "opening another session ends it";
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+    expect(t.lastFrame()).toContain(warning);
+    t.stdin.write("part");
+    await waitForFrame(t.lastFrame, "❯ part");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "matching");
+    expect(t.lastFrame()).toContain(warning);
+    expectFits(t, 62, 15);
+    expect(claude.runs[0]?.killed).toBe(false);
+    await settle();
+    t.stdin.write("\r");
+    await waitFor(() => claude.runs[0]?.killed === true);
+    await waitForFrame(t.lastFrame, "charts");
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+    expect(t.lastFrame()).not.toContain(warning);
+    t.unmount();
+  });
+
+  test("it goes on behind the other tabs, and the key bar says so", async () => {
+    const { t, claude } = await running(62, 15);
+    t.stdin.write("c");
+    await waitForFrame(t.lastFrame, "claude running (5)");
+    expectFits(t, 62, 15);
+    await settle();
+    t.stdin.write("a");
+    // The answer is on screen, not only the words about what a run is.
+    await waitForFrame(t.lastFrame, "analyzing…");
+    await waitForFrame(t.lastFrame, "first words");
+    expectFits(t, 62, 15);
+    await settle();
+    t.stdin.write("e");
+    await waitForFrame(t.lastFrame, "Export session");
+    await settle();
+    t.stdin.write("u");
+    await waitForFrame(t.lastFrame, "claude running, esc ends it");
+    expect(claude.runs[0]?.killed).toBe(false);
+    claude.runs[0]?.finish();
+    await waitForFrameGone(t.lastFrame, "claude running");
+    await settle();
+    t.stdin.write("a");
+    await waitForFrame(t.lastFrame, "run cost $0.50");
+    expect(claude.runs.length).toBe(1);
+    t.unmount();
+  });
+
+  test("esc on its tab cancels it", async () => {
+    const { t, claude } = await running();
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "cancelled (r to re-run)");
+    expect(claude.runs[0]?.killed).toBe(true);
+    t.unmount();
+  });
+
+  test("leaving the session ends it, and so does quitting", async () => {
+    const closed = await running();
+    closed.t.stdin.write("u");
+    await waitForFrame(closed.t.lastFrame, "esc ends it");
+    await settle();
+    closed.t.stdin.write(ESC);
+    await waitFor(() => closed.claude.runs[0]?.killed === true);
+    closed.t.unmount();
+
+    const quit = await running();
+    quit.t.stdin.write("c");
+    await settle();
+    quit.t.unmount();
+    await waitFor(() => quit.claude.runs[0]?.killed === true);
+  });
+});
+
+describe("App: without colour", () => {
+  for (const [name, value] of [
+    ["NO_COLOR", "1"],
+    ["FORCE_COLOR", "0"],
+  ] as const) {
+    test(`${name}=${value}: the selected tab and view are still marked`, async () => {
+      const before = process.env[name];
+      process.env[name] = value;
+      try {
+        const t = start(120, 30);
+        await waitForFrame(t.lastFrame, "› ▤ portfolio");
+        await openById(t, "efront-0");
+        expect(t.lastFrame()).toContain("[turns]");
+        t.stdin.write("c");
+        await waitForFrame(t.lastFrame, "[charts]");
+        t.unmount();
+      } finally {
+        if (before === undefined) delete process.env[name];
+        else process.env[name] = before;
+      }
+    });
+  }
+
+  test("NO_COLOR drops every colour and keeps the selection inverse", () => {
+    const script = `
+      import { renderToString } from "ink";
+      import { createElement } from "react";
+      import { Text } from "./src/tui/components/Text.tsx";
+      process.stdout.write(renderToString(
+        createElement(Text, { color: "#ff0000", backgroundColor: "#00ff00" }, "row")));
+    `;
+    const run = Bun.spawnSync([process.execPath, "-e", script], {
+      cwd: join(import.meta.dir, "../.."),
+      env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "3" },
+    });
+    expect(run.stdout.toString()).toBe("\u001b[7mrow\u001b[27m");
+  });
+});
+
+describe("App: finding a session by what it is called", () => {
+  async function search(t: Term, text: string) {
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+    t.stdin.write(text);
+    await waitForFrame(t.lastFrame, `❯ ${text}`);
+    t.stdin.write("\r");
+  }
+
+  for (const [columns, rows] of [
+    [62, 15],
+    [130, 40],
+  ] as const) {
+    test(`a title lists the matches to pick from (${columns}x${rows})`, async () => {
+      const t = start(columns, rows);
+      await search(t, "part");
+      await waitForFrame(t.lastFrame, '2 sessions matching "part"');
+      expect(t.lastFrame()).toContain("continued part");
+      expectFits(t, columns, rows);
+      await settle();
+      t.stdin.write(DOWN);
+      await waitForFrame(t.lastFrame, (f) => /❯.*original part/.test(f));
+      t.stdin.write(ESC);
+      await waitForFrame(t.lastFrame, "❯ part");
+      await settle();
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "2 sessions matching");
+      await settle();
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "charts");
+      expect(t.lastFrame()).toContain("continued part");
+      t.unmount();
+    });
+  }
+
+  test("a project path typed with its slash finds its sessions", async () => {
+    const t = start();
+    // The first `/` opens the box, which is why the rest arrives without it.
+    await search(t, "home/dev/cont");
+    await waitForFrame(t.lastFrame, '2 sessions matching "home/dev/cont"');
+    t.unmount();
+  });
+
+  test("an alias is searched, and no match says so", async () => {
+    db.run("UPDATE sessions SET project_alias = 'Shop Web' WHERE path LIKE '%cont-a.jsonl'");
+    try {
+      const t = start();
+      await search(t, "shop web");
+      await waitForFrame(t.lastFrame, '1 session matching "shop web"');
+      t.stdin.write(ESC);
+      await waitForFrame(t.lastFrame, "❯ shop web");
+      await settle();
+      t.stdin.write(" nowhere");
+      await waitForFrame(t.lastFrame, "❯ shop web nowhere");
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "No session matches: shop web nowhere");
+      t.unmount();
+    } finally {
+      db.run("UPDATE sessions SET project_alias = NULL");
+    }
+  });
+});
+
+describe("App: narrowing more matches than are listed", () => {
+  let many: Database;
+  beforeAll(() => {
+    many = openDb(":memory:");
+    for (let i = 1; i <= 450; i++)
+      insertSession(many, {
+        path: `/nowhere/p/s${i}.jsonl`,
+        session_id: `s${i}`,
+        title: `bulkmatch number ${i} in many`,
+        project_path: "/home/dev/bulk",
+        project_alias: i === 3 ? "Odd Corner" : null,
+        mtime_ms: Date.UTC(2026, 0, 1) + i * 1000,
+      });
+  });
+  afterAll(() => many.close());
+
+  for (const [narrow, count, title] of [
+    ["number 7 ", "81/450", "number 447 in"],
+    ["in 3 corner", "1/450", "number 3 in many"],
+    ["nowhere", "0/450", "(no matches)"],
+  ] as const)
+    test(`"${narrow}" is looked for in all of them`, async () => {
+      const t = renderTerminal(<App db={many} pricing={pricing} />, 100, 24);
+      await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+      t.stdin.write("many bulkmatch");
+      await waitForFrame(t.lastFrame, "❯ many bulkmatch");
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "450 sessions matching");
+      expect(t.lastFrame()).toContain("first 100 listed");
+      await settle();
+      t.stdin.write(narrow);
+      await waitForFrame(t.lastFrame, count);
+      expect(t.lastFrame()).toContain(title);
+      expect(t.lastFrame()).not.toContain("listed");
+      t.unmount();
+    });
+});
+
+describe("App: the key bar names only keys that work", () => {
+  const bar = (t: Term) => Bun.stripANSI(t.lastFrame()).trimEnd().split("\n").at(-1) ?? "";
+
+  test("trends and tools, per panel", async () => {
+    const t = start(130, 40);
+    await goTo(t, "5", "burn ·");
+    await waitFor(() => bar(t).includes("g granularity"));
+    for (const [key, shows, has, hasNot] of [
+      ["2", "heatmap ·", "m metric", "g granularity"],
+      ["4", "models ·", "esc menu", "m metric"],
+    ] as const) {
+      t.stdin.write(key);
+      await waitForFrame(t.lastFrame, shows);
+      await waitFor(() => bar(t).includes(has) && !bar(t).includes(hasNot));
+      expect(bar(t)).not.toContain("scroll");
+      await settle();
+    }
+    await goTo(t, "6", "TOOL");
+    t.stdin.write("3");
+    await waitForFrame(t.lastFrame, "Nothing recorded");
+    await waitFor(() => !/sort|move/.test(bar(t)));
+    await settle();
+    t.stdin.write("4");
+    await waitForFrame(t.lastFrame, "parse cover");
+    await waitFor(() => !/sort|move|scroll/.test(bar(t)));
+    t.resize(62, 15);
+    await waitFor(() => bar(t).includes("↑↓ scroll"));
+    t.unmount();
+  });
+
+  test("a list whose filter takes / and ?", async () => {
+    const t = start(110, 24);
+    await waitFor(() => bar(t).includes("/ search") && bar(t).includes("? help"));
+    await writeUntil(t.stdin, "billing", t.lastFrame, "1/5");
+    await waitFor(() => bar(t).includes("↵ open · esc clear filter"));
+    expect(bar(t)).not.toMatch(/search|help|move|sort/);
+    t.stdin.write("zzz");
+    await waitForFrame(t.lastFrame, "(no matches)");
+    await waitFor(() => !bar(t).includes("open"));
+    t.stdin.write(ESC);
+    await waitFor(() => bar(t).includes("? help"));
+    t.unmount();
+  });
+
+  test("a session tab, a turn and a step", async () => {
+    const t = start(130, 40);
+    await openById(t, "search-1"); // one turn: a Read, then a text
+    await waitFor(() => bar(t).includes("→/tab steps"));
+    expect(bar(t)).not.toMatch(/turn ·.*sort|jump/);
+    t.stdin.write(RIGHT);
+    await waitFor(() => bar(t).includes("↵ expand") && bar(t).includes("esc back to turns"));
+    await settle();
+    t.stdin.write("s");
+    await waitForFrame(t.lastFrame, "session  ");
+    await waitFor(() => bar(t).includes("esc turns"));
+    t.unmount();
+
+    const blank = start(130, 40);
+    await openById(blank, "blank");
+    blank.stdin.write("t");
+    await waitForFrame(blank.lastFrame, "transcript is empty");
+    expect(bar(blank)).not.toMatch(/move|expand|jump/);
+    blank.unmount();
+  });
+
+  test("the Claude tab where Claude Code is not installed", async () => {
+    const seams = { resolve: () => undefined };
+    const t = renderTerminal(<App db={db} pricing={pricing} claudeSeams={seams} />, 62, 15);
+    await openById(t, "search-1");
+    t.stdin.write("a");
+    await waitForFrame(t.lastFrame, "not installed");
+    await waitForFrame(t.lastFrame, "was not found");
+    expect(bar(t)).not.toContain("r run");
+    expect(t.lastFrame()).not.toContain("press r");
+    expectFits(t, 62, 15);
+    t.unmount();
+  });
+});
+
+describe("App: the index is refreshed while it is open", () => {
+  test("insights, trends and tools read it again where they are", async () => {
+    const own = openDb(":memory:");
+    const row = (i: number, cost: number, tools: Record<string, number>) => ({
+      path: `/nowhere/p${i}/s${i}.jsonl`,
+      project_id: `p${i}`,
+      project_path: `/home/dev/live-${i}`,
+      session_id: `s${i}`,
+      title: `live ${i}`,
+      cost_total: cost,
+      cost_cache_write: cost,
+      cache_waste: cost,
+      cache_write_5m: 1000,
+      tools_json: JSON.stringify(tools),
+      start_time: `2026-01-0${i}T10:00:00.000Z`,
+      end_time: `2026-01-0${i}T11:00:00.000Z`,
+    });
+    insertSession(own, row(1, 10, { Read: 5, Bash: 4 }));
+    insertSession(own, row(2, 5, { Bash: 2 }));
+    const t = renderTerminal(<App db={own} pricing={pricing} />, 110, 30);
+    const frames: string[] = [];
+    const watch = setInterval(() => frames.push(t.lastFrame()), 2);
+    const reread = { timeout: 5000 };
+
+    await goTo(t, "4", "$15.00 wasted");
+    await settle();
+    t.stdin.write(DOWN);
+    await waitForFrame(t.lastFrame, () => selectedRow(t).includes("live-2"));
+    frames.length = 0;
+    insertSession(own, row(3, 7, {}));
+    await waitForFrame(t.lastFrame, "$22.00 wasted", reread);
+    await waitFor(() => selectedRow(t).includes("live-2"));
+    expect(t.lastFrame()).toContain("live-3");
+    expect(frames.some((f) => f.includes("Loading"))).toBe(false);
+
+    await goTo(t, "5", "burn ·");
+    await settle();
+    t.stdin.write("m");
+    await waitForFrame(t.lastFrame, "burn · tokens");
+    await settle();
+    t.stdin.write("3");
+    await waitForFrame(t.lastFrame, "busiest day $10.00");
+    insertSession(own, row(4, 100, {}));
+    await waitForFrame(t.lastFrame, "busiest day $100.00", reread);
+    t.stdin.write("1");
+    await waitForFrame(t.lastFrame, "burn · tokens");
+
+    await goTo(t, "6", "› Bash");
+    await settle();
+    t.stdin.write(DOWN);
+    await waitForFrame(t.lastFrame, "› Read");
+    // Read is now the most used, and stays the one picked.
+    insertSession(own, row(5, 1, { Read: 50, Grep: 20 }));
+    await waitForFrame(t.lastFrame, "Grep", reread);
+    await waitForFrame(t.lastFrame, "› Read");
+    expect(t.lastFrame()).toContain("55");
+    clearInterval(watch);
+    t.unmount();
+    own.close();
+  }, 15_000);
+
+  test("header, list and project agree on the new session", async () => {
+    const own = openDb(":memory:");
+    const row = (i: number) => ({
+      path: `/nowhere/p/s${i}.jsonl`,
+      project_id: "p",
+      project_path: "/home/dev/live",
+      session_id: `s${i}`,
+      title: `live ${i}`,
+      cost_total: 1,
+      mtime_ms: Date.UTC(2026, 0, i),
+    });
+    insertSession(own, row(1));
+    insertSession(own, row(2));
+    const t = renderTerminal(<App db={own} pricing={pricing} />, 100, 24);
+    await waitForFrame(t.lastFrame, "2 sessions / 1 projects");
+    insertSession(own, row(3));
+    await waitForFrame(t.lastFrame, "3 sessions / 1 projects", { timeout: 5000 });
+    await settle();
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "live 3");
+    await settle();
+    // The selection stays on its session when a newer one is read above it.
+    t.stdin.write(DOWN);
+    await waitForFrame(t.lastFrame, (f) => /❯.*live 2/.test(f));
+    insertSession(own, row(4));
+    await waitForFrame(t.lastFrame, (f) => f.includes("live 4") && /❯.*live 2/.test(f), {
+      timeout: 5000,
+    });
+    t.unmount();
+    own.close();
   });
 });

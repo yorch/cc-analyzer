@@ -266,7 +266,7 @@ describe("ProjectsView multi-root labels and enriched preview", () => {
     );
     // proj-a is the most recent, so it is highlighted and previewed by default.
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("cache eff.");
+    expect(frame).toContain("cache  ");
     expect(frame).toContain("leaky"); // verdict word, not just the color dot
     expect(frame).toContain("$18.00"); // wasted cache writes
     expect(frame).toContain("findings");

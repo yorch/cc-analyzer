@@ -45,7 +45,7 @@ export function sessionExporter(
   const { analysis, parsed, redact, includeTranscript } = input;
   const options = {
     costBasis: input.costBasis,
-    whatIf: sessionWhatIf(analysis.models, input.pricing),
+    whatIf: sessionWhatIf(analysis, input.pricing),
     health: inspectSessionHealth(parsed.events, parsed.errors, parsed.coverage),
     rank: input.rank,
     redact,
@@ -65,7 +65,13 @@ export function sessionExporter(
   };
 }
 
-/** `cc-analyzer-<id>.<ext>`, the name every surface gives a session export. */
-export function sessionExportFilename(id: string, format: SessionExportFormat): string {
-  return `cc-analyzer-${sanitizeFilename(id)}.${format}`;
+/** `cc-analyzer-<id>[-redacted].<ext>`, the name every surface gives a session
+ *  export. A redacted and a full one never share a name: a file that says
+ *  "redacted" must not be replaced by one that holds the prompts. */
+export function sessionExportFilename(
+  id: string,
+  format: SessionExportFormat,
+  redact: boolean,
+): string {
+  return `cc-analyzer-${sanitizeFilename(id)}${redact ? "-redacted" : ""}.${format}`;
 }

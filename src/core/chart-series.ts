@@ -11,7 +11,9 @@
  */
 
 import type { Compaction, IdlePeriod, SessionAnalysis, SidechainBurst } from "./analyze.ts";
+import { formatCount } from "./format-shared.ts";
 import { cacheTokens, ioTokens, isEmptyCall, promptTokens } from "./pricing.ts";
+import { emptyRecord, ownValue } from "./records.ts";
 
 /**
  * A session's *own* compaction: not a subagent's (which compacted its own
@@ -83,7 +85,7 @@ export function cumulativeShares(values: number[], total: number): number[] {
 /** Split a session's compaction records the one canonical way. */
 export function summarizeCompactions(compactions: Compaction[]): CompactionBreakdown {
   const own: Compaction[] = [];
-  const triggers: Record<string, number> = {};
+  const triggers = emptyRecord<number>();
   let sidechain = 0;
   let inherited = 0;
   for (const c of compactions) {
@@ -112,7 +114,7 @@ export interface ContextPoint {
 }
 
 export interface ContextMarker {
-  /** Index of the first call at-or-after the compaction (may equal the series
+  /** Index of the first call after the compaction (may equal the series
    * length when the compaction closed the session). */
   pos: number;
   compaction: Compaction;
@@ -157,7 +159,7 @@ export function buildContextSeries(analysis: SessionAnalysis): ContextSeries {
       const t = call.tokens;
       const contextTokens = promptTokens(t);
       const ms = call.timestamp ? Date.parse(call.timestamp) : Number.NaN;
-      const limit = call.model ? analysis.models[call.model]?.contextLimit : undefined;
+      const limit = call.model ? ownValue(analysis.models, call.model)?.contextLimit : undefined;
       points.push({
         ms: Number.isNaN(ms) ? undefined : ms,
         turnIndex: turn.index,
@@ -191,7 +193,9 @@ export function buildContextSeries(analysis: SessionAnalysis): ContextSeries {
   let cursor = 0;
   let floor = 0;
   for (const { compaction, ms } of timed) {
-    cursor = advanceToTime(points, cursor, ms);
+    // A call stamped in the same millisecond came first: its timestamp is when its
+    // response was logged, and no response arrives within a millisecond.
+    cursor = advanceToTime(points, cursor, ms + 1);
     const pos = markerPosition(points, cursor, floor);
     floor = pos;
     // Draw at the shifted `pos`, but measure from the timed anchor: `pos` may
@@ -212,18 +216,37 @@ export function buildContextSeries(analysis: SessionAnalysis): ContextSeries {
 }
 
 /**
- * How much runway is left in the context window, extrapolated linearly from
- * the calls since the last compaction (or the whole session when it never
- * compacted). Undefined when the window size is unknown, the open segment has
+ * How much runway is left, extrapolated linearly from the calls since the last
+ * compaction (or the whole session when it never compacted): up to the level
+ * where this session was compacted automatically before, else up to the full
+ * window, which such a session never reaches. Undefined when the window size is unknown, the open segment has
  * fewer than three calls (no trend to read), or the context is flat/shrinking.
  * A projection, not a promise — one big paste or subagent digest breaks it.
  */
 export interface HeadroomProjection {
   /** Net context growth per main-chain call over the open segment. */
   perCallTokens: number;
-  /** Estimated calls until the window is full at that pace. */
+  /** Estimated calls until `limit` is reached at that pace. */
   callsToLimit: number;
+  /** Context tokens the projection runs up to. */
+  limit: number;
+  /** Is `limit` the observed automatic-compaction level, not the window? */
+  toCompaction: boolean;
 }
+
+/** The context size this session's automatic compactions happened at (their
+ * median), when any recorded one. */
+function autoCompactLevel(markers: ContextMarker[]): number | undefined {
+  const levels = markers
+    .filter((m) => m.compaction.trigger === "auto" && (m.compaction.preTokens ?? 0) > 0)
+    .map((m) => m.compaction.preTokens as number)
+    .sort((a, b) => a - b);
+  return levels[Math.floor(levels.length / 2)];
+}
+
+/** What a projection counts down to: "~12 calls to …". */
+export const headroomTarget = (h: HeadroomProjection, count = formatCount): string =>
+  h.toCompaction ? `automatic compaction at ~${count(h.limit)}` : "window";
 
 export function projectHeadroom(ctx: ContextSeries): HeadroomProjection | undefined {
   const { points, markers, contextLimit } = ctx;
@@ -236,9 +259,15 @@ export function projectHeadroom(ctx: ContextSeries): HeadroomProjection | undefi
   if (len < 3 || !first || !last) return undefined;
   const perCallTokens = (last.contextTokens - first.contextTokens) / (len - 1);
   if (perCallTokens <= 0) return undefined;
+  const level = autoCompactLevel(markers);
+  // Past the level already, it no longer says when the next one comes.
+  const toCompaction = level !== undefined && level < contextLimit && level > last.contextTokens;
+  const limit = toCompaction ? level : contextLimit;
   return {
     perCallTokens,
-    callsToLimit: Math.max(0, Math.ceil((contextLimit - last.contextTokens) / perCallTokens)),
+    callsToLimit: Math.max(0, Math.ceil((limit - last.contextTokens) / perCallTokens)),
+    limit,
+    toCompaction,
   };
 }
 
@@ -283,6 +312,23 @@ export interface ContextGrowthSeries {
  * five tool results at 12% each.
  */
 export const CONTEXT_GROWTH_FLAG_SHARE = 0.1;
+
+/** So is one this big whatever its share: a tenth of a 200K window in one step,
+ * which a long session would otherwise hide at 2% of its total growth. */
+export const CONTEXT_GROWTH_FLAG_TOKENS = 20_000;
+
+/** The one "is this a large context addition" predicate. */
+export const isLargeGrowth = (e: ContextGrowthEntry): boolean =>
+  e.share >= CONTEXT_GROWTH_FLAG_SHARE || e.deltaTokens >= CONTEXT_GROWTH_FLAG_TOKENS;
+
+/** The session's biggest additions, largest first. By size alone: a small
+ * session's biggest step is a large share of very little. */
+export function largestGrowth(growth: ContextGrowthSeries, limit: number): ContextGrowthEntry[] {
+  return growth.entries
+    .filter((e) => e.deltaTokens >= CONTEXT_GROWTH_FLAG_TOKENS)
+    .sort((a, b) => b.deltaTokens - a.deltaTokens)
+    .slice(0, limit);
+}
 
 /**
  * Attribute context growth to the calls that caused it.
@@ -358,7 +404,9 @@ export function buildContextGrowth(analysis: SessionAnalysis): ContextGrowthSeri
       if (
         from !== undefined &&
         to !== undefined &&
-        boundaries.some((ms) => ms > from && ms <= to)
+        // Same tie rule as the chart's markers: a call in the boundary's own
+        // millisecond came before it.
+        boundaries.some((ms) => ms >= from && ms < to)
       ) {
         skippedAcrossCompactions += 1;
         continue;
@@ -431,6 +479,13 @@ export function buildCacheSeries(ctx: ContextSeries): CacheSeries {
     hitPct: contextSum > 0 ? pctOfLimit(cachedSum, contextSum) : 0,
     coldCalls,
   };
+}
+
+/** The session's main-chain cache hit rate, for a headline: the number its cache
+ * chart shows. Undefined without a main-chain call. */
+export function cacheHitPct(analysis: SessionAnalysis): number | undefined {
+  const ctx = buildContextSeries(analysis);
+  return ctx.points.length > 0 ? buildCacheSeries(ctx).hitPct : undefined;
 }
 
 export interface BurnPoint {
@@ -545,11 +600,16 @@ export function turnFlags(t: TurnPoint): string[] {
   const flags: string[] = [];
   if (t.interrupted) flags.push("interrupted");
   if (t.correction) flags.push("correction prompt");
-  if (t.retries > 0) flags.push(plural(t.retries, "retry", "retries"));
+  // Running a failing test again is already named by "failing tests".
+  const retries = t.retries - Math.min(t.testRetries, t.testFailures);
+  if (retries > 0) flags.push(plural(retries, "retry", "retries"));
   if (t.testFailures > 0) flags.push(plural(t.testFailures, "failing test", "failing tests"));
   if (t.redundantReads > 0)
     flags.push(plural(t.redundantReads, "redundant read", "redundant reads"));
-  if (t.toolErrors > 0) flags.push(plural(t.toolErrors, "tool error", "tool errors"));
+  // A failing test run is also a call that returned an error; it is named above.
+  const errors = t.toolErrors - t.testFailures;
+  const other = t.testFailures > 0 ? "other " : "";
+  if (errors > 0) flags.push(plural(errors, `${other}tool error`, `${other}tool errors`));
   return flags;
 }
 
@@ -713,9 +773,8 @@ export interface TurnPoint {
   ioTokens: number;
   cacheTokens: number;
   apiCalls: number;
-  /** Calls in this turn that wrote to the prompt cache. A healthy turn writes
-   * once and reads it back; the count is what makes "the cache was rewritten
-   * N times" a measurement rather than an adjective. */
+  /** Calls in this turn that wrote an already cached prefix again
+   * (`ApiCall.cacheRewrite`), never the ones that cached new content. */
   cacheRewrites: number;
   mainApiCalls: number;
   /** Wall-clock span of the turn, when both ends are timestamped. */
@@ -729,6 +788,7 @@ export interface TurnPoint {
   interrupted: boolean;
   correction: boolean;
   retries: number;
+  testRetries: number;
   testFailures: number;
   redundantReads: number;
   /** Short prompt preview for tooltips/labels. */
@@ -773,6 +833,7 @@ export function buildTurnSeries(analysis: SessionAnalysis): TurnPoint[] {
       interrupted: turn.interrupted === true,
       correction: turn.correction === true,
       retries: turn.retries,
+      testRetries: turn.testRetries,
       testFailures: turn.testFailures,
       redundantReads: turn.redundantReads,
       prompt: turn.prompt.slice(0, 120),

@@ -4,6 +4,12 @@
  * command.
  */
 
+import {
+  FULL_EXPORT_NOTE,
+  REDACTED_EXPORT_NOTE,
+  SPLIT_EXPORT_NOTE,
+} from "../../src/core/stats-types.ts";
+
 export type ExportPrivacy = "full" | "redacted" | "both";
 
 export interface ExportScope {
@@ -39,9 +45,20 @@ export const ZIP_FORMATS: { value: string; label: string }[] = [
 
 export const PRIVACY_LABELS: Record<ExportPrivacy, string> = {
   full: "Full (includes prompts and paths)",
-  redacted: "Redacted, safe to share",
+  redacted: "Redacted (for sharing)",
   both: "Both, in separate folders",
 };
+
+/** What the chosen export holds, said before it is downloaded. */
+export function exportNotes(choice: ExportChoice): string[] {
+  if (choice.privacy === "both") return [SPLIT_EXPORT_NOTE, REDACTED_EXPORT_NOTE];
+  return [choice.privacy === "redacted" ? REDACTED_EXPORT_NOTE : FULL_EXPORT_NOTE];
+}
+
+/** The file name the server gave a download, the only place one is made up. */
+export function downloadName(disposition: string | null): string {
+  return /filename="([^"]+)"/.exec(disposition ?? "")?.[1] ?? "cc-analyzer-export";
+}
 
 /** The single-file format a choice asks for; undefined for a ZIP bundle. */
 export function reportFormat(format: string): ReportFormat | undefined {

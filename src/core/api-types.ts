@@ -6,6 +6,7 @@
 import type { CostBasis } from "./cost-framing.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
 import type { ReadOnlyReason } from "./read-only.ts";
+import type { IndexedCost } from "./session-insights.ts";
 import type { SignalReport, SignalSession } from "./session-signals.ts";
 import type {
   AnalyticsRollup,
@@ -79,6 +80,7 @@ export interface IndexedSession extends TokenSplit {
 /** A session row that also carries its project path, for cross-project listings. */
 export interface SessionWithProject extends IndexedSession {
   projectPath: string | null;
+  projectAlias?: string | null;
   /** The Claude root its project lives under. Absent for an unindexed session. */
   claudeDir?: string;
 }
@@ -127,6 +129,15 @@ export interface AnalyticsResponse extends AnalyticsRollup {
   parseCoverage: ParseCoverageStats;
 }
 
+/** `/api/live`: what an open page compares to notice that the index or the cost
+ *  basis changed. Cheap enough to ask for every few seconds. */
+export interface LiveResponse {
+  /** Changes whenever an indexed row or the price list does. */
+  revision: string;
+  lastRefreshedAt: string | null;
+  costBasis: CostBasis;
+}
+
 /** `/api/prefs` response shape — same for GET and the PUT echo. */
 export interface PrefsResponse {
   costBasis: CostBasis;
@@ -146,4 +157,20 @@ export interface SessionInsightsPayload {
   whatIf: WhatIfRepricing;
   /** Null when the session isn't in the index (analyzed by bare path). */
   rank: SessionCostRank | null;
+  /** What lists and totals count for this session (see `indexedCostNote`). */
+  indexed?: IndexedCost;
+  costBasis?: CostBasis;
+}
+
+/** `/api/sessions/:id?have=<version>` while the files are still at that version:
+ * only what the index or a setting can have changed, without reading them again. */
+export interface SessionUnchanged {
+  unchanged: true;
+  ref?: string;
+  projectId?: string;
+  copies?: SessionWithProject[];
+  insights: Pick<SessionInsightsPayload, "rank" | "costBasis"> & {
+    /** `lines` is what the index read; the page knows how many there are. */
+    indexed?: Omit<IndexedCost, "current"> & { lines: number };
+  };
 }

@@ -8,6 +8,11 @@
  *  `network`: this request came over the network or through a proxy. */
 export type ReadOnlyReason = "flag" | "bind" | "network";
 
+/** What read-only access turns off, and what it leaves open. */
+export const READ_ONLY_SCOPE =
+  "Saving settings, Claude runs and ZIP export are off. Everything else can still be read by " +
+  "whoever reaches this server, transcripts and single-session reports included.";
+
 /** The refusal, naming the port `serve` listens on (a placeholder when unknown). */
 export function readOnlyText(reason: ReadOnlyReason, port: number | string = "<port>"): string {
   const ssh =

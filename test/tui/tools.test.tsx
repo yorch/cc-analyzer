@@ -148,7 +148,7 @@ describe("ToolsView", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("6 repeated identical calls");
     expect(frame).toContain("worst Bash (6)");
-    expect(frame).toContain("edit→test→fail loops");
+    expect(frame).toContain("3+ failing test runs in a row");
     expect(frame).toContain("worst streak 4");
     expect(frame).toContain("7 redundant reads");
     expect(frame).toContain("src/hot.ts");
@@ -156,7 +156,7 @@ describe("ToolsView", () => {
     expect(frame).toContain("interrupted mid-flight");
     // Mandatory caveat, verbatim (assert a fragment that fits one wrapped line).
     expect(frame).toContain("English-only keyword heuristic");
-    expect(frame).toContain("99.3% parsed"); // 1 − (2+5)/1000
+    expect(frame).toContain("99.30% parsed"); // 1 − (2+5)/1000
     expect(frame).toContain("newest 2.0.1");
     unmount();
     rel.close();

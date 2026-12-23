@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeSession } from "../../src/core/analyze.ts";
+import type { LiveResponse } from "../../src/core/api-types.ts";
 import type { Spawner } from "../../src/core/claude-handoff.ts";
 import { openDb } from "../../src/core/db.ts";
 import type { WeeklyDigest } from "../../src/core/digest.ts";
@@ -13,6 +14,7 @@ import { parseSessionTree } from "../../src/core/parser.ts";
 import { getCostBasis, setCostBasis } from "../../src/core/prefs.ts";
 import { projectIdParts } from "../../src/core/project-labels.ts";
 import { sessionExporter } from "../../src/core/session-export.ts";
+import type { SetupAudit } from "../../src/core/setup-audit.ts";
 import { sessionCostRank } from "../../src/core/stats.ts";
 import { createApi } from "../../src/web/api.ts";
 import { hostChecker } from "../../src/web/loopback.ts";
@@ -226,6 +228,18 @@ describe("web API", () => {
     });
   });
 
+  test("GET /api/live moves with the index and with the cost basis", () =>
+    withStateDir(async () => {
+      const live = async () => (await api.request("/api/live")).json() as Promise<LiveResponse>;
+      const before = await live();
+      expect(await live()).toEqual(before);
+      expect(before.costBasis).toBe("api");
+      setCostBasis("subscription");
+      expect(await live()).toEqual({ ...before, costBasis: "subscription" });
+      db.exec("UPDATE sessions SET indexed_at = indexed_at + 1");
+      expect((await live()).revision).not.toBe(before.revision);
+    }));
+
   test("GET /api/index-status reports exact source freshness", async () => {
     const res = await api.request("/api/index-status");
     expect(res.status).toBe(200);
@@ -263,11 +277,94 @@ describe("web API", () => {
       insights: {
         whatIf: { summary: { actualCost: number } };
         rank: { portfolio: { sessions: number; pct: number } } | null;
+        indexed?: { cost: number; apiCalls: number; current: boolean };
+        costBasis?: string;
       };
     };
     expect(body.insights.whatIf.summary.actualCost).toBeGreaterThan(0);
+    // What lists count for it, so the page can explain a different number.
+    expect(body.insights.indexed).toMatchObject({ apiCalls: 3, current: true });
+    expect(body.insights.costBasis).toBe("api");
     // The session is indexed, so the rank exists and covers the whole index.
     expect(body.insights.rank?.portfolio.sessions).toBeGreaterThan(0);
+  });
+
+  test("a page that holds the current session gets only what can have changed", async () => {
+    const session = async (query = "") =>
+      (await (await api.request(`/api/sessions/sess-1${query}`)).json()) as {
+        version: string;
+        unchanged?: boolean;
+        turns?: unknown[];
+        insights: { rank: unknown; indexed: { lines?: number }; costBasis: string };
+      };
+    const full = await session();
+    expect(full.version).toBeString();
+    const refresh = await session(`?have=${full.version}`);
+    expect(refresh.unchanged).toBe(true);
+    expect(refresh.turns).toBeUndefined();
+    expect(refresh.insights.rank).toEqual(full.insights.rank);
+    expect(refresh.insights.indexed.lines).toBeGreaterThan(0);
+    expect((await session("?have=other")).turns).toHaveLength(2);
+
+    const transcript = await api.request("/api/sessions/sess-1/transcript");
+    const held = transcript.headers.get("x-session-version");
+    const again = await api.request(`/api/sessions/sess-1/transcript?have=${held}`);
+    expect(again.status).toBe(204);
+
+    const path = db.query("SELECT path FROM sessions WHERE session_id = 'sess-1'").get() as {
+      path: string;
+    };
+    utimesSync(path.path, new Date(), new Date(Date.now() + 5000));
+    expect((await session(`?have=${full.version}`)).turns).toHaveLength(2);
+  });
+
+  test("new prices reach an open page: from a running server and from the next one", async () => {
+    let published: typeof pricing | undefined;
+    const app = createApi(db, pricing, {
+      newPricing: async () => {
+        const table = published;
+        published = undefined;
+        return table;
+      },
+    });
+    const get = async (server: typeof app, path: string) =>
+      (await server.request(path)).json() as Promise<{
+        revision: string;
+        version: string;
+        unchanged?: boolean;
+        totals: { cost: { total: number } };
+      }>;
+    const before = await get(app, "/api/sessions/sess-1");
+    const { revision } = await get(app, "/api/live");
+    const transcript = await app.request("/api/sessions/sess-1/transcript");
+    // The same prices again, as after an ordinary refresh, cost nobody a re-read.
+    published = structuredClone(pricing);
+    expect((await get(app, "/api/live")).revision).toBe(revision);
+    expect((await get(app, `/api/sessions/sess-1?have=${before.version}`)).unchanged).toBe(true);
+
+    const doubled = Object.fromEntries(
+      Object.entries(pricing).map(([id, rates]) => [
+        id,
+        {
+          ...rates,
+          inputCostPerToken: rates.inputCostPerToken * 2,
+          outputCostPerToken: rates.outputCostPerToken * 2,
+          cacheReadCostPerToken: rates.cacheReadCostPerToken * 2,
+          cacheWrite5mCostPerToken: rates.cacheWrite5mCostPerToken * 2,
+          cacheWrite1hCostPerToken: rates.cacheWrite1hCostPerToken * 2,
+        },
+      ]),
+    );
+    published = doubled;
+    for (const server of [app, createApi(db, doubled)]) {
+      expect((await get(server, "/api/live")).revision).not.toBe(revision);
+      const after = await get(server, `/api/sessions/sess-1?have=${before.version}`);
+      expect(after.totals.cost.total).toBeCloseTo(before.totals.cost.total * 2, 8);
+      // The words cost nothing, so they are not sent again.
+      const held = transcript.headers.get("x-session-version");
+      const again = await server.request(`/api/sessions/sess-1/transcript?have=${held}`);
+      expect(again.status).toBe(204);
+    }
   });
 
   test("GET /api/sessions/:id carries the project id, not just its path", async () => {
@@ -561,6 +658,14 @@ describe("web API", () => {
     });
   });
 
+  test("GET /api/audit accuses nothing while the index is empty", async () => {
+    const app = createApi(openDb(":memory:"), pricing);
+    const audit = (await (await app.request("/api/audit")).json()) as SetupAudit;
+    expect(audit.counts.skills + audit.counts.mcpServers).toBeGreaterThan(0);
+    expect(audit.findings).toEqual([]);
+    expect(audit.noSessions).toBe(true);
+  });
+
   test("GET /api/audit cross-references the installed setup with usage", async () => {
     const res = await api.request("/api/audit");
     expect(res.status).toBe(200);
@@ -627,6 +732,25 @@ describe("web API", () => {
     expect(otherBody.period.start).toBe("2026-06-22");
   });
 
+  test("GET /api/report refuses a week that has not started, with a sentence", async () => {
+    const res = await api.request("/api/report?week=2098-01-01");
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/^The week .* not started yet/);
+  });
+
+  test("GET /api/session-signals takes a range of call days and checks it", async () => {
+    const get = (q: string) => api.request(`/api/session-signals?signal=cost&${q}`);
+    const report = (await (
+      await api.request("/api/report?week=2026-07-03")
+    ).json()) as WeeklyDigest;
+    const list = (await (
+      await get(`active-from=${report.period.start}&active-to=${report.period.end}`)
+    ).json()) as { total: number; sessions: number; scope: unknown };
+    expect(list.total).toBeCloseTo(report.headline.cost.current, 9);
+    expect(list.sessions).toBe(report.headline.sessions.current);
+    expect((await get("active-from=soon")).status).toBe(400);
+  });
+
   test("GET /api/report rejects a malformed week", async () => {
     const res = await api.request("/api/report?week=nope");
     expect(res.status).toBe(400);
@@ -685,9 +809,12 @@ describe("createApp · Host-header guard", () => {
     const app = createApp(db, pricing, { loopbackOnly: false, bindHost: "0.0.0.0" });
     const res = await app.request("/api/stats", { headers: { host: "evil.example" } });
     expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: string }).error).toContain("--allow-host");
+    expect(((await res.json()) as { error: string }).error).toContain("--allow-host=evil.example");
     const page = await app.request("/", { headers: { host: "evil.example" } });
     expect(page.status).toBe(403);
+    // A name that no URL can hold is never repeated.
+    const hostile = await app.request("/", { headers: { host: "<script>x" } });
+    expect(await hostile.text()).not.toContain("<script>");
     expect(
       (await app.request("/api/stats", { headers: { host: "192.168.1.9:4317" } })).status,
     ).toBe(200);
@@ -1270,7 +1397,7 @@ describe("session references", () => {
     async () => {
       const res = await refApi.request(`/api/export?session=${CONT}&format=json&transcript=1`);
       expect(res.status).toBe(200);
-      expect(res.headers.get("content-disposition")).toContain("-bbbbbbbb-");
+      expect(res.headers.get("content-disposition")).toContain("-session-bbbbbbbb-full-");
       const zip = join(refClaude.dir, "out.zip");
       await Bun.write(zip, await res.arrayBuffer());
       const text = await new Response(Bun.spawn(["unzip", "-p", zip]).stdout).text();
@@ -1305,6 +1432,11 @@ describe("response hardening and id decoding", () => {
     const html = await api.request("/api/sessions/sess-1/report?format=html");
     expect(html.status).toBe(200);
     expect(html.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(html.headers.get("content-disposition")).toContain('"cc-analyzer-sess-1.html"');
+    const redacted = await api.request("/api/sessions/sess-1/report?format=md&redact=1");
+    expect(redacted.headers.get("content-disposition")).toContain(
+      '"cc-analyzer-sess-1-redacted.md"',
+    );
   });
 });
 
@@ -1317,7 +1449,7 @@ test("HEAD /api/export answers with the download's headers and starts no export"
       const head = await api.request("/api/export?format=csv&redact=1", { method: "HEAD" });
       expect(head.status).toBe(200);
       expect(head.headers.get("content-type")).toBe("application/zip");
-      expect(head.headers.get("content-disposition")).toContain("-redacted-");
+      expect(head.headers.get("content-disposition")).toContain("-export-portfolio-redacted-");
     }
     expect((await api.request("/api/export?format=pdf", { method: "HEAD" })).status).toBe(400);
     expect(readdirSync(temp)).toEqual([]);

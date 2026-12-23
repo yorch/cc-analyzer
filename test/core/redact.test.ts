@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { analyzeSession, type SessionAnalysis } from "../../src/core/analyze.ts";
+import type { SessionEvent } from "../../src/core/events.ts";
 import { parseSessionText } from "../../src/core/parser.ts";
 import { bundledPricing } from "../../src/core/pricing-source.ts";
 import {
@@ -13,10 +14,12 @@ import {
   TRANSCRIPT_MAX_BODY_CHARS,
   TRANSCRIPT_MAX_ITEMS,
 } from "../../src/core/redact.ts";
+import { sessionExporter } from "../../src/core/session-export.ts";
+import { inspectSessionHealth, type SessionHealthReport } from "../../src/core/session-health.ts";
 import { sessionWhatIf } from "../../src/core/session-insights.ts";
 import { buildSessionHtml, buildSessionMarkdown } from "../../src/core/session-markdown.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
-import { promptEvent } from "../helpers/events.ts";
+import { assistantEvent, promptEvent, toolUseBlock } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 
 const CANARY = "CANARY";
@@ -255,6 +258,71 @@ describe("buildSessionJsonPayload", () => {
   });
 });
 
+describe("a redacted health report", () => {
+  /** Findings of every kind that can quote a transcript, a file name or a parse error. */
+  function sick() {
+    const at = "2026-07-01T10:00:00.000Z";
+    const events = [
+      { ...promptEvent(`p-${CANARY}`, at, CANARY), sessionId: `one-${CANARY}` },
+      { ...promptEvent(`p-${CANARY}`, at, CANARY), sessionId: `two-${CANARY}` },
+      { ...promptEvent("q", at, CANARY), parentUuid: CANARY, leafUuid: CANARY },
+      assistantEvent({
+        uuid: "a",
+        timestamp: at,
+        content: [toolUseBlock(`t-${CANARY}`, CANARY, { x: CANARY })],
+      }),
+      { type: CANARY, message: { content: CANARY } },
+    ];
+    const file = (name: string) => `/home/${CANARY}/s/subagents/${name}.jsonl`;
+    const errors = [
+      { line: 3, raw: CANARY, error: `invalid JSON: ${CANARY}`, path: file(`agent-b${CANARY}`) },
+      { line: 4, raw: CANARY, error: `invalid JSON: ${CANARY}`, path: file(`agent-a${CANARY}`) },
+      { line: 5, raw: "", error: `schema mismatch ${CANARY}`, path: file(`agent-b${CANARY}`) },
+      { line: 6, raw: "", error: `schema mismatch ${CANARY}`, path: `/home/${CANARY}.jsonl` },
+    ];
+    return { events: events as SessionEvent[], errors };
+  }
+
+  test("canary: no format carries a name from the files or the transcript", async () => {
+    const parsed = sick();
+    const input = {
+      analysis: await baseAnalysis(),
+      parsed,
+      pricing,
+      rank: null,
+      costBasis: "api" as const,
+      includeTranscript: true,
+    };
+    const full = sessionExporter({ ...input, redact: false });
+    expect(full("json")).toContain(`subagents/agent-a${CANARY}.jsonl`);
+    expect(full("md")).toContain(`one-${CANARY}`);
+    const redacted = sessionExporter({ ...input, redact: true });
+    for (const format of ["json", "md", "html"] as const)
+      expect(redacted(format)).not.toContain(CANARY);
+    const { health } = JSON.parse(redacted("json")) as { health: SessionHealthReport };
+    expect(health.status).toBe("damaged");
+    expect(health.findings[0]).toMatchObject({
+      title: "Session contains unparseable records",
+      evidence: "2 lines could not be represented as session events and were skipped.",
+      lines: [
+        { line: 3, file: "subagent-1" },
+        { line: 4, file: "subagent-2" },
+      ],
+    });
+    expect(health.findings[1]?.lines).toEqual([{ line: 5, file: "subagent-1" }, { line: 6 }]);
+  });
+
+  test("a field nobody wrote a rule for is redacted", async () => {
+    const { events, errors } = sick();
+    const report = inspectSessionHealth(events, errors);
+    for (const f of report.findings) Object.assign(f, { later: CANARY, nested: [{ x: CANARY }] });
+    Object.assign(report, { later: CANARY });
+    const payload = buildSessionJsonPayload(await baseAnalysis(), { redact: true, health: report });
+    expect(findCanaries(payload)).toEqual([]);
+    expect(payload.health).toMatchObject({ later: REDACTED });
+  });
+});
+
 describe("user-authored config names", () => {
   const MCP = "acme-payroll-db";
   const MCP_HALF = "acme-lookup-salary";
@@ -328,7 +396,7 @@ describe("user-authored config names", () => {
     expect(Object.keys(r.stopReasons).sort()).toEqual([REDACTED, "end_turn"].sort());
     expect(Object.keys(r.permissionModes).sort()).toEqual([REDACTED, "default"].sort());
     expect(r.versions).toEqual(["2.1.0", REDACTED]);
-    const whatIf = sessionWhatIf(a.models, {
+    const whatIf = sessionWhatIf(a, {
       ...pricing,
       [ARN]: pricing["claude-opus-4-7"] as never,
     });

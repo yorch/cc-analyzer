@@ -115,6 +115,15 @@ export function fillMonthGaps(rows: MonthRow[]): MonthRow[] {
   return out;
 }
 
+/** The days a `bucketSeries` label stands for. */
+export function bucketRange(label: string, granularity: Granularity): DayRange {
+  if (granularity === "day") return { start: label, end: label };
+  if (granularity === "week") return { start: label, end: shiftDay(label, 6) };
+  const start = `${label}-01`;
+  // 31 days on is always the next month, whose first day minus one ends this one.
+  return { start, end: shiftDay(`${shiftDay(start, 31).slice(0, 7)}-01`, -1) };
+}
+
 /**
  * Regroup the daily series into day / week / month buckets, summing each metric.
  * Quiet periods are kept as zero buckets (`fillDailyGaps`), so the points are
@@ -435,7 +444,11 @@ export interface CacheSummary {
   totalCost: number;
 }
 
-export type CacheVerdict = "efficient" | "ok" | "leaky";
+export type CacheVerdict = "efficient" | "ok" | "leaky" | "unrated";
+
+/** Cache writes under this many dollars get no verdict: a first short session
+ * always writes more than it reads, and calling that leaky is noise. */
+export const CACHE_VERDICT_MIN_WRITE_COST = 0.5;
 
 /** A fifth of cache-write spend wasted is a leak whatever the ratio says; a
  * twentieth is still too much to call efficient. */
@@ -450,18 +463,21 @@ export const CACHE_WASTE_NOTE =
 /** What each verdict means, for the surfaces that explain it. */
 export const CACHE_VERDICT_NOTE =
   "efficient = reads at least 2× writes, under 5% of write $ wasted and less than one rewrite " +
-  "per session; leaky = reads below writes, or 20% or more of write $ wasted; ok = in between.";
+  "per session; leaky = reads below writes, or 20% or more of write $ wasted; ok = in between; " +
+  "unrated = under $0.50 of cache writes, too little to judge.";
 
 /**
  * Classify how well a session's or project's cache paid off. The read:write ratio
  * alone would call a session efficient while it keeps rewriting its cache, since
  * the reads in between hide it; so waste counts too, and a session with any
  * rewrite is never "efficient" (for a project, one per session on average).
+ * Too few writes to judge get no verdict at all.
  */
 export function cacheVerdict(
   row: Pick<CacheMetrics, "ratio" | "waste" | "writeCost" | "rewrites"> & { sessions?: number },
 ): CacheVerdict {
-  const wasted = row.writeCost > 0 ? row.waste / row.writeCost : 0;
+  if (row.writeCost < CACHE_VERDICT_MIN_WRITE_COST) return "unrated";
+  const wasted = row.waste / row.writeCost;
   if (row.ratio < 1 || wasted >= CACHE_WASTE_SHARE) return "leaky";
   if (
     row.ratio >= 2 &&
@@ -548,7 +564,7 @@ export const SKILL_COST_CAVEAT =
  * period appear together, because the two are dated differently.
  */
 export const ATTRIBUTION_NOTE =
-  "Spend, tokens, cache and session counts go by the day of each API call, so a session running " +
+  "Cost, tokens, cache and session counts go by the day of each API call, so a session running " +
   "past midnight is split and counts as active on both days; active time, turns, tools, " +
   "corrections and skills go by the day the session started.";
 
@@ -781,9 +797,9 @@ export interface RetryToolRow {
  * beside the shape, so the rollup, the session diagnostics, and the portfolio
  * rules count a "thrashing session" identically. */
 
-/** A session counts as edit-test thrashing at this many consecutive failing
- * test runs without a pass. Two fails in a row is a normal debugging step;
- * three is the loop repeating without progress. */
+/** A session counts as test-thrashing at this many consecutive failing test runs
+ * without a pass, with or without edits in between. Two fails in a row is a
+ * normal debugging step; three is no progress. */
 export const THRASH_STREAK_MIN = 3;
 
 /** A session counts as reread-heavy at this many redundant reads (3rd+ read of
@@ -801,6 +817,9 @@ export interface RereadFileRow {
 export interface ThrashStats {
   /** Sessions whose longest consecutive-failing-test streak ≥ THRASH_STREAK_MIN. */
   testThrashSessions: number;
+  /** The part of those with a file edit between the runs of that streak: an
+   * edit-test loop. In the rest the tests were run again without an edit. */
+  editTestSessions: number;
   /** The worst such streak anywhere in the portfolio. */
   worstTestFailStreak: number;
   /** Σ redundant Read invocations across all sessions. */
@@ -891,6 +910,8 @@ export interface AnalyticsRollup {
 export interface RetryStats {
   /** Total repeated-identical tool calls across the portfolio. */
   total: number;
+  /** The part of `total` that ran the same test command again. */
+  testReruns: number;
   /** Sessions with at least one retry. */
   sessions: number;
   byTool: RetryToolRow[];
@@ -1038,6 +1059,15 @@ export interface WhatIfRow {
   alternatives: WhatIfAlternative[];
 }
 
+/** A model that could not have done the work: some prompts exceed its window. */
+export interface WhatIfExclusion {
+  model: string;
+  /** Its context window, in tokens. */
+  window: number;
+  /** Prompt-side tokens of the largest prompt sent. */
+  prompt: number;
+}
+
 export interface WhatIfSummary {
   /** Σ actual cost over the models that could be repriced. */
   actualCost: number;
@@ -1047,9 +1077,15 @@ export interface WhatIfSummary {
   bestCost: number;
   /** bestCost − actualCost; negative means routing everything there is cheaper. */
   bestDelta: number;
-  /** True when the alternatives came from the canonical fallback ladder rather
-   * than from models the user actually ran. */
+  /** The models compared against: the same set on every surface. */
+  models: string[];
+  /** Whether those are a fixed set rather than the models that were used. Always
+   * true since every what-if compares with `models`; kept because scripts read it. */
   fallbackAlternatives: boolean;
+  /** Those of them whose window is too small for some of the prompts sent. */
+  excluded: WhatIfExclusion[];
+  /** Those of them whose window size is not known, so it was not checked. */
+  unknownWindow: string[];
 }
 
 export interface WhatIfRepricing {
@@ -1095,9 +1131,19 @@ export const MAX_PROJECT_ROWS = 2000;
 /** What a redacted export still shows. Printed in the export itself and wherever
  *  one is chosen, so nobody has to guess what they are about to send. */
 export const REDACTED_EXPORT_NOTE =
-  "Redacted export: costs, counts, dates, session ids and the names of public models and " +
-  "built-in tools are kept. Prompts, results, paths and titles are hidden; other names are " +
+  "Redacted export: costs, counts, dates and times, session ids, cost ranks among your " +
+  "sessions, Claude Code versions and the names of public models and built-in tools are kept. " +
+  "Prompts, results, paths, titles, branches and commands are hidden; other names are " +
   "numbered (tool-1).";
+
+/** Its counterpart, wherever a full export is chosen or was just written. */
+export const FULL_EXPORT_NOTE =
+  "Full export: contains prompts, titles, file paths, branches, commands and the names of " +
+  "skills, agents and servers. Keep it private.";
+
+/** What `--split` and the web's "Both" produce. */
+export const SPLIT_EXPORT_NOTE =
+  "Holds both versions: send only the shareable/ folder, never the whole export.";
 
 /** One comparison cohort for a session's cost rank. */
 export interface CostRankCohort {

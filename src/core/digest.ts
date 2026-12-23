@@ -60,6 +60,18 @@ export function periodDays(p: DayRange): number {
   return Math.round(ms / 86_400_000) + 1;
 }
 
+/** True while the period can still gain usage: today is in it, or before it. */
+export const isPeriodInProgress = (d: { period: DayRange; today: string }): boolean =>
+  d.period.end >= d.today;
+
+/** Why a week cannot be reported yet, or undefined when it has begun. */
+export function futureWeekError(week: string, today: string): string | undefined {
+  const { start, end } = weekPeriod(week);
+  return start > today
+    ? `the week ${start} → ${end} has not started yet (today is ${today}).`
+    : undefined;
+}
+
 /** The equally long period immediately before `p` — the digest's baseline. */
 export function priorPeriod(p: DayRange): DayRange {
   const days = periodDays(p);
@@ -76,7 +88,7 @@ export function isDayString(s: string): boolean {
 /* ——— Delta math ——————————————————————————————————————————————————————
  * Every headline metric carries its prior-period value. `share` is null-safe
  * by design: with no prior activity there is no percentage to quote (a jump
- * from $0 is not "+∞%"), and render sites say "new" instead. */
+ * from $0 is not "+∞%"), and render sites say there was none instead. */
 
 export interface DigestDelta {
   current: number;
@@ -158,6 +170,15 @@ export interface DigestSkillRow {
   attributedCost: number;
 }
 
+/** What the projects outside the table add up to, so its costs and changes sum
+ *  to the headline. */
+export interface DigestOtherProjects {
+  projects: number;
+  cost: number;
+  sessions: number;
+  delta: DigestDelta;
+}
+
 /** One week of usage, its deltas, and the current-state insight snapshot. */
 export interface WeeklyDigest {
   period: DayRange;
@@ -166,8 +187,12 @@ export interface WeeklyDigest {
   /** The local day the period was resolved from (`localDayOfMs(Date.now())`). */
   today: string;
   headline: DigestHeadline;
-  /** Highest-cost projects in the period (≤ 5). */
+  /** The highest-cost projects of EITHER period (≤ 5 of each), by this
+   *  period's cost and then the prior one's, so a project that fell to nothing
+   *  still appears, at the end. */
   projects: DigestProjectRow[];
+  /** Absent when `projects` lists them all. */
+  otherProjects?: DigestOtherProjects;
   /** Models used in EITHER period, ranked by the larger of the two costs — so
    *  a model dropped this week still appears, with 0 calls. */
   models: DigestModelRow[];
@@ -182,6 +207,8 @@ export interface WeeklyDigest {
    * honestly. Every render site labels them as current state.
    */
   insights: PortfolioDiagnostic[];
+  /** The newest day with usage, set only when the period itself has none. */
+  newestDay?: string;
   /** Display-only framing preference; never changes a number, only its wording. */
   costBasis: CostBasis;
   /** True for the shareable form `redactDigest` (redact.ts) returns. */
@@ -211,7 +238,7 @@ export function withoutRenderAids(d: WeeklyDigest): Omit<WeeklyDigest, "knownLab
 export function digestPrivacyNote(d: Pick<WeeklyDigest, "redacted">): string {
   return d.redacted
     ? "Redacted for sharing: project, skill, tool, MCP server and file names and private model ids " +
-        "are replaced. Spend, counts, dates and public model names are kept."
+        "are replaced. Dollar figures, counts, dates and public model names are kept."
     : "Private: includes project names and paths, skill names, and file and server names in the insights. " +
         "To share it, use `cc-analyzer report --redact`.";
 }
@@ -220,6 +247,24 @@ export function digestPrivacyNote(d: Pick<WeeklyDigest, "redacted">): string {
 export function isEmptyPeriod(d: WeeklyDigest): boolean {
   return d.headline.sessions.current === 0;
 }
+
+/** Printed under the dates of a week that is not over. */
+export const WEEK_IN_PROGRESS_NOTE =
+  "This week is still in progress, so its totals are compared with a full week before it.";
+
+/** Where an empty digest sends the reader. The web card has a button instead. */
+export function newestWeekHint(d: WeeklyDigest): string | undefined {
+  if (!d.newestDay) return undefined;
+  const { start, end } = weekPeriod(d.newestDay);
+  return (
+    `The newest week with sessions is ${start} → ${end}: ` +
+    `\`cc-analyzer report --week ${d.newestDay}${d.redacted ? " --redact" : ""}\`.`
+  );
+}
+
+/** "3 other projects". */
+export const otherProjectsLabel = (o: DigestOtherProjects): string =>
+  `${o.projects} other ${o.projects === 1 ? "project" : "projects"}`;
 
 /* ——— Markdown rendering ————————————————————————————————————————————
  * Plain CommonMark, no ANSI: the output is meant to be pasted into notes or
@@ -236,12 +281,13 @@ const pct = (share: number): string => {
 
 /**
  * A delta as `+$1.90 (+18%)`. With no prior activity there is no percentage to
- * quote, so it reads `+$1.90 (new)`; an exactly flat metric reads "no change".
+ * quote, so it says that instead ("new" would be wrong: a project can be months
+ * old and have paused for a week); an exactly flat metric reads "no change".
  */
 export function formatDigestDelta(d: DigestDelta, fmt: (n: number) => string): string {
   if (d.absolute === 0) return "no change";
   const signed = `${d.absolute > 0 ? "+" : ""}${fmt(d.absolute)}`;
-  return `${signed} (${d.share === null ? "new" : pct(d.share)})`;
+  return `${signed} (${d.share === null ? "none the week before" : pct(d.share)})`;
 }
 
 /** The five labels of the summary table, in render order. Each renderer keeps
@@ -309,6 +355,10 @@ export function buildDigestMarkdown(
   out.push(`## Claude Code weekly digest — ${d.period.start} → ${d.period.end}`);
   out.push("");
   out.push(`Compared with ${d.prior.start} → ${d.prior.end}.`);
+  if (isPeriodInProgress(d)) {
+    out.push("");
+    out.push(WEEK_IN_PROGRESS_NOTE);
+  }
   out.push("");
   out.push(`_${digestPrivacyNote(d)}_`);
   const framing = costFramingNote(d.costBasis);
@@ -326,6 +376,11 @@ export function buildDigestMarkdown(
         `The prior period had ${h.sessions.prior} ${h.sessions.prior === 1 ? "session" : "sessions"} ` +
           `and ${formatUSD(h.cost.prior)} of usage.`,
       );
+      out.push("");
+    }
+    const hint = newestWeekHint(d);
+    if (hint) {
+      out.push(hint);
       out.push("");
     }
   } else {
@@ -364,6 +419,29 @@ export function buildDigestMarkdown(
       );
       out.push("### Top projects");
       out.push("");
+      const cells = (
+        name: string,
+        row: Pick<DigestProjectRow, "cost" | "sessions" | "delta">,
+        root: string,
+      ): string[] => {
+        const base = [
+          mdText(name),
+          formatUSD(row.cost),
+          String(row.sessions),
+          formatDigestDelta(row.delta, formatUSD),
+        ];
+        return multiRoot ? [...base, mdText(root)] : base;
+      };
+      const rows = d.projects.map((p) =>
+        cells(
+          projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
+          p,
+          rootLabel(p.claudeDir),
+        ),
+      );
+      if (d.otherProjects) {
+        rows.push(cells(otherProjectsLabel(d.otherProjects), d.otherProjects, ""));
+      }
       out.push(
         mdTable(
           multiRoot
@@ -372,15 +450,7 @@ export function buildDigestMarkdown(
           multiRoot
             ? ["left", "right", "right", "right", "left"]
             : ["left", "right", "right", "right"],
-          d.projects.map((p) => {
-            const base = [
-              mdText(projectDisplayName(p.projectPath, p.projectId, p.projectAlias)),
-              formatUSD(p.cost),
-              String(p.sessions),
-              formatDigestDelta(p.delta, formatUSD),
-            ];
-            return multiRoot ? [...base, mdText(rootLabel(p.claudeDir))] : base;
-          }),
+          rows,
         ),
       );
       out.push("");

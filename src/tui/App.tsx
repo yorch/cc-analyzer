@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { Box, useApp, useInput } from "ink";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { knownLabelPairs } from "../cli/known-labels.ts";
 import { claudeRoots } from "../core/claude-roots.ts";
+import { inspectIndexStatus } from "../core/index-status.ts";
 import type { IndexStatus } from "../core/index-status-types.ts";
 import { INDEX_AGE_WARNING_MS } from "../core/index-status-types.ts";
 import {
@@ -31,21 +32,24 @@ import {
   spendByMonth,
   streaks,
 } from "../core/stats.ts";
-import { ledeRows, PortfolioLede } from "./components/PortfolioLede.tsx";
+import { isFilterTyping, useActiveList } from "./activeList.ts";
+import { type LedeDensity, ledeRows, PortfolioLede } from "./components/PortfolioLede.tsx";
 import { Text } from "./components/Text.tsx";
 import { HelpOverlay } from "./components/ui.tsx";
-import { isFilterTyping } from "./inputGuard.ts";
+import { listHints } from "./hints.ts";
 import { keyIndex } from "./keys.ts";
-import { type InsightsLevel, InsightsView } from "./screens/InsightsView.tsx";
+import { InsightsView } from "./screens/InsightsView.tsx";
 import { ProjectsView } from "./screens/ProjectsView.tsx";
-import { SessionDetailScreen } from "./screens/SessionDetailScreen.tsx";
+import { SearchResults } from "./screens/SearchResults.tsx";
+import { type ClaudeSeams, SessionDetailScreen } from "./screens/SessionDetailScreen.tsx";
 import { SessionListView } from "./screens/SessionListView.tsx";
 import { ToolsView } from "./screens/ToolsView.tsx";
 import { TrendsView } from "./screens/TrendsView.tsx";
-import { lookupSession } from "./sessionLookup.ts";
+import { findSessions } from "./sessionLookup.ts";
 import { AppShell, type NavEntry, shellBodyRows } from "./shell/AppShell.tsx";
 import { truncateLabel } from "./text.ts";
-import { role } from "./theme.ts";
+import { palette, role, tint } from "./theme.ts";
+import { useIndexRevision } from "./useIndexRevision.ts";
 import { useLive } from "./useLive.ts";
 import { useTermSize } from "./useTermSize.ts";
 
@@ -53,21 +57,9 @@ interface Props {
   db: Database;
   pricing: PricingTable;
   indexStatus?: IndexStatus;
+  /** Stands in for the local `claude` in tests. */
+  claudeSeams?: ClaudeSeams;
 }
-
-/** Keys of a filterable list. */
-const listHints = (inside: boolean) =>
-  `type filter · tab sort · ↑↓ move · ↵ open · esc ${inside ? "back" : "menu"} · / search`;
-
-const INSIGHTS_HINTS: Record<InsightsLevel, string> = {
-  // Last hints go first on a small terminal, and nothing else there says that the
-  // findings exist.
-  projects: `→ findings · ${listHints(false)}`,
-  drilled: listHints(true),
-  "finding-list": "type filter · ↑↓ move · ↵ open · esc back · / search",
-  "finding-text": "↑↓ scroll · esc back · / search",
-  "finding-sessions": listHints(true),
-};
 
 type View = "portfolio" | "projects" | "sessions" | "insights" | "trends" | "tools";
 const VIEW_KEYS: View[] = ["portfolio", "projects", "sessions", "insights", "trends", "tools"];
@@ -80,17 +72,40 @@ const RAIL: NavEntry[] = [
   { key: "tools", label: "tools", icon: "⚒" },
 ];
 
-/** Fewest list rows the full lede may leave; below that it goes compact. */
+/** Fewest list rows the lede may leave; below that it shows less. */
 const MIN_LEDE_LIST_ROWS = 5;
 
-export function App({ db, pricing, indexStatus }: Props) {
-  const projects = useMemo(() => listIndexedProjects(db), [db]);
-  const allSessions = useMemo(() => listAllSessions(db), [db]);
-  const summary = useMemo(() => portfolioSummary(db), [db]);
-  const months = useMemo(() => spendByMonth(db), [db]);
-  const duration = useMemo(() => durationSummary(db), [db]);
-  const distribution = useMemo(() => costDistribution(db), [db]);
-  const streakInfo = useMemo(() => streaks(db, localDayOfMs(Date.now())), [db]);
+export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
+  // Moves when indexed rows do: what was read from the index is read again when
+  // another process (`cc-analyzer index`, `serve`) refreshes it, so the header,
+  // the lists and their previews keep agreeing.
+  const { revision, scannedAt } = useIndexRevision(db);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
+  const { projects, allSessions, summary, months, duration, distribution, streakInfo } = useMemo(
+    () => ({
+      projects: listIndexedProjects(db),
+      allSessions: listAllSessions(db),
+      summary: portfolioSummary(db),
+      months: spendByMonth(db),
+      duration: durationSummary(db),
+      distribution: costDistribution(db),
+      streakInfo: streaks(db, localDayOfMs(Date.now())),
+    }),
+    [db, revision],
+  );
+  const [status, setStatus] = useState(indexStatus);
+  const started = useRef({ revision, scannedAt });
+  useEffect(() => {
+    // The notice was worked out for the index the TUI started with.
+    if (
+      !indexStatus ||
+      (revision === started.current.revision && scannedAt === started.current.scannedAt)
+    )
+      return;
+    inspectIndexStatus(db)
+      .then(setStatus)
+      .catch(() => {});
+  }, [db, revision, scannedAt, indexStatus]);
   // Display-only preference, read once at the screen boundary — TUI
   // presentation components never touch the state dir themselves.
   const costBasis = useMemo(() => getCostBasis(), []);
@@ -98,9 +113,10 @@ export function App({ db, pricing, indexStatus }: Props) {
   // default limit is a top-50 slice, which would make a filtered-for project
   // show no waste it actually has). Computed here, not in ProjectsView, so
   // switching rail views doesn't re-scan.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
   const wasteByProject = useMemo(
     () => new Map(cacheWasteByProject(db, MAX_PROJECT_ROWS).map((r) => [r.projectId, r] as const)),
-    [db],
+    [db, revision],
   );
   // Project-scoped portfolio findings for the preview. `audit: false` skips
   // the filesystem inventory scan at startup — no project-scoped rule *fires*
@@ -112,6 +128,7 @@ export function App({ db, pricing, indexStatus }: Props) {
   );
   // Deferred past first paint: assembling signals scans the whole index, and
   // doing it in render froze the UI with no frame on screen.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
   useEffect(() => {
     const timer = setTimeout(() => {
       const diagnostics = buildPortfolioDiagnostics(
@@ -126,7 +143,7 @@ export function App({ db, pricing, indexStatus }: Props) {
       setFindingsByProject(byProject);
     }, 0);
     return () => clearTimeout(timer);
-  }, [db, pricing, costBasis]);
+  }, [db, pricing, costBasis, revision]);
   // Root-qualified labels for the drill breadcrumb — bare projectDisplayName
   // would render two same-path projects from different roots identically.
   const { label: projectLabel } = useMemo(
@@ -144,16 +161,25 @@ export function App({ db, pricing, indexStatus }: Props) {
   const [view, setView, readView] = useLive<View>("portfolio");
   const [focus, setFocus] = useState<"rail" | "body">("body");
   const [drill, setDrill] = useState<IndexedProject | null>(null);
-  const [drillSessions, setDrillSessions] = useState<IndexedSession[]>([]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
+  const drillSessions = useMemo(
+    () => (drill ? listIndexedSessions(db, drill.projectId) : []),
+    [db, drill, revision],
+  );
   const [openSession, setOpenSession] = useState<IndexedSession | null>(null);
   const closeSession = useCallback(() => setOpenSession(null), []);
-  // The Insights view drills on its own; the App only needs to label its keys.
-  const [insightsLevel, setInsightsLevel] = useState<InsightsLevel>("projects");
+  // What insights, trends and tools say about their keys, which change with the
+  // panel and the level inside them.
+  const [viewHints, setViewHints] = useState("");
+  const activeList = useActiveList();
   const { exit } = useApp();
   const [help, setHelp] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInput, setSearchInput, readSearchInput] = useLive("");
   const [searchError, setSearchError] = useState<string | null>(null);
+  /** What was typed names several sessions, to pick one from. */
+  const [picking, setPicking] = useState<string | null>(null);
+  const [claudeRunning, setClaudeRunning] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
 
   const moveView = (delta: number) => {
@@ -162,19 +188,27 @@ export function App({ db, pricing, indexStatus }: Props) {
     if (next) setView(next);
   };
 
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchInput("");
+    setSearchError(null);
+    setPicking(null);
+  };
+
+  const openFound = (session: IndexedSession) => {
+    setOpenSession(session);
+    closeSearch();
+  };
+
   const handleSessionSearch = async (raw: string) => {
     if (!raw.trim()) return;
     setSearchLoading(true);
     setSearchError(null);
     try {
-      const result = await lookupSession(db, raw);
-      if (result.ok) {
-        setOpenSession(result.session);
-        setSearchOpen(false);
-        setSearchInput("");
-      } else {
-        setSearchError(result.message);
-      }
+      const result = await findSessions(db, raw);
+      if (result.ok) openFound(result.session);
+      else if ("query" in result) setPicking(result.query);
+      else setSearchError(result.message);
     } finally {
       setSearchLoading(false);
     }
@@ -184,12 +218,7 @@ export function App({ db, pricing, indexStatus }: Props) {
   useInput(
     (input, key) => {
       if (!searchOpen) return;
-      if (key.escape) {
-        setSearchOpen(false);
-        setSearchInput("");
-        setSearchError(null);
-        return;
-      }
+      if (key.escape) return closeSearch();
       if (key.return) {
         void handleSessionSearch(readSearchInput());
         return;
@@ -208,7 +237,7 @@ export function App({ db, pricing, indexStatus }: Props) {
         setSearchInput(readSearchInput() + input);
       }
     },
-    { isActive: searchOpen && !help },
+    { isActive: searchOpen && !help && picking === null },
   );
 
   useInput(
@@ -219,9 +248,8 @@ export function App({ db, pricing, indexStatus }: Props) {
       if (searchOpen) return; // the search box owns every key, `?` included
       if (input === "?") return setHelp(true);
       if (input === "/") {
+        closeSearch();
         setSearchOpen(true);
-        setSearchInput("");
-        setSearchError(null);
         return;
       }
       // Body focus or an open session: the active view owns input.
@@ -263,9 +291,12 @@ export function App({ db, pricing, indexStatus }: Props) {
           columns={columns}
           rows={rows}
           onBack={closeSession}
+          onClaudeRunning={setClaudeRunning}
+          costBasis={costBasis}
+          claudeSeams={claudeSeams}
         />
       ),
-    [openSession, pricing, sessionActive, columns, rows, closeSession],
+    [openSession, pricing, sessionActive, columns, rows, closeSession, costBasis, claudeSeams],
   );
 
   if (isEmpty) return <EmptyIndex />;
@@ -274,13 +305,9 @@ export function App({ db, pricing, indexStatus }: Props) {
   const focusRail = () => setFocus("rail");
   const openProject = (p: IndexedProject) => {
     setDrill(p);
-    setDrillSessions(listIndexedSessions(db, p.projectId));
     setFocus("body");
   };
-  const popDrill = () => {
-    setDrill(null);
-    setDrillSessions([]);
-  };
+  const popDrill = () => setDrill(null);
   // By path: a continuation file or a copy repeats another row's session id.
   const openSessionAt = (path: string) => {
     const session = indexedSessionById(db, path);
@@ -288,13 +315,11 @@ export function App({ db, pricing, indexStatus }: Props) {
   };
 
   const showLede = view === "portfolio" && !drill;
-  const indexNotice = indexStatus
-    ? indexStatus.stale ||
-      indexStatus.lastRefreshedAt === null ||
-      (indexStatus.ageMs ?? 0) >= INDEX_AGE_WARNING_MS
-      ? indexStatus.stale
-        ? `Index behind: ${indexStatus.added} new · ${indexStatus.changed} changed · ${indexStatus.deleted} deleted · run cc-analyzer index`
-        : indexStatus.lastRefreshedAt === null
+  const indexNotice = status
+    ? status.stale || status.lastRefreshedAt === null || (status.ageMs ?? 0) >= INDEX_AGE_WARNING_MS
+      ? status.stale
+        ? `Index behind: ${status.added} new · ${status.changed} changed · ${status.deleted} deleted · run cc-analyzer index`
+        : status.lastRefreshedAt === null
           ? "Index refresh time unknown · run cc-analyzer index"
           : "Index refresh is over 24h old · run cc-analyzer index"
       : undefined
@@ -308,26 +333,24 @@ export function App({ db, pricing, indexStatus }: Props) {
   const LIST_CHROME_ROWS = 3;
   const ledeWidth = columns - 2;
   const listRows = shellBodyRows(shellRows) - LIST_CHROME_ROWS;
-  const compactLede = listRows - ledeRows(lede, ledeWidth, false) < MIN_LEDE_LIST_ROWS;
+  const leavesRoom = (density: LedeDensity) =>
+    listRows - ledeRows(lede, ledeWidth, density) >= MIN_LEDE_LIST_ROWS;
+  const ledeDensity = leavesRoom("full") ? "full" : leavesRoom("compact") ? "compact" : "count";
   const listPageSize = Math.max(
     1,
-    listRows - (showLede ? ledeRows(lede, ledeWidth, compactLede) : 0),
+    listRows - (showLede ? ledeRows(lede, ledeWidth, ledeDensity) : 0),
   );
 
   const breadcrumb = drill
-    ? `projects ▸ ${truncateLabel(projectLabel(drill), Math.max(10, Math.min(60, columns - 38)))}`
+    ? `projects ▸ ${truncateLabel(projectLabel(projects.find((p) => p.projectId === drill.projectId) ?? drill), Math.max(10, Math.min(60, columns - 38)))}`
     : view;
 
   const keyHints =
     focus === "rail"
       ? "↑↓ switch view · ↵ focus list · 1-6 jump · / search"
-      : view === "trends"
-        ? "tab/1·2·3·4 panel · m metric · g granularity · esc menu · / search"
-        : view === "tools"
-          ? "tab/1·2·3·4 panel · s sort · ↑↓ scroll · esc menu · / search"
-          : view === "insights"
-            ? INSIGHTS_HINTS[insightsLevel]
-            : listHints(drill !== null);
+      : view === "insights" || view === "trends" || view === "tools"
+        ? viewHints
+        : listHints(activeList, { esc: drill ? "back" : "menu" });
 
   let body: React.ReactNode;
   if (view === "portfolio" || view === "projects") {
@@ -383,7 +406,8 @@ export function App({ db, pricing, indexStatus }: Props) {
         isActive={bodyActive}
         onOpenSession={openSessionAt}
         onBack={focusRail}
-        onLevel={setInsightsLevel}
+        onHints={setViewHints}
+        revision={revision}
       />
     );
   } else if (view === "trends") {
@@ -394,6 +418,8 @@ export function App({ db, pricing, indexStatus }: Props) {
         rows={shellRows}
         isActive={bodyActive}
         onBack={focusRail}
+        onHints={setViewHints}
+        revision={revision}
       />
     );
   } else {
@@ -404,6 +430,8 @@ export function App({ db, pricing, indexStatus }: Props) {
         rows={shellRows}
         isActive={bodyActive}
         onBack={focusRail}
+        onHints={setViewHints}
+        revision={revision}
       />
     );
   }
@@ -428,13 +456,14 @@ export function App({ db, pricing, indexStatus }: Props) {
           entries={RAIL}
           active={view}
           keyHints={keyHints}
+          helpKey={!activeList?.typing}
           columns={columns}
           rows={rows}
           railFocused={focus === "rail"}
           notice={indexNotice}
           lede={
             showLede ? (
-              <PortfolioLede {...lede} width={ledeWidth} compact={compactLede} />
+              <PortfolioLede {...lede} width={ledeWidth} density={ledeDensity} />
             ) : undefined
           }
         >
@@ -456,26 +485,51 @@ export function App({ db, pricing, indexStatus }: Props) {
           <Box
             flexDirection="column"
             borderStyle="round"
-            borderColor="cyan"
+            borderColor={tint("cyan")}
             paddingX={1}
-            paddingY={1}
+            paddingY={picking === null ? 1 : 0}
           >
-            <Text bold color="cyan">
-              Open session by ID or path
-            </Text>
-            <Text color={role.muted}>
-              Enter session UUID or .jsonl path — Enter to open, Esc to cancel
-            </Text>
-            <Box marginTop={1}>
-              <Text color="cyan">❯ </Text>
-              <Text>{searchInput}</Text>
-              <Text color={role.muted}>█</Text>
-            </Box>
-            {searchLoading && <Text color={role.muted}>Resolving…</Text>}
-            {searchError && <Text color="red">{searchError}</Text>}
-            <Box marginTop={1}>
-              <Text color={role.muted}>Press Enter to open · Esc to cancel · paste supported</Text>
-            </Box>
+            {picking === null ? (
+              <>
+                <Text bold color="cyan" wrap="truncate-end">
+                  Open or find a session
+                </Text>
+                <Text color={role.muted}>
+                  Session id, .jsonl path, or words from a title, project or alias
+                </Text>
+                <Box marginTop={1}>
+                  <Text color="cyan">❯ </Text>
+                  <Text>{searchInput}</Text>
+                  <Text color={role.muted}>█</Text>
+                </Box>
+                {searchLoading && <Text color={role.muted}>Resolving…</Text>}
+                {searchError && <Text color="red">{searchError}</Text>}
+                <Box marginTop={1}>
+                  <Text color={role.muted} wrap="truncate-end">
+                    Press Enter to open · Esc to cancel · paste supported
+                  </Text>
+                </Box>
+              </>
+            ) : (
+              <SearchResults
+                key={picking}
+                db={db}
+                query={picking}
+                revision={revision}
+                width={columns - 6}
+                // The App's padding, the box's border and title, the list's own
+                // lines and the key hint.
+                pageSize={Math.max(1, rows - 10 - (claudeRunning ? 1 : 0))}
+                isActive={!help}
+                onOpen={openFound}
+                onBack={() => setPicking(null)}
+              />
+            )}
+            {claudeRunning && (
+              <Text color={palette.amber} wrap="truncate-end">
+                ! Claude is running: opening another session ends it
+              </Text>
+            )}
           </Box>
         </Box>
       )}

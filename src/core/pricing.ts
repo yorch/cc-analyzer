@@ -7,6 +7,8 @@
  * cache-read. Getting cache accounting right is where most of the money hides.
  */
 
+import { ownValue } from "./records.ts";
+
 /** The five per-token rates, without the tier/window metadata. */
 export interface TokenRates {
   inputCostPerToken: number;
@@ -116,7 +118,7 @@ export function correctPricing(
 ): PricingTable {
   let corrected: PricingTable | undefined;
   for (const c of corrections) {
-    const entry = table[c.model];
+    const entry = ownValue(table, c.model);
     if (!entry || !matches(entry, c.when)) continue;
     corrected ??= { ...table };
     corrected[c.model] = { ...entry, ...c.use };
@@ -241,6 +243,8 @@ export const addCost = (a: CostBreakdown, b: CostBreakdown): CostBreakdown => ({
 });
 
 export interface ResolvedPricing {
+  /** The entry of the table the price came from. */
+  key: string;
   pricing: ModelPricing;
   /** True when the table prices this very model; false when the price was
    * borrowed (another version of the family, or another provider's entry). */
@@ -279,6 +283,14 @@ function parseClaudeId(id: string): ClaudeId | undefined {
     family: (m[2] ?? m[7]) as string,
     version: trimVersion(version),
   };
+}
+
+/** Do two ids name one model, whoever serves it (`us.anthropic.claude-opus-4-7-v1:0`,
+ *  `claude-opus-4-7`)? */
+export function isSameModel(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [x, y] = [parseClaudeId(a), parseClaudeId(b)];
+  return !!x && !!y && x.family === y.family && compareVersions(x.version, y.version) === 0;
 }
 
 /** Version of an id that did not parse: its short digit runs after `claude`
@@ -406,7 +418,7 @@ export function resolveModel(table: PricingTable, modelId: string): ResolvedPric
     const fastMultiplier =
       pricing.fastMultiplier ??
       (id && DOCUMENTED_FAST_MULTIPLIERS.get(`claude-${id.family}-${id.version.join("-")}`));
-    result = { pricing, exact, ...(fastMultiplier ? { fastMultiplier } : {}) };
+    result = { key, pricing, exact, ...(fastMultiplier ? { fastMultiplier } : {}) };
   }
   index.resolved.set(modelId, result);
   return result;

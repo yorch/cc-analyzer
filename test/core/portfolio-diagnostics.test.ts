@@ -215,12 +215,14 @@ function signals(over: Overrides = {}): PortfolioSignals {
       tests: { runs: 0, failures: 0, sessions: 0, failureRate: 0, ...over.tests },
       retries: {
         total: 5,
+        testReruns: 0,
         sessions: 3,
         byTool: [{ tool: "Bash", retries: 5, sessions: 2 }],
         ...over.retries,
       },
       thrash: {
         testThrashSessions: 0,
+        editTestSessions: 0,
         worstTestFailStreak: 0,
         redundantReads: 10,
         rereadSessions: 2,
@@ -273,7 +275,10 @@ function signals(over: Overrides = {}): PortfolioSignals {
         bestModel: "claude-sonnet-5",
         bestCost: 98,
         bestDelta: -2,
-        fallbackAlternatives: false,
+        models: ["claude-sonnet-5"],
+        fallbackAlternatives: true,
+        excluded: [],
+        unknownWindow: [],
         ...over.whatIfSummary,
       },
       rows: [],
@@ -494,6 +499,40 @@ describe("retry-churn", () => {
       ),
     ).toContain("retry-churn");
   });
+  test("tests run again are left to test-thrash-pattern when that one fires", () => {
+    const churn = (testReruns: number, testThrashSessions: number) =>
+      buildPortfolioDiagnostics(
+        signals({
+          retries: {
+            total: 60,
+            testReruns,
+            sessions: 9,
+            byTool: [
+              { tool: "Bash", retries: 40, sessions: 6 },
+              { tool: "Edit", retries: 20, sessions: 3 },
+            ],
+          },
+          tests: { runs: 100, sessions: 30 },
+          thrash: { testThrashSessions, worstTestFailStreak: 7 },
+        }),
+      ).find((d) => d.code === "retry-churn");
+    // Bash is only test runs here, so Edit is the tool to name.
+    expect(churn(38, 3)?.evidence).toContain("Edit was");
+    expect(churn(38, 3)?.evidence).toContain("38 of them test runs");
+    expect(churn(38, 0)?.evidence).toContain("Bash was");
+    const quiet = signals({
+      retries: {
+        total: 25,
+        testReruns: 25,
+        sessions: 4,
+        byTool: [{ tool: "Bash", retries: 25, sessions: 4 }],
+      },
+      tests: { runs: 100, sessions: 30 },
+      thrash: { testThrashSessions: 3, worstTestFailStreak: 7 },
+    });
+    expect(codes(quiet)).toContain("test-thrash-pattern");
+    expect(codes(quiet)).not.toContain("retry-churn");
+  });
   test("stays quiet one retry below the tool threshold", () => {
     expect(
       codes(
@@ -668,7 +707,7 @@ describe("parse-coverage-drop", () => {
     const f = out.find((d) => d.code === "parse-coverage-drop");
     expect(f?.severity).toBe("warning");
     expect(f?.evidence).toContain("2.4.0");
-    expect(f?.evidence).toContain("1.0%");
+    expect(f?.evidence).toContain("1.00%");
     expect(f?.evidence).toContain("200,000");
     expect(f?.action).toContain("cc-analyzer update");
   });
@@ -751,6 +790,19 @@ describe("test-thrash-pattern", () => {
     expect(f?.evidence).toContain("worst streak: 7");
     expect(f?.evidence).toContain("10%");
     expect(f?.action).toContain("bisect");
+  });
+
+  test("says whether files were edited between the failing runs", () => {
+    const evidence = (editTestSessions: number) =>
+      buildPortfolioDiagnostics(
+        signals({
+          tests: { runs: 100, sessions: 10 },
+          thrash: { testThrashSessions: 4, editTestSessions, worstTestFailStreak: 7 },
+        }),
+      ).find((d) => d.code === "test-thrash-pattern")?.evidence;
+    expect(evidence(4)).toContain("Files were edited between the runs.");
+    expect(evidence(1)).toContain("in 1 of them; in the other 3 no Edit or Write");
+    expect(evidence(0)).toContain("run again as they were");
   });
 
   test("clamps the share at 100% and quotes the shared thresholds", () => {

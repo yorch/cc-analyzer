@@ -16,7 +16,8 @@
  */
 
 import { type CostBasis, costWords, unpricedNote } from "./cost-framing.ts";
-import { formatUSD, pct } from "./format-shared.ts";
+import { formatUSD, pct, pctUnparsed } from "./format-shared.ts";
+import { whatIfExclusions } from "./session-insights.ts";
 import type { EvidenceTarget } from "./session-signals.ts";
 import type { SetupAudit } from "./setup-audit.ts";
 import type {
@@ -468,7 +469,10 @@ export function buildPortfolioDiagnostics(
         title: words.downshiftTitle,
         evidence:
           `${words.downshiftEvidence(s.bestModel, formatUSD(s.bestCost), formatUSD(s.actualCost))} — ` +
-          `${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
+          [
+            `${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
+            ...whatIfExclusions(s),
+          ].join(" "),
         action:
           "A judgment call, not a directive: this replays your actual token counts at other " +
           "rates — a different model produces different tokens, and quality is not priced in. " +
@@ -482,12 +486,23 @@ export function buildPortfolioDiagnostics(
     }
   }
 
+  const testThrash =
+    rollup.thrash.testThrashSessions >= TEST_THRASH_MIN_SESSIONS &&
+    rollup.tests.sessions > 0 &&
+    rollup.thrash.testThrashSessions >= rollup.tests.sessions * TEST_THRASH_SESSION_SHARE;
+
   // 7. retry-churn — one tool (or the portfolio overall) repeats identical calls.
+  // Tests run again are rule 14's subject: when it fires, this rule needs enough
+  // other repeats of its own, so one habit does not make two findings.
   {
-    const top = rollup.retries.byTool[0];
-    const perSession = summary.sessions > 0 ? rollup.retries.total / summary.sessions : 0;
+    const reruns = testThrash ? rollup.retries.testReruns : 0;
+    const others = (r: { tool: string; retries: number }) =>
+      r.retries - (r.tool === "Bash" ? reruns : 0);
+    const top = [...rollup.retries.byTool].sort((a, b) => others(b) - others(a))[0];
+    const perSession =
+      summary.sessions > 0 ? (rollup.retries.total - reruns) / summary.sessions : 0;
     const toolChurn =
-      top !== undefined && top.retries >= RETRY_TOOL_MIN && top.sessions >= RETRY_TOOL_MIN_SESSIONS;
+      top !== undefined && others(top) >= RETRY_TOOL_MIN && top.sessions >= RETRY_TOOL_MIN_SESSIONS;
     const portfolioChurn =
       summary.sessions >= RETRY_PORTFOLIO_MIN_SESSIONS && perSession >= RETRY_PER_SESSION;
     if (top && (toolChurn || portfolioChurn)) {
@@ -497,7 +512,8 @@ export function buildPortfolioDiagnostics(
         title: "Tool calls are being retried verbatim",
         evidence:
           `${top.tool} was retried ${plural(top.retries, "time")} across ` +
-          `${plural(top.sessions, "session")} (${rollup.retries.total} identical repeats portfolio-wide).`,
+          `${plural(top.sessions, "session")} (${rollup.retries.total} identical repeats portfolio-wide` +
+          `${reruns > 0 ? `, ${reruns} of them test runs` : ""}).`,
         action:
           "A repeated identical call is usually a tool fighting its input — open the sessions " +
           "with the most retries and read the failing calls before tweaking anything else.",
@@ -690,7 +706,7 @@ export function buildPortfolioDiagnostics(
         severity: "warning",
         title: "The newest Claude Code version's sessions don't fully parse",
         evidence:
-          `${(newest.unparsedShare * 100).toFixed(1)}% of the ${tok(newest.lines)} lines written by ` +
+          `${pctUnparsed(newest.unparsedShare)} of the ${tok(newest.lines)} lines written by ` +
           `Claude Code ${newest.version} (${plural(newest.sessions, "session")}) were not fully ` +
           `understood — ${tok(newest.parseErrors)} unreadable, ` +
           `${tok(newest.unknownEvents)} kept as unknown events.`,
@@ -707,27 +723,29 @@ export function buildPortfolioDiagnostics(
     }
   }
 
-  // 14. test-thrash-pattern — edit→test→fail loops recur across sessions.
+  // 14. test-thrash-pattern — failing test streaks recur across sessions.
   {
     const th = rollup.thrash;
     const testSessions = rollup.tests.sessions;
-    if (
-      th.testThrashSessions >= TEST_THRASH_MIN_SESSIONS &&
-      testSessions > 0 &&
-      th.testThrashSessions >= testSessions * TEST_THRASH_SESSION_SHARE
-    ) {
+    if (testThrash) {
+      const unedited = th.testThrashSessions - th.editTestSessions;
+      const between =
+        unedited === 0
+          ? "Files were edited between the runs."
+          : th.editTestSessions === 0
+            ? "No Edit or Write came between the runs: the tests were run again as they were."
+            : `Files were edited between the runs in ${th.editTestSessions} of them; in the other ${unedited} no Edit or Write came between.`;
       findings.push({
         code: "test-thrash-pattern",
         severity: "warning",
-        title: "Edit-test loops repeat without progress across sessions",
+        title: "Tests keep failing several times in a row across sessions",
         evidence:
           `${plural(th.testThrashSessions, "session")} hit ${THRASH_STREAK_MIN}+ consecutive failing test runs ` +
           `without a pass (worst streak: ${th.worstTestFailStreak}) — ` +
-          `${pct(Math.min(1, th.testThrashSessions / testSessions))} of the ${plural(testSessions, "session")} that ran tests.`,
+          `${pct(Math.min(1, th.testThrashSessions / testSessions))} of the ${plural(testSessions, "session")} that ran tests. ${between}`,
         action:
           "When a test fails twice in a row, step back and read the failure output carefully " +
-          "or bisect — repeated blind edit-test cycles burn tokens; consider asking for a " +
-          "different approach.",
+          "or bisect before the next edit or rerun; consider asking for a different approach.",
         evidenceTargets: [{ kind: "sessions", signal: "test-streak" }],
         impact: 0,
       });

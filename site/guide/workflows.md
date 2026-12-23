@@ -32,7 +32,8 @@ cc-analyzer report
 
 Portfolio commands read the SQLite index. If the index is empty or stale, run
 `cc-analyzer index` first. `report` summarizes the last complete ISO week by
-default; pass `--week YYYY-MM-DD` for another week. `insights` lists the sessions
+default; pass `--week YYYY-MM-DD` for another week. In the web app, the digest's
+week, a pinned calendar day or a pinned chart point links to the sessions behind it. `insights` lists the sessions
 behind each finding with a command to open each one; the web app's Sessions page
 shows the full ranking.
 
@@ -49,7 +50,7 @@ session charts, transcript views, and export actions.
 
 Only expose a non-loopback host when you understand the trust boundary:
 there is no authentication, and the server serves transcripts. Writes
-(preferences, bulk export, Claude handoff) are refused with `403` off loopback.
+(preferences, ZIP export, Claude handoff) are refused with `403` off loopback.
 Behind a reverse proxy, add `--read-only`; see
 [Privacy and security](/guide/privacy#behind-a-reverse-proxy).
 

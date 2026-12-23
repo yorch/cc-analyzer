@@ -8,12 +8,22 @@ import {
   turnCostShape,
   turnFlags,
 } from "../core/chart-series.ts";
-import { type CostBasis, costFramingNote, costNoun, unpricedNote } from "../core/cost-framing.ts";
+import {
+  type CostBasis,
+  costFramingNote,
+  costNoun,
+  costWords,
+  unpricedNote,
+} from "../core/cost-framing.ts";
 import {
   digestPrivacyNote,
   digestSummaryRows,
   formatDigestDelta,
   isEmptyPeriod,
+  isPeriodInProgress,
+  newestWeekHint,
+  otherProjectsLabel,
+  WEEK_IN_PROGRESS_NOTE,
   type WeeklyDigest,
 } from "../core/digest.ts";
 import type { IndexStatus } from "../core/index-status-types.ts";
@@ -24,8 +34,15 @@ import {
 } from "../core/portfolio-diagnostics.ts";
 import type { TokenCounts } from "../core/pricing.ts";
 import { type KnownLabel, labelProjects, projectDisplayName } from "../core/project-labels.ts";
+import { ownValue } from "../core/records.ts";
 import { buildSessionDiagnostics } from "../core/session-diagnostics.ts";
-import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "../core/session-insights.ts";
+import {
+  OUTCOME_CAVEAT,
+  outcomeRows,
+  retriesText,
+  sessionOutcomes,
+  whatIfNotes,
+} from "../core/session-insights.ts";
 import {
   formatSignalValue,
   type SessionsEvidence,
@@ -67,7 +84,7 @@ import {
   formatUSD,
   pct,
   pctEstimated,
-  pctFloor,
+  pctParsed,
   table,
   truncate,
 } from "./format.ts";
@@ -248,9 +265,9 @@ export function renderSessionSummary(
           "test runs",
           a.testRuns > 0 ? `${a.testRuns} (${a.testFailures} failed)` : "none detected",
         ],
-        ["tool-call churn", a.retries > 0 ? `${a.retries} repeated identical calls` : "none"],
+        ["tool-call churn", retriesText(a)],
         // One corrections line when either counter fired; the shared
-        // CORRECTION_CAVEAT prints right under the table.
+        // CORRECTION_CAVEAT prints once, under the table or in the finding below.
         ...(a.correctionTurns > 0 || a.interruptionTurns > 0
           ? [
               [
@@ -291,13 +308,17 @@ export function renderSessionSummary(
       ],
     ),
   );
-  if (a.correctionTurns > 0 || a.interruptionTurns > 0) {
+  const framing = costFramingNote(options.costBasis ?? "api");
+  if (framing) lines.push(muted(framing, options));
+  const diagnostics = buildSessionDiagnostics(a);
+  // A finding right below that carries the caveat says it once for both.
+  const corrected = a.correctionTurns > 0 || a.interruptionTurns > 0;
+  if (corrected && !diagnostics.some((d) => d.evidence.includes(CORRECTION_CAVEAT))) {
     lines.push(muted(CORRECTION_CAVEAT, options));
   }
 
   // Diagnostics sit right after Totals — the actionable read of the session,
   // never scrolled away by the reference tables below.
-  const diagnostics = buildSessionDiagnostics(a);
   lines.push(`\n${section("Actionable diagnostics", options)}`);
   if (diagnostics.length === 0) {
     lines.push(
@@ -360,9 +381,9 @@ export function renderSessionSummary(
     );
     lines.push(
       `  cheapest single model: ${s.bestModel} at ${formatUSD(s.bestCost)} ` +
-        `(${formatSignedUSD(s.bestDelta)} vs actual` +
-        `${s.fallbackAlternatives ? ", stock alternatives" : ""})`,
+        `(${formatSignedUSD(s.bestDelta)} vs actual)`,
     );
+    for (const note of whatIfNotes(s)) lines.push(muted(note, options));
     lines.push(muted(WHATIF_CAVEAT, options));
   }
 
@@ -373,7 +394,7 @@ export function renderSessionSummary(
       table(
         ["tool", "count", "errors", "err %"],
         toolRows.map(([t, c]) => {
-          const errs = a.toolErrors[t] ?? 0;
+          const errs = ownValue(a.toolErrors, t) ?? 0;
           return [t, String(c), String(errs), errorRate(errs, c)];
         }),
         { align: ["left", "right", "right", "right"] },
@@ -390,8 +411,8 @@ export function renderSessionSummary(
       table(
         ["skill", "uses", "turns", "turn $", "errors", "err %"],
         skillEntries.map(([s, n]) => {
-          const attributed = a.skillTurnCosts[s];
-          const errs = a.skillErrors[s] ?? 0;
+          const attributed = ownValue(a.skillTurnCosts, s);
+          const errs = ownValue(a.skillErrors, s) ?? 0;
           const errPct = errorRate(errs, n);
           return [
             s,
@@ -727,6 +748,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
   lines.push(
     muted(`${d.period.start} → ${d.period.end} · vs ${d.prior.start} → ${d.prior.end}`, options),
   );
+  if (isPeriodInProgress(d)) lines.push(WEEK_IN_PROGRESS_NOTE);
   lines.push(muted(digestPrivacyNote(d), options));
   const framingNote = costFramingNote(d.costBasis);
   if (framingNote) lines.push(muted(framingNote, options));
@@ -743,6 +765,8 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
         ),
       );
     }
+    const hint = newestWeekHint(d);
+    if (hint) lines.push(hint);
   } else {
     lines.push(
       table(
@@ -769,21 +793,36 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
         (p) => p.claudeDir,
         d.knownLabels,
       );
+      const cells = (
+        name: string,
+        row: Pick<WeeklyDigest["projects"][number], "cost" | "sessions" | "delta">,
+        root: string,
+      ): string[] => {
+        const base = [
+          formatUSD(row.cost),
+          String(row.sessions),
+          change(row.delta, formatUSD),
+          truncate(name, 44),
+        ];
+        return multiRoot ? [...base, truncate(root, 24)] : base;
+      };
+      const rows = d.projects.map((p) =>
+        cells(
+          projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
+          p,
+          rootLabel(p.claudeDir),
+        ),
+      );
+      if (d.otherProjects) {
+        rows.push(cells(otherProjectsLabel(d.otherProjects), d.otherProjects, ""));
+      }
       lines.push(`\n${section("Top projects", options)}`);
       lines.push(
         table(
           multiRoot
             ? ["cost", "sessions", "change", "project", "claude dir"]
             : ["cost", "sessions", "change", "project"],
-          d.projects.map((p) => {
-            const base = [
-              formatUSD(p.cost),
-              String(p.sessions),
-              change(p.delta, formatUSD),
-              truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 44),
-            ];
-            return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
-          }),
+          rows,
           {
             align: multiRoot
               ? ["right", "right", "right", "left", "left"]
@@ -893,7 +932,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
  */
 export function renderParseCoverageLine(c: ParseCoverageSummary): string {
   if (c.lines === 0) return "Parse coverage: no indexed lines yet.";
-  const clean = pctFloor(1 - c.unparsedShare, 2);
+  const clean = pctParsed(c.unparsedShare);
   const tail =
     c.unparsedShare >= PARSE_COVERAGE_MAX_UNPARSED_SHARE
       ? " — run `cc-analyzer update`; the session format may have moved ahead of this parser."
@@ -936,6 +975,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   const ioTokens = s.inputTokens + s.outputTokens;
   const cacheTokens = s.cacheWriteTokens + s.cacheReadTokens;
   const costBasis = options.costBasis ?? "api";
+  const words = costWords(costBasis);
   lines.push(
     reportTitle(
       options.projectPath ? `cc-analyzer · ${options.projectPath}` : "cc-analyzer · portfolio",
@@ -1017,9 +1057,9 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
           `median ${formatUSD(dist.p50)} · p90 ${formatUSD(dist.p90)} · p99 ${formatUSD(dist.p99)}`,
         ],
         [
-          "spend concentration",
+          `${words.spend} concentration`,
           dist.topDecileShare !== null
-            ? `top 10% of sessions carry ${pct(dist.topDecileShare)} of spend`
+            ? `top 10% of sessions carry ${pct(dist.topDecileShare)} of ${words.spend}`
             : "n/a (fewer than 10 sessions)",
         ],
         [
@@ -1041,7 +1081,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
       ["signal", "value"],
       [
         [
-          "subagent spend",
+          `subagent ${words.spend}`,
           sc.cost > 0
             ? `${formatUSD(sc.cost)} (${pct(sc.share)} of total, ${formatCount(sc.calls)} calls)`
             : "none",
@@ -1100,7 +1140,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   }
 
   if (v.byMonth.length) {
-    lines.push(`\n${section("Spend by month", options)}`);
+    lines.push(`\n${section(`${words.Spend} by month`, options)}`);
     lines.push(
       table(
         ["month", "cost", "sessions", "tokens"],
@@ -1151,7 +1191,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   }
 
   if (v.byModel.length) {
-    lines.push(`\n${section("Spend by model", options)}`);
+    lines.push(`\n${section(`${words.Spend} by model`, options)}`);
     lines.push(
       table(
         ["model", "calls", "cost", "tokens"],
@@ -1192,14 +1232,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
         ),
       );
     }
-    if (w.summary.fallbackAlternatives) {
-      lines.push(
-        muted(
-          "Fewer than two priceable models used — compared against one model per family.",
-          options,
-        ),
-      );
-    }
+    for (const note of whatIfNotes(w.summary)) lines.push(muted(note, options));
     lines.push(muted(WHATIF_CAVEAT, options));
   }
 

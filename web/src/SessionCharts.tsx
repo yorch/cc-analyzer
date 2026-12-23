@@ -9,10 +9,13 @@ import {
   buildGapMarkers,
   buildTurnSeries,
   burstAttributionNote,
+  type CachePoint,
   type CacheSeries,
   type Compaction,
+  type ContextPoint,
   type ContextSeries,
   cumulativeShares,
+  headroomTarget,
   modelMixRows,
   pct,
   pctOfLimit,
@@ -50,6 +53,7 @@ import {
   CHART_W,
   ChartData,
   chartBox,
+  type DataColumn,
   fmt,
   LineMarks,
   useChartFrame,
@@ -198,8 +202,27 @@ const betweenX = (pos: number, n: number, x: (i: number) => number): number =>
 const formatTokens = (v: number): string => count(Math.round(v));
 const formatPct = (v: number): string => `${Math.round(v)}%`;
 
-/** Shared x labels for the call-indexed charts' tabular fallbacks. */
-const callLabels = (n: number): string[] => Array.from({ length: n }, (_, i) => `call ${i + 1}`);
+/** The first two columns of the call-indexed charts' data tables. */
+const CALL_COLUMN: DataColumn<unknown> = { heading: "Call", cell: (_, i) => i + 1 };
+const TURN_COLUMN: DataColumn<{ turnIndex: number }> = {
+  heading: "Turn",
+  cell: (p) => `#${p.turnIndex + 1}`,
+};
+
+/** Markers that sit between two calls, as notes on the call after each one, or
+ *  on the last call for what came after it. */
+export function notesByCall(
+  marks: { pos: number; text: string }[],
+  n: number,
+): Map<number, string> {
+  const notes = new Map<number, string>();
+  for (const { pos, text } of marks) {
+    const row = Math.min(pos, n - 1);
+    const note = `${text} ${pos >= n ? "after" : "before"} this call`;
+    notes.set(row, notes.has(row) ? `${notes.get(row)}; ${note}` : note);
+  }
+  return notes;
+}
 
 function ContextChart({
   ctx,
@@ -216,7 +239,6 @@ function ContextChart({
   const headroom = projectHeadroom(ctx);
   const n = points.length;
   const { ref, scale, H } = useChartFrame(220);
-  const labels = useMemo(() => callLabels(n), [n]);
   const values = useMemo(() => points.map((p) => p.contextTokens), [points]);
   // When the window size is known, scale to it: the empty headroom above the
   // sawtooth IS the signal (how close this session ran to the ceiling).
@@ -232,6 +254,37 @@ function ContextChart({
   // out of bounds.
   const { hover, pinned, bind } = usePointerIndex(n, lineLocate(n), CHART_W, cursor);
   const active = activeAt(hover, points, n, x);
+  const columns = useMemo<DataColumn<ContextPoint>[]>(() => {
+    const notes = notesByCall(
+      markers.map((m) => ({
+        pos: m.pos,
+        text: `compaction (${m.compaction.trigger ?? "unknown trigger"}${
+          m.reclaimed !== undefined ? `, reclaimed ${count(m.reclaimed)} tokens` : ""
+        })`,
+      })),
+      points.length,
+    );
+    return [
+      CALL_COLUMN,
+      TURN_COLUMN,
+      { heading: "Context tokens", cell: (p) => count(p.contextTokens) },
+      ...(contextLimit
+        ? [
+            {
+              heading: "Of window",
+              cell: (p: ContextPoint) => `${pctOfLimit(p.contextTokens, contextLimit)}%`,
+            },
+          ]
+        : []),
+      { heading: "Cached", cell: (p) => count(p.cachedTokens) },
+      { heading: "Output", cell: (p) => count(p.outputTokens) },
+      { heading: "Cost", cell: (p) => usd(p.cost) },
+      { heading: "Model", text: true, cell: (p) => p.model },
+      ...(notes.size > 0
+        ? [{ heading: "Notes", text: true, cell: (_: ContextPoint, i: number) => notes.get(i) }]
+        : []),
+    ];
+  }, [points, markers, contextLimit]);
   if (n === 0) return <EmptyNotice>No main-chain API calls in this session.</EmptyNotice>;
   return (
     <>
@@ -245,7 +298,7 @@ function ContextChart({
         {b.inherited > 0 && " · started post-compaction (inherited boundary, not marked)"}
         {b.sidechain > 0 && ` · ${b.sidechain} in subagents (own context windows, not marked)`}
         {headroom &&
-          ` · ~${count(headroom.callsToLimit)} calls to window at +${count(
+          ` · ~${count(headroom.callsToLimit)} calls to ${headroomTarget(headroom, count)} at +${count(
             Math.round(headroom.perCallTokens),
           )} tokens/call`}
       </p>
@@ -325,23 +378,24 @@ function ContextChart({
         {markers.length > 0 && <LegendLine cls="ctx-marker" label="compaction" />}
         {contextLimit ? <LegendLine cls="ctx-limit" label="context window limit" /> : null}
       </div>
-      <ChartData
-        labelHeading="Call"
-        valueHeading="Context tokens"
-        labels={labels}
-        values={values}
-        format={formatTokens}
-      />
+      <ChartData name="context window" rows={points} columns={columns} />
     </>
   );
 }
+
+const CACHE_COLUMNS: DataColumn<CachePoint>[] = [
+  CALL_COLUMN,
+  TURN_COLUMN,
+  { heading: "Hit rate", cell: (p) => formatPct(p.hitPct) },
+  { heading: "Cached", cell: (p) => count(p.cached) },
+  { heading: "Fresh", cell: (p) => count(p.fresh) },
+];
 
 /** Per-call cache hit rate on a fixed 0–100% scale — dips are cold starts. */
 function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverController }) {
   const { points, hitPct, coldCalls } = cache;
   const n = points.length;
   const { ref, scale, H } = useChartFrame(160);
-  const labels = useMemo(() => callLabels(n), [n]);
   const values = useMemo(() => points.map((p) => p.hitPct), [points]);
   const x = xScale(n);
   const y = valueScale(100, H);
@@ -386,13 +440,7 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
         <span>call 1</span>
         <span>call {n}</span>
       </div>
-      <ChartData
-        labelHeading="Call"
-        valueHeading="Hit rate"
-        labels={labels}
-        values={values}
-        format={formatPct}
-      />
+      <ChartData name="cache efficiency" rows={points} columns={CACHE_COLUMNS} />
     </>
   );
 }
@@ -400,7 +448,6 @@ function CacheChart({ cache, cursor }: { cache: CacheSeries; cursor?: HoverContr
 function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
   const n = points.length;
   const { ref, scale, H } = useChartFrame(160);
-  const labels = useMemo(() => callLabels(n), [n]);
   const values = useMemo(() => points.map((p) => p.cost), [points]);
   const last = points[n - 1];
   const max = Math.max(last?.cost ?? 0, 1e-9);
@@ -423,6 +470,34 @@ function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
   const idleMs = gaps.reduce((s, g) => s + g.durationMs, 0);
   const { hover, pinned, bind } = usePointerIndex(n, lineLocate(n));
   const active = activeAt(hover, points, n, x);
+  const columns = useMemo<DataColumn<BurnPoint>[]>(() => {
+    const notes = notesByCall(
+      gaps.map((g) => ({ pos: g.pos, text: `idle ${duration(g.durationMs)}` })),
+      points.length,
+    );
+    return [
+      CALL_COLUMN,
+      {
+        heading: "At",
+        cell: (p) => (p.ms !== undefined && t0 !== undefined ? `+${duration(p.ms - t0)}` : null),
+      },
+      { heading: "This call", cell: (p) => usd(p.callCost) },
+      { heading: "Cumulative", cell: (p) => usd(p.cost) },
+      ...(hasSide
+        ? [
+            { heading: "Of which subagents", cell: (p: BurnPoint) => usd(p.sidechainCost) },
+            {
+              heading: "Made by",
+              text: true,
+              cell: (p: BurnPoint) => (p.isSidechain ? "subagent" : "main"),
+            },
+          ]
+        : []),
+      ...(notes.size > 0
+        ? [{ heading: "Notes", text: true, cell: (_: BurnPoint, i: number) => notes.get(i) }]
+        : []),
+    ];
+  }, [points, gaps, hasSide, t0]);
   if (n === 0 || !last) return <EmptyNotice>No API calls in this session.</EmptyNotice>;
   return (
     <>
@@ -484,17 +559,11 @@ function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
         <span>{offset(points.reduce((m, p) => Math.max(m, p.ms ?? 0), 0) || undefined)}</span>
       </div>
       <div className="legend">
-        <LegendLine cls="burn-line" label="total spend" />
-        {side && <LegendLine cls="burn-line side" label="subagent (sidechain) spend" />}
+        <LegendLine cls="burn-line" label="total cost" />
+        {side && <LegendLine cls="burn-line side" label="subagent (sidechain) cost" />}
         {gaps.length > 0 && <LegendLine cls="gap-marker" label="idle gap" />}
       </div>
-      <ChartData
-        labelHeading="Call"
-        valueHeading="Cumulative cost"
-        labels={labels}
-        values={values}
-        format={usd}
-      />
+      <ChartData name="cumulative cost" rows={points} columns={columns} />
     </>
   );
 }
@@ -523,6 +592,21 @@ const COST_SEGS = [
   { cls: "tb-write", key: "costCacheWrite", label: "cache write", color: "var(--data-violet)" },
   { cls: "tb-read", key: "costCacheRead", label: "cache read", color: "var(--data-blue)" },
 ] as const;
+
+/** What the per-turn bars and their tooltip say about a turn, whatever metric
+ *  the bars are drawn in. */
+export const TURN_COLUMNS: DataColumn<TurnPoint>[] = [
+  { heading: "Cost", cell: (t) => usd(t.cost) },
+  ...COST_SEGS.map((s) => ({ heading: `Cost: ${s.label}`, cell: (t: TurnPoint) => usd(t[s.key]) })),
+  { heading: "Of which subagents", cell: (t) => usd(t.costSidechain) },
+  { heading: "Tokens", cell: (t) => count(t.ioTokens + t.cacheTokens) },
+  { heading: "Calls", cell: (t) => count(t.apiCalls) },
+  { heading: "Depth", cell: (t) => count(t.mainApiCalls) },
+  { heading: "Time", cell: (t) => (t.wallMs === undefined ? null : duration(t.wallMs)) },
+  { heading: "Flags", text: true, cell: (t) => turnFlags(t).join(", ") },
+  { heading: "Cost shape", text: true, cell: (t) => turnCostShape(t)?.label },
+  { heading: "Prompt", text: true, cell: (t) => t.prompt.slice(0, 80) },
+];
 
 /**
  * Bar order. `turn` is the session's own narrative; `rank` sorts descending by
@@ -671,7 +755,6 @@ function TurnBars({
     [turns, order, metric],
   );
   const values = useMemo(() => ordered.map((t) => turnValue(t, metric)), [ordered, metric]);
-  const labels = useMemo(() => ordered.map((t) => `#${t.index + 1}`), [ordered]);
   const format = useMemo(() => (v: number) => fmtTurn(metric, v), [metric]);
   const max = maxOf(values, 1e-9);
   const peakIdx = values.reduce((best, v, i) => (v > (values[best] ?? -1) ? i : best), 0);
@@ -683,6 +766,18 @@ function TurnBars({
   const metricTotal = values.reduce((sum, v) => sum + v, 0);
   const cum = cumulativeShares(values, metricTotal);
   const yShare = (share: number) => H - CHART_PAD - share * (H - CHART_PAD * 2);
+  const columns = useMemo<DataColumn<TurnPoint>[]>(() => {
+    const total = values.reduce((sum, v) => sum + v, 0);
+    const running = order === "rank" ? cumulativeShares(values, total) : null;
+    return [
+      { heading: "Turn", cell: (t) => `#${t.index + 1}` },
+      { heading: `Share of ${metric}`, cell: (_, i) => pct(shareOf(values[i] ?? 0, total)) },
+      ...(running
+        ? [{ heading: "Cumulative", cell: (_: TurnPoint, i: number) => pct(running[i] ?? 0) }]
+        : []),
+      ...TURN_COLUMNS,
+    ];
+  }, [values, metric, order]);
   // The mark is the hit target on a bar chart: snap to the slot under the
   // pointer and anchor the tooltip at that bar's center (no crosshair).
   const xCenter = (i: number) => CHART_PAD + i * slot + slot / 2;
@@ -811,13 +906,7 @@ function TurnBars({
           />
         )}
       </div>
-      <ChartData
-        labelHeading="Turn"
-        valueHeading={metric}
-        labels={labels}
-        values={values}
-        format={format}
-      />
+      <ChartData name="per turn" rows={ordered} columns={columns} />
     </>
   );
 }
@@ -914,12 +1003,20 @@ function ToolActivity({ turns }: { turns: TurnPoint[] }) {
   const { ref, scale, H } = useChartFrame(160);
   // Identical on every render while `turns` is stable (it's memoized
   // upstream) — don't re-fold thousands of kind maps per re-render.
-  const { perTurn, totals, max } = useMemo(() => {
+  const { perTurn, totals, max, columns } = useMemo(() => {
     const perTurn = turns.map((t) => groupCounts(t.kindCounts));
     const totals = perTurn.map((g) => g.reduce((s, v) => s + v, 0));
-    return { perTurn, totals, max: maxOf(totals, 1) };
+    const columns: DataColumn<TurnPoint>[] = [
+      { heading: "Turn", cell: (t) => `#${t.index + 1}` },
+      { heading: "Steps", cell: (_, i) => count(totals[i] ?? 0) },
+      ...KIND_LEGEND.map((g, gi) => ({
+        heading: g.key,
+        cell: (_: TurnPoint, i: number) => count(perTurn[i]?.[gi] ?? 0),
+      })),
+      { heading: "Tool errors", cell: (t) => count(t.toolErrors) },
+    ];
+    return { perTurn, totals, max: maxOf(totals, 1), columns };
   }, [turns]);
-  const labels = useMemo(() => turns.map((t) => `#${t.index + 1}`), [turns]);
   const slot = turnSlot(n);
   const y = valueScale(max, H);
   const xCenter = (i: number) => CHART_PAD + i * slot + slot / 2;
@@ -984,13 +1081,7 @@ function ToolActivity({ turns }: { turns: TurnPoint[] }) {
           <LegendSwatch key={g.key} cls={g.cls} label={g.key} />
         ))}
       </div>
-      <ChartData
-        labelHeading="Turn"
-        valueHeading="Steps"
-        labels={labels}
-        values={totals}
-        format={formatTokens}
-      />
+      <ChartData name="tool activity" rows={turns} columns={columns} />
     </>
   );
 }

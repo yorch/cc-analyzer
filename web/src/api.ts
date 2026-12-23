@@ -9,10 +9,12 @@ import type {
   IndexedProject,
   IndexedSession as IndexedSessionRow,
   InsightsResponse,
+  LiveResponse,
   PrefsResponse,
   SessionInsightsPayload,
   SessionResolveResponse,
   SessionSignalsResponse,
+  SessionUnchanged,
   SessionWithProject as SessionWithProjectRow,
   StatsResponse,
   TrendsResponse,
@@ -28,9 +30,11 @@ import type {
   ProjectTrends,
   SessionCacheRow,
 } from "../../src/core/stats-types.ts";
+import { stripBidi } from "../../src/core/terminal-text.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
-import { ApiError } from "./api-error.ts";
+import { ApiError, reachable } from "./api-error.ts";
 import { signalUrl } from "./evidence-link.ts";
+import { downloadName } from "./export-options.ts";
 
 export type {
   ApiCall,
@@ -44,6 +48,7 @@ export type {
   AnalyticsResponse,
   IndexedProject,
   InsightsResponse,
+  LiveResponse,
   PrefsResponse,
   SessionInsightsPayload,
   SessionResolveResponse,
@@ -72,16 +77,23 @@ export * from "../../src/core/format-shared.ts";
 // renders the same rule vocabulary the server computes findings with.
 export * from "../../src/core/portfolio-diagnostics.ts";
 export type { CostBreakdown, TokenCounts } from "../../src/core/pricing.ts";
+export { ownValue } from "../../src/core/records.ts";
+export { matchesQuery } from "../../src/core/search-words.ts";
 export * from "../../src/core/session-diagnostics.ts";
 // Session-scoped cost insights: the outcome ratios are bun-free and computed
 // client-side off the session payload; the what-if shapes ride on the same
 // module so a session's repricing renders with the portfolio's vocabulary.
 export {
+  cacheWasteText,
+  indexedCostNote,
   OUTCOME_CAVEAT,
   type OutcomeRow,
   outcomeRows,
+  parseCoverageNote,
+  retriesText,
   type SessionOutcomes,
   sessionOutcomes,
+  whatIfNotes,
 } from "../../src/core/session-insights.ts";
 // The signals a session list ranks by, and their wording: shared with the CLI and
 // TUI so a value reads the same wherever it is shown.
@@ -114,7 +126,7 @@ export interface SessionSearchResult {
 export type AnalysisEvent =
   | { type: "text"; delta: string }
   | { type: "result"; text: string; costUsd?: number; model: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; costUsd?: number };
 
 /** The session payload: the full analysis plus the insights sibling.
  * `insights` stays optional so a cached/older server response still renders. */
@@ -126,9 +138,56 @@ export type SessionResponse = SessionAnalysis & {
    *  left, which is why it has a cost but no turns. */
   parentMissing?: boolean;
   insights?: SessionInsightsPayload;
+  /** Changes when the session's files or the prices do; see `api.session`. */
+  version?: string;
   /** Other sessions the requested id could mean; absent when it names one. */
   copies?: SessionWithProject[];
 };
+
+export interface TranscriptData {
+  items: TranscriptItem[];
+  /** Changes when the session's files do; prices do not matter to it. */
+  version?: string;
+}
+
+/** What a refresh found, put into the payload on screen: the files are the same,
+ *  so everything derived from them is too. */
+export const mergeUnchanged = (
+  previous: SessionResponse,
+  { unchanged: _, insights, ...rest }: SessionUnchanged,
+): SessionResponse => {
+  const { indexed, ...fresh } = insights;
+  const { copies: _copies, insights: before, ...analysis } = previous;
+  return {
+    ...analysis,
+    ...rest,
+    ...(before
+      ? {
+          insights: {
+            whatIf: before.whatIf,
+            ...fresh,
+            ...(indexed
+              ? {
+                  indexed: {
+                    cost: indexed.cost,
+                    apiCalls: indexed.apiCalls,
+                    current: indexed.lines === previous.parseCoverage?.lines,
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+};
+
+const haveQuery = (version: string | undefined): string =>
+  version === undefined ? "" : `?have=${encodeURIComponent(version)}`;
+
+/** A download with the name the server gave it. */
+async function downloadOf(res: Response): Promise<{ blob: Blob; name: string }> {
+  return { blob: await res.blob(), name: downloadName(res.headers.get("content-disposition")) };
+}
 
 async function errorBody(res: Response): Promise<unknown> {
   try {
@@ -138,14 +197,23 @@ async function errorBody(res: Response): Promise<unknown> {
   }
 }
 
+/** `fetch`, with an unreachable server said in words. */
+const request = (url: string, init?: RequestInit): Promise<Response> => reachable(fetch(url, init));
+
 async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal });
+  const res = await request(url, { signal });
   if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
-  return (await res.json()) as T;
+  return readJson<T>(res);
+}
+
+/** The body without characters that reverse the text around them: a title or a
+ *  tool name must not be able to rewrite the words this app puts beside it. */
+async function readJson<T>(res: Response): Promise<T> {
+  return JSON.parse(stripBidi(await res.text())) as T;
 }
 
 async function putJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
+  const res = await request(url, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -162,7 +230,7 @@ async function streamAnalyze(
   signal?: AbortSignal,
 ): Promise<void> {
   const url = `/api/sessions/${encodeURIComponent(id)}/analyze`;
-  const res = await fetch(url, {
+  const res = await request(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model }),
@@ -177,7 +245,7 @@ async function streamAnalyze(
     if (!trimmed) return;
     let event: AnalysisEvent;
     try {
-      event = JSON.parse(trimmed) as AnalysisEvent;
+      event = JSON.parse(stripBidi(trimmed)) as AnalysisEvent;
     } catch {
       return; // ignore malformed NDJSON line (heartbeat / partial)
     }
@@ -217,6 +285,7 @@ export function ambiguousProjectCandidates(err: unknown): string[] | null {
 const SEARCH_LIMIT = 100;
 
 export const api = {
+  live: () => get<LiveResponse>("/api/live"),
   indexStatus: (signal?: AbortSignal) => get<IndexStatus>("/api/index-status", signal),
   stats: (signal?: AbortSignal) => get<StatsResponse>("/api/stats", signal),
   prefs: (signal?: AbortSignal) => get<PrefsResponse>("/api/prefs", signal),
@@ -244,15 +313,38 @@ export const api = {
     get<HotFileRow[]>(`/api/projects/${encodeURIComponent(projectId)}/files`, signal),
   projectTrends: (projectId: string, signal?: AbortSignal) =>
     get<ProjectTrends>(`/api/projects/${encodeURIComponent(projectId)}/trends`, signal),
-  session: (id: string, signal?: AbortSignal) =>
-    get<SessionResponse>(`/api/sessions/${encodeURIComponent(id)}`, signal),
-  transcript: (id: string, signal?: AbortSignal) =>
-    get<TranscriptItem[]>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal),
+  /** `previous`: this session as the page holds it. While its files are the same
+   *  the server does not read them again. */
+  session: async (
+    id: string,
+    signal?: AbortSignal,
+    previous?: SessionResponse | null,
+  ): Promise<SessionResponse> => {
+    const answer = await get<SessionResponse | SessionUnchanged>(
+      `/api/sessions/${encodeURIComponent(id)}${haveQuery(previous?.version)}`,
+      signal,
+    );
+    return previous && "unchanged" in answer
+      ? mergeUnchanged(previous, answer)
+      : (answer as SessionResponse);
+  },
+  transcript: async (
+    id: string,
+    signal?: AbortSignal,
+    previous?: TranscriptData | null,
+  ): Promise<TranscriptData> => {
+    const url = `/api/sessions/${encodeURIComponent(id)}/transcript${haveQuery(previous?.version)}`;
+    const res = await request(url, { signal });
+    if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
+    if (previous && res.status === 204) return previous;
+    const version = res.headers.get("x-session-version") ?? undefined;
+    return { items: await readJson<TranscriptItem[]>(res), version };
+  },
   searchSessions: async (q: string): Promise<SessionSearchResult> => {
     const url = `/api/sessions/search?q=${encodeURIComponent(q)}&limit=${SEARCH_LIMIT}`;
-    const res = await fetch(url);
+    const res = await request(url);
     if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
-    const rows = (await res.json()) as SessionWithProject[];
+    const rows = await readJson<SessionWithProject[]>(res);
     const header = res.headers.get("x-total-count");
     const total = header === null ? undefined : Number(header);
     if (total !== undefined && Number.isInteger(total)) return { rows, total };
@@ -283,9 +375,9 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then(async (r) => {
+        request(url).then(async (r) => {
           if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
-          return r.blob();
+          return downloadOf(r);
         }),
     };
   },
@@ -295,7 +387,7 @@ export const api = {
     if (opts.redact) params.set("redact", "1");
     if (opts.transcript) params.set("transcript", "1");
     const url = `/api/sessions/${encodeURIComponent(id)}/report?${params.toString()}`;
-    return fetch(url).then(async (r) => {
+    return request(url).then(async (r) => {
       if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
       return r.text();
     });
@@ -325,9 +417,9 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then(async (r) => {
+        request(url).then(async (r) => {
           if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
-          return r.blob();
+          return downloadOf(r);
         }),
     };
   },

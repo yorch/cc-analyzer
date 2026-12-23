@@ -7,44 +7,60 @@ import {
   useRef,
   useState,
 } from "react";
-import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
+import { EmptyNotice, ErrorNotice, GoneNotice, goneFrom, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   api,
   buildContextGrowth,
   buildSessionDiagnostics,
   buildTurnSeries,
   burstAttributionNote,
+  CACHE_WASTE_NOTE,
   CONTEXT_GROWTH_CAVEAT,
-  CONTEXT_GROWTH_FLAG_SHARE,
+  CORRECTION_CAVEAT,
   type ContextGrowthEntry,
   type CostRankCohort,
+  cacheWasteText,
+  costFramingNote,
   cumulativeShares,
   errorRate,
   errorText,
   formatSignedUSD,
   groupSidechainBursts,
+  indexedCostNote,
+  isLargeGrowth,
+  largestGrowth,
   MIN_RANK_COHORT,
   OUTCOME_CAVEAT,
   outcomeRows,
+  ownValue,
+  parseCoverageNote,
   pct,
+  retriesText,
   type SessionAnalysis,
   type SessionResponse,
+  SIGNAL_INFO,
   type SidechainBurst,
   SKILL_COST_CAVEAT,
   sessionOutcomes,
   shareOf,
+  type TranscriptData,
   type TranscriptItem,
   type Turn,
   type TurnStep,
   topEntries,
   turnCostShape,
+  turnFlags,
   unpricedNote,
   WHATIF_CAVEAT,
+  whatIfNotes,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
+import { CodeText } from "../CodeText.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { ExportMenu } from "../ExportMenu.tsx";
-import { cacheOf, count, duration, ioOf, plural, tokensOf, usd } from "../format.ts";
+import { useFocusNew } from "../focus-new.ts";
+import { cacheOf, callTokens, count, duration, ioOf, plural, tokensOf, usd } from "../format.ts";
+import { tabTitle } from "../page-title.ts";
 import { link, scrollHistory, useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import { SessionCharts } from "../SessionCharts.tsx";
@@ -59,6 +75,7 @@ import {
   windowAt,
 } from "../transcript-window.ts";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 import { useWindowed } from "../useWindowed.tsx";
@@ -66,6 +83,8 @@ import { ViewPanel, ViewTabs } from "../ViewTabs.tsx";
 
 type Tab = "summary" | "charts" | "timeline" | "turns" | "transcript" | "claude";
 const SESSION_TABS = ["summary", "charts", "timeline", "turns", "transcript", "claude"] as const;
+
+const NO_ITEMS: TranscriptItem[] = [];
 
 /** A turn the page was asked to reveal. The nonce makes a repeat request for
  *  the same turn a new event, so clicking the same anchor twice still scrolls. */
@@ -136,15 +155,36 @@ export function Session({ id }: { id: string }) {
   // — so this doesn't refetch the whole portfolio just to resolve one id. Only
   // the breadcrumb link reads it, so it never blocks the page.
   const projects = useProjects();
-  const analysis = useAsync((signal) => api.session(id, signal), [id]);
+  // What each request says it already has, so a refresh does not make the server
+  // read a huge session again only because something else was indexed.
+  const held = useRef<{ session?: SessionResponse; transcript?: TranscriptData }>({});
+  const analysis = useAsync(
+    async (signal) => {
+      const next = await api.session(id, signal, held.current.session);
+      held.current.session = next;
+      return next;
+    },
+    [id],
+  );
   const transcript = useAsync(
-    (signal) => (wanted ? api.transcript(id, signal) : Promise.resolve(null)),
+    async (signal) => {
+      if (!wanted) return null;
+      const next = await api.transcript(id, signal, held.current.transcript);
+      held.current.transcript = next;
+      return next;
+    },
     [id, wanted],
   );
   // Between the render that selects the tab and the effect that starts the
   // fetch, `transcript` still holds the idle null — treat that as loading.
   const transcriptLoading =
     transcript.loading || (wanted && transcript.data === null && !transcript.error);
+
+  usePageTitle(
+    analysis.data && (analysis.data.title ?? analysis.data.sessionId ?? id),
+    tabTitle(tab),
+    "Session",
+  );
 
   if (analysis.loading) return <LoadingNotice>Loading session…</LoadingNotice>;
   if (analysis.error)
@@ -154,6 +194,7 @@ export function Session({ id }: { id: string }) {
         cause={analysis.errorCause}
         retry={analysis.retry}
         label="Couldn’t load this session."
+        page
       />
     );
   const a = analysis.data;
@@ -163,7 +204,12 @@ export function Session({ id }: { id: string }) {
   const project = projects.data?.find((row) => row.projectId === a.projectId);
   const c = a.totals.cost;
   const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
-  const rankCard = pickRankCohort(a.insights?.rank ?? null);
+  const gone = goneFrom(analysis.staleCause);
+  // Lists and totals count nothing for a session the index dropped.
+  const indexedNote = gone === "index" ? undefined : indexedCostNote(a.insights?.indexed, a.totals);
+  const framing = costFramingNote(a.insights?.costBasis ?? "api");
+  const unread = parseCoverageNote(a.parseCoverage);
+  const rankCard = gone === "index" ? undefined : pickRankCohort(a.insights?.rank ?? null);
 
   return (
     <>
@@ -190,6 +236,7 @@ export function Session({ id }: { id: string }) {
         <h1>{a.title ?? a.sessionId ?? "(untitled)"}</h1>
         <ExportMenu sessionId={id} />
       </header>
+      <GoneNotice what="session" cause={analysis.staleCause} />
       {a.parentMissing && (
         <div className="notice empty-notice" role="note">
           <strong>The main transcript of this session is gone.</strong> Only its subagent
@@ -203,6 +250,16 @@ export function Session({ id }: { id: string }) {
           <strong>This id has {plural(a.copies.length, "other copy", "other copies")}.</strong> You
           are looking at the preferred one. To see another, open it here:
           <SessionCopies rows={a.copies} />
+        </div>
+      )}
+      {unread && (
+        <div className="notice empty-notice" role="note">
+          <strong>{unread}</strong>{" "}
+          {a.sessionId && (
+            <>
+              For details, run <code>cc-analyzer doctor {a.sessionId}</code>.
+            </>
+          )}
         </div>
       )}
       {unpriced && <p className="est">{unpriced}</p>}
@@ -228,6 +285,12 @@ export function Session({ id }: { id: string }) {
           <Card label="Cost rank" value={`p${rankCard.cohort.pct}`} sub={rankCard.sub} />
         )}
       </div>
+      {indexedNote && (
+        <p className="muted">
+          <CodeText text={indexedNote} />
+        </p>
+      )}
+      {framing && <p className="muted">{framing}</p>}
 
       <ViewTabs
         items={SESSION_TABS}
@@ -256,7 +319,7 @@ export function Session({ id }: { id: string }) {
             loading={transcriptLoading}
             error={transcript.error}
             retry={transcript.retry}
-            items={transcript.data ?? []}
+            items={transcript.data?.items ?? NO_ITEMS}
             focus={transcriptFocus}
             handled={handledTranscriptFocus}
             turns={a.turns}
@@ -380,7 +443,89 @@ function CostliestTurns({
   );
 }
 
-function Summary({
+/** Rows in the Summary tab's "Largest context additions" block. */
+const LARGEST_ADDITIONS = 5;
+
+/** The calls that put the most into the context, each leading to its turn. Only
+ *  for a session that has a large one. */
+function LargestAdditions({
+  a,
+  onGoToTurn,
+  onGoToTranscript,
+}: {
+  a: SessionAnalysis;
+  onGoToTurn: (turnIndex: number) => void;
+  onGoToTranscript: (turnIndex: number) => void;
+}) {
+  const rows = useMemo(() => largestGrowth(buildContextGrowth(a), LARGEST_ADDITIONS), [a]);
+  if (rows.length === 0) return null;
+  return (
+    <section className="summary-group mt-3">
+      <h2>Largest context additions</h2>
+      <div className="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th className="num">Turn</th>
+              <th className="num">Call</th>
+              <th className="num">Tokens added</th>
+              <th className="num">Share of growth</th>
+              <th>After</th>
+              <th>Read</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((e) => (
+              <tr key={`${e.turnIndex}.${e.callIndex}`}>
+                <td className="num">
+                  <button
+                    type="button"
+                    className="row-button"
+                    title={`Open turn #${e.turnIndex + 1} in the Turns tab`}
+                    onClick={() => onGoToTurn(e.turnIndex)}
+                  >
+                    #{e.turnIndex + 1}
+                  </button>
+                </td>
+                <td className="num">{e.callIndex + 1}</td>
+                <td className="num">{count(e.deltaTokens)}</td>
+                <td className="num">{pct(e.share)}</td>
+                <td>{e.steps.join(", ") || "no tool call"}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="row-button"
+                    title={`Read turn #${e.turnIndex + 1} in the transcript`}
+                    onClick={() => onGoToTranscript(e.turnIndex)}
+                  >
+                    transcript
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted">{CONTEXT_GROWTH_CAVEAT}</p>
+    </section>
+  );
+}
+
+function testRunsText(a: SessionAnalysis): string {
+  if (a.testRuns === 0) return "none detected";
+  const streak = a.testFailStreak > 1 ? `, up to ${a.testFailStreak} in a row` : "";
+  return `${a.testRuns} (${a.testFailures} failed${streak})`;
+}
+
+function correctionsText(a: SessionAnalysis): string {
+  const share = pct(shareOf(a.correctionTurns, a.totals.turns));
+  return [
+    ...(a.correctionTurns > 0 ? [`${plural(a.correctionTurns, "turn")} (${share})`] : []),
+    ...(a.interruptionTurns > 0 ? [`${a.interruptionTurns} interrupted`] : []),
+  ].join(" · ");
+}
+
+export function Summary({
   a,
   onGoToTurn,
   onGoToTranscript,
@@ -397,6 +542,10 @@ function Summary({
   const outcomes = useMemo(() => outcomeRows(sessionOutcomes(a)), [a]);
   const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   const whatIf = a.insights?.whatIf;
+  const cacheWaste = cacheWasteText(a);
+  const corrected = a.correctionTurns > 0 || a.interruptionTurns > 0;
+  // That finding already carries the caveat, right above.
+  const correctionFinding = diagnostics.some((d) => d.code === "correction-loop");
   return (
     <section>
       <section className="session-diagnostics" aria-labelledby="session-diagnostics-title">
@@ -410,7 +559,7 @@ function Summary({
         )}
       </section>
       <div className="summary-grid">
-        <SummaryGroup title="Spend & Tokens">
+        <SummaryGroup title="Cost & Tokens" note={cacheWaste && CACHE_WASTE_NOTE}>
           <Row k="Cost (input/output)" v={`${usd(c.input)} / ${usd(c.output)}`} />
           <Row k="Cost (cache write/read)" v={`${usd(c.cacheWrite)} / ${usd(c.cacheRead)}`} />
           <Row k="Tokens (input/output)" v={`${count(t.inputTokens)} / ${count(t.outputTokens)}`} />
@@ -418,24 +567,26 @@ function Summary({
             k="Tokens (cache write/read)"
             v={`${count(t.cacheWrite5mTokens + t.cacheWrite1hTokens)} / ${count(t.cacheReadTokens)}`}
           />
+          {cacheWaste && <Row k={SIGNAL_INFO["cache-waste"].name} v={cacheWaste} />}
+          {a.firstPromptTokens !== undefined && (
+            <Row k={SIGNAL_INFO["context-tax"].name} v={count(a.firstPromptTokens)} />
+          )}
           <Row
             k="Active / wall time"
             v={`${duration(a.totals.activeMs)} / ${duration(a.durationMs)}`}
           />
         </SummaryGroup>
-        <SummaryGroup title="Execution">
+        <SummaryGroup title="Execution" note={corrected && !correctionFinding && CORRECTION_CAVEAT}>
           <Row k="Models" v={Object.keys(a.models).join(", ") || "-"} />
           <Row k="Web search / fetch" v={`${a.totals.webSearches} / ${a.totals.webFetches}`} />
           <Row k="Stop reasons" v={topEntries(a.stopReasons) || "-"} />
           <Row k="Permission modes" v={topEntries(a.permissionModes) || "-"} />
-          <Row
-            k="Test runs"
-            v={a.testRuns > 0 ? `${a.testRuns} (${a.testFailures} failed)` : "none detected"}
-          />
-          <Row
-            k="Tool-call churn"
-            v={a.retries > 0 ? `${a.retries} repeated identical calls` : "none"}
-          />
+          <Row k="Test runs" v={testRunsText(a)} />
+          <Row k="Tool-call churn" v={retriesText(a)} />
+          {a.redundantReads > 0 && (
+            <Row k="Redundant file reads" v={`${a.redundantReads} (3rd or later read of a file)`} />
+          )}
+          {corrected && <Row k="Corrections" v={correctionsText(a)} />}
           <Row
             k="Compactions"
             v={
@@ -457,15 +608,15 @@ function Summary({
           <Row k="Shell commands" v={topEntries(a.bashCommands, 8) || "-"} />
         </SummaryGroup>
         {outcomes.length > 0 && (
-          <SummaryGroup title="Cost per outcome">
+          <SummaryGroup title="Cost per outcome" note={OUTCOME_CAVEAT}>
             {outcomes.map((r) => (
               <Row key={r.label} k={capitalize(r.label)} v={usd(r.cost)} />
             ))}
           </SummaryGroup>
         )}
       </div>
-      {outcomes.length > 0 && <p className="muted">{OUTCOME_CAVEAT}</p>}
       <CostliestTurns a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />
+      <LargestAdditions a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />
       <Subagents bursts={a.sidechainBursts} onGoToTurn={onGoToTurn} />
       {whatIf?.summary.bestModel && (
         <section className="summary-group mt-3">
@@ -474,7 +625,9 @@ function Summary({
             cheapest single model: {whatIf.summary.bestModel} at {usd(whatIf.summary.bestCost)} (
             {formatSignedUSD(whatIf.summary.bestDelta)} vs actual {usd(whatIf.summary.actualCost)})
           </p>
-          <p className="muted">{WHATIF_CAVEAT}</p>
+          <p className="muted">
+            {whatIfNotes(whatIf.summary).join(" ")} {WHATIF_CAVEAT}
+          </p>
         </section>
       )}
       {/* Detailed tools & skills breakdown — session-level, with error rates and turn-scoped cost */}
@@ -495,7 +648,7 @@ function Summary({
                 {Object.entries(a.tools)
                   .sort((x, y) => y[1] - x[1])
                   .map(([tool, n]) => {
-                    const errs = a.toolErrors[tool] ?? 0;
+                    const errs = ownValue(a.toolErrors, tool) ?? 0;
                     return (
                       <tr key={tool}>
                         <td>{tool}</td>
@@ -529,8 +682,8 @@ function Summary({
                 {Object.entries(a.skills)
                   .sort((x, y) => y[1] - x[1])
                   .map(([skill, uses]) => {
-                    const attr = a.skillTurnCosts[skill];
-                    const errs = a.skillErrors[skill] ?? 0;
+                    const attr = ownValue(a.skillTurnCosts, skill);
+                    const errs = ownValue(a.skillErrors, skill) ?? 0;
                     return (
                       <tr key={skill}>
                         <td>{skill}</td>
@@ -657,7 +810,16 @@ function BurstTurnCell({
   );
 }
 
-function SummaryGroup({ title, children }: { title: string; children: ReactNode }) {
+/** `note`: what a reader must know about these rows, in their own box. */
+function SummaryGroup({
+  title,
+  note,
+  children,
+}: {
+  title: string;
+  note?: string | false;
+  children: ReactNode;
+}) {
   return (
     <section className="summary-group">
       <h2>{title}</h2>
@@ -666,6 +828,7 @@ function SummaryGroup({ title, children }: { title: string; children: ReactNode 
           <tbody>{children}</tbody>
         </table>
       </div>
+      {note && <p className="muted summary-note">{note}</p>}
     </section>
   );
 }
@@ -673,9 +836,7 @@ function SummaryGroup({ title, children }: { title: string; children: ReactNode 
 function Row({ k, v }: { k: string; v: string }) {
   return (
     <tr>
-      <td className="muted" style={{ width: 220 }}>
-        {k}
-      </td>
+      <td className="muted kv-key">{k}</td>
       <td>{v}</td>
     </tr>
   );
@@ -722,10 +883,9 @@ function Turns({
   const sessionCost = a.totals.cost.total;
   // `turnCostShape` is a pure function of the shared `TurnPoint`, so it is
   // derived from the same series the charts use and joined by turn index.
-  const shapes = useMemo(
-    () => new Map(buildTurnSeries(a).map((p) => [p.index, turnCostShape(p)])),
-    [a],
-  );
+  const series = useMemo(() => buildTurnSeries(a), [a]);
+  const shapes = useMemo(() => new Map(series.map((p) => [p.index, turnCostShape(p)])), [series]);
+  const flags = useMemo(() => new Map(series.map((p) => [p.index, turnFlags(p)])), [series]);
   // Per-call context growth, keyed by the (turn, call-position) pair this view
   // already iterates — so the expanded call blocks below can say what each
   // call's steps put into the context.
@@ -779,6 +939,7 @@ function Turns({
       </div>
       {rows.slice(0, limit).map((t) => {
         const expanded = open.has(t.index);
+        const shape = shapes.get(t.index);
         return (
           <div className="item" id={turnAnchorId(t.index)} key={t.index}>
             <button
@@ -791,10 +952,10 @@ function Turns({
               <span className="num">#{t.index + 1}</span> · {usd(t.cost.total)} ·{" "}
               <span className="muted">{pct(shareOf(t.cost.total, sessionCost))} of session</span> ·{" "}
               <span className="muted">{tokensOf(t.tokens)}</span> · {t.apiCalls.length} calls ·{" "}
-              {shapes.get(t.index) ? (
+              {shape ? (
                 <>
-                  <span className="turnshape" title={shapes.get(t.index)?.detail}>
-                    {shapes.get(t.index)?.label}
+                  <span className="turnshape" title={shape.detail}>
+                    {shape.label}
                   </span>{" "}
                   ·{" "}
                 </>
@@ -804,6 +965,9 @@ function Turns({
                   .map(([n, c]) => `${n}:${c}`)
                   .join(" ") || "no tools"}
               </span>
+              {flags.get(t.index)?.length ? (
+                <span className="turnflags"> · {flags.get(t.index)?.join(" · ")}</span>
+              ) : null}
               <div className="turnprompt">{t.prompt.slice(0, 140) || "(no text)"}</div>
             </button>
             {onGoToTranscript && (
@@ -818,12 +982,18 @@ function Turns({
                 read in transcript →
               </button>
             )}
+            {/* The tag's reason, in text: its hover title reaches neither the
+                keyboard nor a touch screen. */}
+            {expanded && shape && <p className="muted turnwhy">{shape.detail}</p>}
             {expanded && <TurnCalls turn={t} growthByCall={growthByCall} />}
           </div>
         );
       })}
       {more}
       {growth.entries.length > 0 && <p className="muted">{CONTEXT_GROWTH_CAVEAT}</p>}
+      {(a.correctionTurns > 0 || a.interruptionTurns > 0) && (
+        <p className="muted">{CORRECTION_CAVEAT}</p>
+      )}
     </div>
   );
 }
@@ -845,7 +1015,16 @@ function TurnCalls({
           <div className="calldivider">
             <span className="muted">{call.model ?? "?"}</span>
             <span className="muted">
-              {usd(call.cost.total)} · {tokensOf(call.tokens)}
+              {usd(call.cost.total)} · {callTokens(call.tokens)}
+              {call.cacheRewrite && (
+                <span
+                  className="turnflags"
+                  title={`${count(call.cacheRewrite.tokens)} of the tokens written were already cached and had to be written again`}
+                >
+                  {" "}
+                  (rewritten)
+                </span>
+              )}
               <ContextGrowthTag entry={growthByCall.get(`${turn.index}.${ci}`)} />
             </span>
           </div>
@@ -867,7 +1046,7 @@ function TurnCalls({
  */
 function ContextGrowthTag({ entry }: { entry?: ContextGrowthEntry }) {
   if (!entry) return null;
-  const big = entry.share >= CONTEXT_GROWTH_FLAG_SHARE;
+  const big = isLargeGrowth(entry);
   return (
     <>
       {" · "}
@@ -1024,6 +1203,7 @@ function Transcript({
     // The button is far above now, or gone: the keyboard goes on from here.
     kept.el.focus({ preventScroll: true });
   });
+  const focusNew = useFocusNew();
   const earlier = () => {
     const el = section.current?.querySelector<HTMLElement>(".transcript-item");
     if (el) keep.current = { el, top: el.getBoundingClientRect().top };
@@ -1081,7 +1261,13 @@ function Transcript({
       ))}
       {to < items.length && (
         <div className="loadmore">
-          <button type="button" onClick={() => setStored(showLater({ from, to }))}>
+          <button
+            type="button"
+            onClick={(event) => {
+              focusNew(event);
+              setStored(showLater({ from, to }));
+            }}
+          >
             Show more
           </button>
           <span className="muted">{count(items.length - to)} remaining</span>

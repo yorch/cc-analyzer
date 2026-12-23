@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SECTION_LABEL } from "../../src/core/session-signals.ts";
 import {
+  callDaysHref,
   evidenceHref,
   SCOPE_PARAMS,
   scopeFilters,
@@ -18,6 +19,8 @@ describe("evidence links", () => {
       idle: "75%+ idle",
       from: "2026-01-05",
       to: "2026-02-01",
+      activeFrom: "2026-01-06",
+      activeTo: "2026-01-12",
     };
     const href = evidenceHref({ kind: "sessions", signal: "retries", ...scope, top: [] });
     expect(href.startsWith("#/sessions?by=retries&")).toBe(true);
@@ -40,6 +43,21 @@ describe("evidence links", () => {
     ]);
     expect(scopeFilters({ projectId: "p" }, "~/app")).toEqual([["projectId", "~/app"]]);
     expect(scopeFilters(undefined, "")).toEqual([]);
+  });
+
+  test("a range of call days is one filter, named apart from a start-day range", () => {
+    expect(callDaysHref({ start: "2026-01-05", end: "2026-01-11" }, "p")).toBe(
+      "#/sessions?by=cost&project=p&active-from=2026-01-05&active-to=2026-01-11",
+    );
+    expect(scopeFilters({ activeFrom: "2026-01-05", activeTo: "2026-01-11" }, "")).toEqual([
+      ["activeFrom", "API calls 2026-01-05 to 2026-01-11"],
+    ]);
+    expect(scopeFilters({ activeFrom: "2026-01-05", activeTo: "2026-01-05" }, "")).toEqual([
+      ["activeFrom", "API calls on 2026-01-05"],
+    ]);
+    expect(scopeFilters({ activeTo: "2026-01-11" }, "")).toEqual([
+      ["activeTo", "API calls 2026-01-11 or earlier"],
+    ]);
   });
 
   test("every section has a page", () => {

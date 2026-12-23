@@ -232,6 +232,56 @@ describe("analyzeSession · streamed responses", () => {
   });
 });
 
+describe("analyzeSession · hostile names", () => {
+  test("a tool named like an Object member is counted, not concatenated", () => {
+    const { events } = parseSessionText(
+      [
+        {
+          type: "user",
+          uuid: "u1",
+          timestamp: "2026-01-01T00:00:00.000Z",
+          message: { role: "user", content: "go" },
+        },
+        {
+          type: "assistant",
+          uuid: "a1",
+          timestamp: "2026-01-01T00:00:05.000Z",
+          message: {
+            id: "m1",
+            role: "assistant",
+            model: "claude-opus-4-7",
+            content: ["constructor", "__proto__"].map((name, i) => ({
+              type: "tool_use",
+              id: `t${i}`,
+              name,
+              input: {},
+            })),
+            usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        },
+        {
+          type: "user",
+          uuid: "u2",
+          timestamp: "2026-01-01T00:00:06.000Z",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "t0", is_error: true, content: "no" }],
+          },
+        },
+      ]
+        .map((e) => JSON.stringify(e))
+        .join("\n"),
+    );
+    const a = analyzeSession(events, pricing);
+    expect(Object.entries(a.tools)).toEqual([
+      ["constructor", 1],
+      ["__proto__", 1],
+    ]);
+    expect(Object.entries(a.toolErrors)).toEqual([["constructor", 1]]);
+    expect(Object.values(a.turns[0]?.toolCounts ?? {})).toEqual([1, 1]);
+  });
+});
+
 describe("analyzeSession · sidechains", () => {
   test("a sidechain user prompt does not open a new turn", () => {
     const a = analyzeLines([
@@ -455,6 +505,59 @@ describe("analyzeSession · thrash detection", () => {
       result("t3", true),
     ]);
     expect(a.testFailStreak).toBe(3);
+    expect(a.testStreakEdits).toBe(2);
+    expect(a.testRetries).toBe(0);
+  });
+
+  test("only edits between the streak's own runs count", () => {
+    const edit = (id: string) => toolUse(id, "Edit", { file_path: "/p/x.ts" });
+    const a = analyzeLines([
+      prompt(),
+      edit("e1"),
+      testRun("t1"),
+      result("t1", true),
+      testRun("t2"),
+      result("t2", true),
+      testRun("t3"),
+      result("t3", true),
+      edit("e2"),
+    ]);
+    expect(a.testFailStreak).toBe(3);
+    expect(a.testStreakEdits).toBe(0);
+    // The same calls are retries too, which is what a reader is told.
+    expect([a.retries, a.testRetries]).toEqual([2, 2]);
+    expect([a.turns[0]?.retries, a.turns[0]?.testRetries]).toEqual([2, 2]);
+  });
+
+  test("an edit by a subagent counts for the main chain's streak", () => {
+    const a = analyzeLines([
+      prompt(),
+      testRun("t1"),
+      result("t1", true),
+      toolUse("e1", "Edit", { file_path: "/p/x.ts" }, { isSidechain: true, agentId: "a1" }),
+      testRun("t2"),
+      result("t2", true),
+    ]);
+    expect([a.testFailStreak, a.testStreakEdits]).toEqual([2, 1]);
+  });
+
+  test("a tool, skill or stop reason named like an Object member is counted", () => {
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      const a = analyzeLines([
+        prompt(),
+        toolUse("x1", name, { a: 1 }),
+        result("x1", true),
+        toolUse("x2", name, { a: 1 }),
+        toolUse("s1", "Skill", { skill: name }),
+      ]);
+      expect(a.tools[name]).toBe(2);
+      expect(a.toolErrors[name]).toBe(1);
+      expect(a.retriesByTool[name]).toBe(1);
+      expect(a.skills[name]).toBe(1);
+      expect(a.skillTurnCosts[name]?.turns).toBe(1);
+      expect(a.turns[0]?.toolCounts[name]).toBe(2);
+      expect(a.toolErrors.valueOf).toBeUndefined();
+    }
   });
 
   test("a new turn resets the streak (consistent with retry cursors)", () => {
