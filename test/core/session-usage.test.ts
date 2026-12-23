@@ -13,6 +13,9 @@ import { weekPeriod } from "../../src/core/digest.ts";
 import { buildWeeklyDigest } from "../../src/core/digest-signals.ts";
 import type { SessionEvent } from "../../src/core/events.ts";
 import { reindex } from "../../src/core/indexer.ts";
+import { parseSessionFile } from "../../src/core/parser.ts";
+import { bundledPricing } from "../../src/core/pricing-source.ts";
+import { sessionWhatIf } from "../../src/core/session-insights.ts";
 import {
   activityHeatmap,
   cacheSummary,
@@ -26,6 +29,7 @@ import {
   spendByMonth,
   spendByProject,
   streaks,
+  whatIfRepricing,
 } from "../../src/core/stats.ts";
 import {
   bucketSeries,
@@ -215,6 +219,35 @@ describe("spend by the day of the call", () => {
     expect(sum(daily, (d) => d.cost)).toBeCloseTo(portfolioSummary(db).cost, 9);
     expect(daily[0]?.cost).toBeCloseTo(daily[1]?.cost ?? 0, 9);
   });
+});
+
+test("one long prompt among short ones in an hour rules out a small-window model", async () => {
+  // A subagent's prompt counts, and a repeated line of the same response does not add up.
+  const long = assistantEvent({
+    uuid: "long",
+    timestamp: local(5, 10, 20),
+    isSidechain: true,
+    usage: { input_tokens: 1000, output_tokens: 5, cache_read_input_tokens: 299_000 },
+  });
+  const path = write("p1", "mixed", [
+    promptEvent("u1", local(5, 10), "go"),
+    ...Array.from({ length: 50 }, (_, i) => call(local(5, 10, 5), { id: `short${i}` })),
+    long,
+    long,
+  ]);
+  await reindex(db, { pricing });
+  const table = {
+    ...bundledPricing,
+    "claude-haiku-5-5": { ...bundledPricing["claude-haiku-5-5"], maxInputTokens: 200_000 },
+  } as typeof bundledPricing;
+  const analysis = analyzeSession((await parseSessionFile(path)).events, pricing);
+  for (const { summary } of [whatIfRepricing(db, table), sessionWhatIf(analysis, table)]) {
+    expect(summary.excluded).toEqual([
+      { model: "claude-haiku-5-5", window: 200_000, prompt: 300_000 },
+    ]);
+    expect(summary.bestModel).not.toBe("claude-haiku-5-5");
+    expect(summary.fallbackAlternatives).toBe(true);
+  }
 });
 
 describe("calls without a usable timestamp", () => {

@@ -225,6 +225,9 @@ export interface HourUsage {
   /** This hour's part of `CacheWaste`: rewrites when they happened, unread
    * writes (known only once the session is over) in proportion to its writes. */
   cacheWaste: number;
+  /** Prompt-side tokens of the largest single call here (`promptTokens`): sums
+   * and averages cannot show whether every prompt fits a context window. */
+  maxPrompt: number;
 }
 
 export interface SessionAnalysis {
@@ -1587,6 +1590,7 @@ class SessionAnalyzer {
     hour.apiCalls += 1;
     hour.tokens = addTokens(hour.tokens, tokens);
     hour.cost = addCost(hour.cost, cost);
+    hour.maxPrompt = Math.max(hour.maxPrompt, promptTokens(tokens));
     if (isSidechain) {
       hour.sidechainApiCalls += 1;
       hour.sidechainCost += cost.total;
@@ -1656,6 +1660,7 @@ class SessionAnalyzer {
         sidechainApiCalls: 0,
         sidechainCost: 0,
         cacheWaste: 0,
+        maxPrompt: 0,
         rewriteWriteCost: 0,
       };
       this.usageHours.set(key, usage);
@@ -1720,6 +1725,7 @@ class SessionAnalyzer {
         into.sidechainApiCalls += u.sidechainApiCalls;
         into.sidechainCost += u.sidechainCost;
         into.cacheWaste += u.cacheWaste;
+        into.maxPrompt = Math.max(into.maxPrompt, u.maxPrompt);
         into.rewriteWriteCost += u.rewriteWriteCost;
       }
     }

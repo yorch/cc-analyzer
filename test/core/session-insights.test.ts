@@ -105,7 +105,7 @@ describe("sessionWhatIf", () => {
     ]);
     expect(w.summary.excluded[0]?.prompt).toBeCloseTo(404_000);
     expect(whatIfNotes(w.summary).join(" ")).toContain(
-      "claude-haiku-5-5 is left out: prompts reached at least 404.0k tokens and its context window holds 200.0k.",
+      "claude-haiku-5-5 is left out: the largest prompt had 404.0k tokens and its context window holds 200.0k.",
     );
   });
 

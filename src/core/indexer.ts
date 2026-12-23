@@ -140,6 +140,8 @@ export interface SessionUsageRow {
   sidechain_calls: number;
   sidechain_cost: number;
   cache_waste: number;
+  /** Of the largest single call: a maximum, so it does not add up to anything. */
+  max_prompt: number;
 }
 
 /**
@@ -281,6 +283,7 @@ export function toUsageRows(
       sidechain_calls: u.sidechainApiCalls,
       sidechain_cost: u.sidechainCost,
       cache_waste: u.cacheWaste,
+      max_prompt: u.maxPrompt,
     }),
   );
   const start = analysis.startTime ? new Date(analysis.startTime) : undefined;
@@ -304,6 +307,7 @@ export function toUsageRows(
       sidechain_calls: 0,
       sidechain_cost: 0,
       cache_waste: 0,
+      max_prompt: 0,
     });
   }
   return rows;
@@ -409,6 +413,7 @@ const USAGE_COLUMNS: (keyof SessionUsageRow)[] = [
   "sidechain_calls",
   "sidechain_cost",
   "cache_waste",
+  "max_prompt",
 ];
 
 function insertUsageStatement(db: Database) {

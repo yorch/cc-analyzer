@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS session_usage (
   sidechain_calls INTEGER NOT NULL,
   sidechain_cost REAL NOT NULL,
   cache_waste REAL NOT NULL,
+  max_prompt INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (path, day, hour, model)
 ) WITHOUT ROWID;
 
@@ -281,6 +282,8 @@ CREATE TABLE IF NOT EXISTS reanalyze_done (
 // A session Claude Code never titled is named after its first prompt
 // (`promptTitle`) in `title`, and a session that records no directory of its own
 // (an empty transcript) takes the path and alias of the project it lies in.
+// `session_usage.max_prompt` is the prompt side of the row's largest single call,
+// which the what-if compares with a model's context window.
 export const SCHEMA_VERSION = "26";
 
 /** Set when an index written by another version was emptied; see `needsRebuild`. */

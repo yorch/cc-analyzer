@@ -1356,11 +1356,11 @@ export function whatIfRepricing(
   projectId?: string,
 ): WhatIfRepricing {
   const groups = new Map<string, CallGroup[]>();
-  for (const { model, calls, ...tokens } of scopedAll<
-    { model: string; calls: number } & TokenCounts
+  for (const { model, calls, maxPrompt, ...tokens } of scopedAll<
+    { model: string; calls: number; maxPrompt: number } & TokenCounts
   >(
     db,
-    `SELECT model, api_calls AS calls,
+    `SELECT model, api_calls AS calls, max_prompt AS maxPrompt,
         input_tokens AS inputTokens,
         output_tokens AS outputTokens,
         cache_write_5m AS cacheWrite5mTokens,
@@ -1370,7 +1370,7 @@ export function whatIfRepricing(
     projectId,
   )) {
     const list = groups.get(model) ?? [];
-    list.push({ calls, tokens });
+    list.push({ calls, tokens, maxPrompt });
     groups.set(model, list);
   }
   return repriceModelMixes(

@@ -1064,7 +1064,7 @@ export interface WhatIfExclusion {
   model: string;
   /** Its context window, in tokens. */
   window: number;
-  /** The largest prompt found; the real maximum may be higher. */
+  /** Prompt-side tokens of the largest prompt sent. */
   prompt: number;
 }
 
@@ -1079,6 +1079,9 @@ export interface WhatIfSummary {
   bestDelta: number;
   /** The models compared against: the same set on every surface. */
   models: string[];
+  /** Whether those are a fixed set rather than the models that were used. Always
+   * true since every what-if compares with `models`; kept because scripts read it. */
+  fallbackAlternatives: boolean;
   /** Those of them whose window is too small for some of the prompts sent. */
   excluded: WhatIfExclusion[];
   /** Those of them whose window size is not known, so it was not checked. */

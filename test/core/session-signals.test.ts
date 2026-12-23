@@ -284,7 +284,8 @@ describe("a range of call days", () => {
   db.run(
     `INSERT INTO session_usage SELECT path, '2026-07-06', hour, model, api_calls, input_tokens,
       output_tokens, cache_write_5m, cache_write_1h, cache_read, cost_input, cost_output,
-      5, cost_cache_read, 6, sidechain_calls, 1.5, 2 FROM session_usage WHERE path = '/s1.jsonl'`,
+      5, cost_cache_read, 6, sidechain_calls, 1.5, 2, max_prompt
+      FROM session_usage WHERE path = '/s1.jsonl'`,
   );
   db.run(
     `UPDATE sessions SET cost_total = 10, cost_cache_write = 5, sidechain_cost = 1.5,

@@ -36,6 +36,8 @@ export const WHATIF_MODELS = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-ha
 export interface CallGroup {
   calls: number;
   tokens: TokenCounts;
+  /** Prompt-side tokens of the largest call. Absent: only the average is known. */
+  maxPrompt?: number;
 }
 
 /** One model's actual usage, the input to the repricing fold. */
@@ -44,9 +46,8 @@ export interface ModelMix extends CallGroup {
   cost: number;
   /**
    * The same calls in smaller groups (one session's hour each). No single
-   * request is stored, so the average prompt of a group is the closest reading
-   * of a prompt's size there is; the finer the groups, the better it finds the
-   * long prompts. Absent: the mix is one group.
+   * request's cost is stored, so a group's average prompt picks the rates; the
+   * finer the groups, the closer. Absent: the mix is one group.
    */
   groups?: CallGroup[];
 }
@@ -76,9 +77,9 @@ const repricedCost = (m: ModelMix, pricing: ModelPricing): number =>
     0,
   );
 
-/** The largest average prompt of any group: at least one prompt was this big. */
+/** The largest prompt sent. */
 const largestPrompt = (m: ModelMix): number =>
-  groupsOf(m).reduce((max, g) => Math.max(max, promptTokens(averageCall(g))), 0);
+  groupsOf(m).reduce((max, g) => Math.max(max, g.maxPrompt ?? promptTokens(averageCall(g))), 0);
 
 /**
  * Replay each model's ACTUAL token mix at the current models' rates — the
@@ -157,6 +158,7 @@ export function repriceModelMixes(mixes: ModelMix[], pricing: PricingTable): Wha
       bestCost: bestModel === null ? 0 : bestCost,
       bestDelta: bestModel === null ? 0 : bestCost - actualCost,
       models: candidates.map((c) => c.model),
+      fallbackAlternatives: true,
       excluded: [...excluded.values()],
       unknownWindow: candidates.filter((c) => c.window === undefined).map((c) => c.model),
     },
@@ -177,7 +179,7 @@ export function sessionWhatIf(
       tokens: m.tokens,
       groups: a.usageByHour
         .filter((u) => u.model === model)
-        .map((u) => ({ calls: u.apiCalls, tokens: u.tokens })),
+        .map((u) => ({ calls: u.apiCalls, tokens: u.tokens, maxPrompt: u.maxPrompt })),
     })),
     pricing,
   );
@@ -188,7 +190,7 @@ export function whatIfExclusions(s: WhatIfSummary): string[] {
   return [
     ...s.excluded.map(
       (e) =>
-        `${e.model} is left out: prompts reached at least ${formatCount(Math.round(e.prompt))} tokens and ` +
+        `${e.model} is left out: the largest prompt had ${formatCount(Math.round(e.prompt))} tokens and ` +
         `its context window holds ${formatCount(e.window)}.`,
     ),
     ...(s.unknownWindow.length > 0

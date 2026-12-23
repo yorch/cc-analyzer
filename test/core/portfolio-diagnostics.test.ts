@@ -276,6 +276,7 @@ function signals(over: Overrides = {}): PortfolioSignals {
         bestCost: 98,
         bestDelta: -2,
         models: ["claude-sonnet-5"],
+        fallbackAlternatives: true,
         excluded: [],
         unknownWindow: [],
         ...over.whatIfSummary,

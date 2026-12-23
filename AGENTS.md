@@ -372,18 +372,18 @@ mean through the same `percentile` helper as `costDistribution`; it is a
 heuristic baseline, so keep the "continuation sessions and big opening pastes
 inflate it — read the median" caveat at every render site.
 *What-if repricing* (`whatIfRepricing()`) replays each model's actual token mix
-at other models' rates. The fold itself — alternative selection, all four
+at the current models' rates. The fold itself — alternative selection, all four
 categories, both cache-write TTLs — is `repriceModelMixes()` in the **bun-free**
 `session-insights.ts`; `whatIfRepricing()` only feeds it `modelTotals()` (the
 same accumulator `spendByModel()` uses, so the two can't disagree), and prices
 through the existing `computeCost`. The alternatives are always `WHATIF_MODELS`
 (the current model of each family), on every surface: the user's own models once
 made a session and the portfolio name different "cheapest" models. Both callers
-also pass the mix per session and hour (`ModelMix.groups`), because a group's
-average prompt is a lower bound of its largest: it decides the long-prompt tier,
-and a model whose context window it exceeds is left out (`excluded`). The bound is
-not the maximum, so say "at least", and a model with no known window is kept and
-named (`unknownWindow`). `whatIfNotes()` words both and prints beside the caveat.
+also pass the mix per session and hour (`ModelMix.groups`): a group's average
+prompt picks the long-prompt tier, and a model whose context window is smaller than
+its largest single prompt (`maxPrompt`, stored as `session_usage.max_prompt`; no sum
+or average can show it) is left out (`excluded`). A model with no known window is
+kept and named (`unknownWindow`). `whatIfNotes()` words both and prints beside the caveat.
 It is a **rate comparison only**: a different model would produce
 different tokens, and quality is not priced in — that caveat is the exported
 `WHATIF_CAVEAT` in `stats-types.ts`, mandatory wherever it renders. Both ride
@@ -394,7 +394,7 @@ at the screen boundary.
 
 **Session-scoped insights share the portfolio's folds.** `session-insights.ts`
 (bun-free) is the per-session half of the cost-optimization story:
-`sessionWhatIf(analysis.models, pricing)` runs the *same* `repriceModelMixes`
+`sessionWhatIf(analysis, pricing)` runs the *same* `repriceModelMixes`
 fold as the portfolio, and `sessionOutcomes(analysis)` derives the
 cost-per-outcome ratios (per turn / per file touched / per test run / per
 active hour — a ratio is **absent, not $0**, when its denominator is zero) with
@@ -550,7 +550,7 @@ rewrites + the *other* writes nothing read back, never both for one token.
 reads "efficient", and under `CACHE_VERDICT_MIN_WRITE_COST` ($0.50 of cache writes) the answer is
 "unrated": one short session proves nothing. `CACHE_WASTE_NOTE` calls it an estimate; keep it so.
 The analyzer also splits usage by local hour and model (`usageByHour`), after the
-claim check, into `session_usage` (schema v25). **Every** series or period figure for
+claim check, into `session_usage` (schema v25; v26 adds `max_prompt`). **Every** series or period figure for
 spend, tokens, cache, models or session counts reads it through `USAGE` in `stats.ts`,
 never `sessions.day`: its sums equal the row's totals (undated calls take the event
 before them, then the session's first dated one, then the file's mtime). A session
