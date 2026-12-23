@@ -354,15 +354,13 @@ describe("SessionDetailScreen charts mode", () => {
   });
 
   test("summary mode shows the cost-per-outcome and what-if lines", async () => {
-    // The fixture mixes two models (opus + sonnet), so sessionWhatIf has real
-    // rows to compare rather than falling back to the canonical ladder.
     const { stdin, lastFrame, unmount } = render(
       <SessionDetailScreen
         session={session}
         pricing={pricing}
         isActive
         columns={100}
-        rows={40}
+        rows={50}
         onBack={() => {}}
       />,
     );
@@ -374,6 +372,7 @@ describe("SessionDetailScreen charts mode", () => {
     expect(frame).toMatch(/per turn\s+\$/);
     expect(frame).toContain("Outcome ratios pair cost with observable work products");
     expect(frame).toContain("what-if: cheapest single model");
+    expect(frame).toContain("Compared with the current model of each family: claude-opus-5-6");
     expect(frame).toContain("What-if repricing replays the actual token mix");
     unmount();
   });

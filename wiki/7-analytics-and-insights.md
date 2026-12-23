@@ -103,7 +103,7 @@ Two cost-optimization rollups answer the questions "what do I pay before I type?
 
 `contextTax` reads the `first_prompt_tokens` column (schema `v9`) — the prompt-side tokens of a session's first main-chain API call, which approximates the fixed per-session overhead: system prompt, `CLAUDE.md`, and MCP tool schemas. It groups sessions by project and reports mean, median, and p90 through the same `percentile` helper `costDistribution` uses, ranked by median. Percentiles rather than a mean alone, because one session opened with a large paste — or a continuation session resuming from an inherited compaction summary — inflates the average while the median still shows the recurring floor. Sessions with no main-chain call carry `NULL` and are excluded entirely: the absence of a baseline is unknown, not zero. Sidechain calls never set the baseline, since subagents run in their own context windows, and neither do zero-token error stubs.
 
-`whatIfRepricing` folds `models_json` through the shared `modelTotals` accumulator, then replays each model's **actual** token mix at every other model's rates via the existing `computeCost`, so all four token categories and both cache-write TTLs are repriced rather than approximated from a headline rate. An alternative with a long-prompt tier (Haiku 5.5) is priced at the tier when the mix's average prompt crosses its threshold. Alternatives are the other models the user actually ran — the realistic comparison set — falling back to the canonical `FALLBACK_WHATIF_MODELS` ladder (one model per family, newest present in the bundled pricing snapshot) when fewer than two of their models resolve in the pricing table. Models the pricing table cannot resolve are excluded from both sides: an unresolvable id would price at $0 and read as an enormous saving. The `WhatIfRow` shape carries per-alternative `cost` and `delta` (alternative − actual, negative = saving), and the summary names the cheapest single model to have run everything on. This is strictly a **rate comparison**, and the caveat is mandatory at every render site: a different model would produce a different number of tokens, and output quality is not priced in at all.
+`whatIfRepricing` folds `models_json` through the shared `modelTotals` accumulator, then replays each model's **actual** token mix at every other model's rates via the existing `computeCost`, so all four token categories and both cache-write TTLs are repriced rather than approximated from a headline rate. The alternatives are always `WHATIF_MODELS`, the current model of each family, so a session, a project and the portfolio give the same answer. The mix is priced per session and hour: a group whose average prompt crosses an alternative's long-prompt threshold (Haiku 5.5) is priced at that tier. The largest of those averages is also a lower bound of the largest prompt sent, and an alternative whose context window is smaller is left out and listed in `excluded` with its window and that prompt; one with no known window is kept and named in `unknownWindow`. `whatIfNotes()` words both. The bound can miss a single long prompt among short ones in one hour, so it never claims that the remaining models fit. Models the pricing table cannot resolve are excluded from both sides: an unresolvable id would price at $0 and read as an enormous saving. The `WhatIfRow` shape carries per-alternative `cost` and `delta` (alternative − actual, negative = saving), and the summary names the cheapest single model to have run everything on. This is strictly a **rate comparison**, and the caveat is mandatory at every render site: a different model would produce a different number of tokens, and output quality is not priced in at all.
 
 Sources: [src/core/stats.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/stats.ts) [src/core/stats-types.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/stats-types.ts) [src/core/pricing.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/pricing.ts)
 
@@ -113,7 +113,7 @@ Every metric in this page rests on a parser reading an **undocumented** file for
 
 Version attribution is deliberately **best effort**: a session records every version it ran under (it can span an upgrade) and is attributed wholly to the newest of them, since that is the version most likely to have written the lines the parser choked on. Sessions with no recorded version count toward the summary but toward no version row. Rows are sorted newest version first (numerically, through `compareVersions`), so `byVersion[0]` is the version to judge the current parser by — which is exactly what the `parse-coverage-drop` rule reads.
 
-Surfaces: `cc-analyzer index --check` prints the portfolio line (one SQL scan, so `--check` still parses no sessions), `cc-analyzer analyze` reports the single session's counters under its report, `/api/analytics` carries the rollup as `parseCoverage`, the web Tools → Environment tab renders the per-version table next to the Claude Code versions table, and the TUI tools view's reliability panel prints the portfolio and newest-version lines — flagging "parser behind — run cc-analyzer update" on the same shared `PARSE_COVERAGE_*` thresholds the `parse-coverage-drop` rule reads.
+Surfaces: `cc-analyzer index --check` prints the portfolio line (one SQL scan, so `--check` still parses no sessions), `cc-analyzer analyze` reports the single session's counters under its report, `/api/analytics` carries the rollup as `parseCoverage`, the web Tools → Environment tab renders the per-version table next to the Claude Code versions table, and the TUI tools view's reliability panel prints the portfolio and newest-version lines — flagging "parser behind — run cc-analyzer update" on the same shared `PARSE_COVERAGE_*` thresholds the `parse-coverage-drop` rule reads. All of them print the share through `pctParsed` / `pctUnparsed` (rounded down to two digits), so they show one figure.
 
 Sources: [src/core/stats.ts](https://github.com/yorch/cc-analyzer/blob/main/src/core/stats.ts) [src/core/stats-types.ts](https://github.com/yorch/cc-analyzer/blob/main/src/core/stats-types.ts) [src/core/parser.ts](https://github.com/yorch/cc-analyzer/blob/main/src/core/parser.ts)
 
@@ -279,7 +279,10 @@ that folds every portfolio signal into a ranked `PortfolioDiagnostic[]` — the
 same `{code, severity, title, evidence, action}` shape, plus optional
 `projectId`/`projectPath` when a finding is scoped to (or points at) one
 project, and `evidenceTargets`: the sessions ranked by the signal the rule read,
-or a named section. The signals and their wording live in the Bun-free
+or a named section. A `from`/`to` scope selects sessions by start day; an
+`activeFrom`/`activeTo` scope selects by the days their API calls were made and
+counts cost, cache waste and subagent cost within them, which is what a day or week
+of spend links to. The signals and their wording live in the Bun-free
 `src/core/session-signals.ts`, the ranking in `src/core/session-signal-query.ts`. Input is a single plain-data `PortfolioSignals` object; callers
 assemble it with `assemblePortfolioSignals(db, pricing)`
 ([src/core/portfolio-signals.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/portfolio-signals.ts)),
@@ -349,7 +352,9 @@ and the top skills by turn-scoped cost. Each headline metric and each project
 carries a `DigestDelta` against the equally long period immediately before:
 `{ current, prior, absolute, share }`, where `share` is **null** when the prior
 period was empty — there is no percentage change from zero, and render sites
-print `new` instead.
+print `none the week before` instead. The project table holds the top five of
+each week, so a project that fell to nothing is there with its change, and
+`otherProjects` sums the rest: the table adds up to the headline.
 
 **Current state, not period-scoped**: the `insights` array is
 `buildPortfolioDiagnostics` over the whole indexed portfolio (see the rules table
@@ -384,7 +389,9 @@ tools, corrections and skills are stored once per session and count on its **sta
 day**. `ATTRIBUTION_NOTE` says so in every rendering. The default period is the last **complete** ISO week
 (Monday–Sunday) relative to today, because a half-finished current week would
 always read as a decline; `--week` / `?week=` selects the week containing any
-given day. A period with zero sessions is a valid digest, not an error. The
+given day. A week that is not over carries a note, and one that has not started is
+refused. A period with zero sessions is a valid digest, not an error; it names the
+newest week with sessions (`newestDay`). The
 skills and corrections numbers carry the shared `SKILL_COST_CAVEAT` and
 `CORRECTION_CAVEAT` verbatim, as everywhere else.
 

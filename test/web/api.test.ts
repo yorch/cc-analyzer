@@ -14,6 +14,7 @@ import { parseSessionTree } from "../../src/core/parser.ts";
 import { getCostBasis, setCostBasis } from "../../src/core/prefs.ts";
 import { projectIdParts } from "../../src/core/project-labels.ts";
 import { sessionExporter } from "../../src/core/session-export.ts";
+import type { SetupAudit } from "../../src/core/setup-audit.ts";
 import { sessionCostRank } from "../../src/core/stats.ts";
 import { createApi } from "../../src/web/api.ts";
 import { hostChecker } from "../../src/web/loopback.ts";
@@ -579,6 +580,14 @@ describe("web API", () => {
     });
   });
 
+  test("GET /api/audit accuses nothing while the index is empty", async () => {
+    const app = createApi(openDb(":memory:"), pricing);
+    const audit = (await (await app.request("/api/audit")).json()) as SetupAudit;
+    expect(audit.counts.skills + audit.counts.mcpServers).toBeGreaterThan(0);
+    expect(audit.findings).toEqual([]);
+    expect(audit.noSessions).toBe(true);
+  });
+
   test("GET /api/audit cross-references the installed setup with usage", async () => {
     const res = await api.request("/api/audit");
     expect(res.status).toBe(200);
@@ -643,6 +652,25 @@ describe("web API", () => {
     const other = await api.request("/api/report?week=2026-06-22");
     const otherBody = (await other.json()) as { period: { start: string } };
     expect(otherBody.period.start).toBe("2026-06-22");
+  });
+
+  test("GET /api/report refuses a week that has not started, with a sentence", async () => {
+    const res = await api.request("/api/report?week=2098-01-01");
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/^The week .* not started yet/);
+  });
+
+  test("GET /api/session-signals takes a range of call days and checks it", async () => {
+    const get = (q: string) => api.request(`/api/session-signals?signal=cost&${q}`);
+    const report = (await (
+      await api.request("/api/report?week=2026-07-03")
+    ).json()) as WeeklyDigest;
+    const list = (await (
+      await get(`active-from=${report.period.start}&active-to=${report.period.end}`)
+    ).json()) as { total: number; sessions: number; scope: unknown };
+    expect(list.total).toBeCloseTo(report.headline.cost.current, 9);
+    expect(list.sessions).toBe(report.headline.sessions.current);
+    expect((await get("active-from=soon")).status).toBe(400);
   });
 
   test("GET /api/report rejects a malformed week", async () => {

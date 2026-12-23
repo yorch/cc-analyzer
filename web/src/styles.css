@@ -1516,6 +1516,9 @@ p.muted {
 .digest-actions .seg button.active {
   color: var(--bg);
 }
+.digest-weeks {
+  margin-block: 0 10px;
+}
 .digest-contents {
   margin-top: 8px;
 }
@@ -1526,6 +1529,9 @@ p.muted {
 .digest-actions button[disabled] {
   color: var(--faint);
   cursor: progress;
+}
+.digest-weeks button[disabled] {
+  cursor: default;
 }
 .session-id-form button[disabled] {
   color: var(--faint);

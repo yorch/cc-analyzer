@@ -74,7 +74,9 @@ describe("renderSessionSummary · outcomes, what-if, and subagent bursts", () =>
           bestModel: "claude-haiku-4-5",
           bestCost: 3,
           bestDelta: -9,
-          fallbackAlternatives: true,
+          models: ["claude-haiku-4-5", "claude-sonnet-5"],
+          excluded: [{ model: "claude-sonnet-5", window: 200_000, prompt: 404_000 }],
+          unknownWindow: [],
         },
         rows: [
           {
@@ -88,6 +90,7 @@ describe("renderSessionSummary · outcomes, what-if, and subagent bursts", () =>
     });
     expect(withWhatIf).toContain("What-if repricing");
     expect(withWhatIf).toContain("cheapest single model: claude-haiku-4-5");
+    expect(withWhatIf).toContain("claude-sonnet-5 is left out: prompts reached at least 404.0k");
     expect(withWhatIf).toContain("read it as a rate comparison, not a bill");
   });
 

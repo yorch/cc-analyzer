@@ -90,6 +90,7 @@ export {
   retriesText,
   type SessionOutcomes,
   sessionOutcomes,
+  whatIfNotes,
 } from "../../src/core/session-insights.ts";
 // The signals a session list ranks by, and their wording: shared with the CLI and
 // TUI so a value reads the same wherever it is shown.

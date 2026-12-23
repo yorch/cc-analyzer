@@ -45,7 +45,12 @@ import {
   openDb,
   replaceIfDamaged,
 } from "../core/db.ts";
-import { buildDigestMarkdown, isDayString, withoutRenderAids } from "../core/digest.ts";
+import {
+  buildDigestMarkdown,
+  futureWeekError,
+  isDayString,
+  withoutRenderAids,
+} from "../core/digest.ts";
 import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import {
   findProject,
@@ -1135,7 +1140,7 @@ async function cmdAnalyzeWithClaude(
       sessionPath: path,
       analysis,
       model,
-      whatIf: sessionWhatIf(analysis.models, pricing),
+      whatIf: sessionWhatIf(analysis, pricing),
       signal: abort.signal,
     })) {
       if (event.type === "text") {
@@ -1272,7 +1277,7 @@ async function cmdAnalyze(
       color: colorEnabled(),
       // Session-scoped what-if: computed here because the renderer never
       // sees the pricing table.
-      whatIf: sessionWhatIf(analysis.models, pricing),
+      whatIf: sessionWhatIf(analysis, pricing),
     }),
   );
   // Parse coverage, not just the error count: a line kept as a tolerant
@@ -1681,6 +1686,12 @@ async function cmdReport(
     console.error(`error: invalid --week '${week}' (expected a YYYY-MM-DD day inside the week).`);
     return 2;
   }
+  const today = localDayOfMs(Date.now());
+  const future = week === undefined ? undefined : futureWeekError(week, today);
+  if (future) {
+    console.error(`error: invalid --week '${week}': ${future}`);
+    return 2;
+  }
   const db = openDb();
   let digest: ReturnType<typeof buildWeeklyDigest>;
   try {
@@ -1694,7 +1705,7 @@ async function cmdReport(
     // Cost framing is read here, at the CLI's presentation boundary — the digest
     // builder never touches the prefs file.
     const build = redact ? buildRedactedDigest : buildWeeklyDigest;
-    digest = build(db, pricing, { week, costBasis: getCostBasis() });
+    digest = build(db, pricing, { week, today, costBasis: getCostBasis() });
   } finally {
     db.close();
   }

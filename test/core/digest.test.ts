@@ -3,8 +3,10 @@ import {
   buildDigestMarkdown,
   digestDelta,
   formatDigestDelta,
+  futureWeekError,
   isDayString,
   isEmptyPeriod,
+  isPeriodInProgress,
   lastCompleteWeek,
   periodDays,
   priorPeriod,
@@ -52,6 +54,20 @@ describe("digest period resolution", () => {
     });
   });
 
+  test("a week is in progress until its Sunday is over, and in the future before its Monday", () => {
+    const inProgress = (today: string) =>
+      isPeriodInProgress({ period: weekPeriod("2026-07-06"), today });
+    expect([inProgress("2026-07-06"), inProgress("2026-07-12"), inProgress("2026-07-13")]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(futureWeekError("2026-07-12", "2026-07-06")).toBeUndefined();
+    expect(futureWeekError("2026-07-15", "2026-07-12")).toBe(
+      "the week 2026-07-13 → 2026-07-19 has not started yet (today is 2026-07-12).",
+    );
+  });
+
   test("isDayString accepts real calendar days only", () => {
     expect(isDayString("2026-07-06")).toBe(true);
     expect(isDayString("2026-02-30")).toBe(false);
@@ -78,8 +94,8 @@ describe("digest delta math", () => {
   test("renders as an amount plus a signed percentage", () => {
     expect(formatDigestDelta(digestDelta(12.4, 10.5), formatUSD)).toBe("+$1.90 (+18%)");
     expect(formatDigestDelta(digestDelta(5, 10), formatUSD)).toBe("-$5.00 (-50%)");
-    // No baseline → "new" instead of a division by zero.
-    expect(formatDigestDelta(digestDelta(3, 0), formatUSD)).toBe("+$3.00 (new)");
+    // No baseline: say so, instead of dividing by zero or calling it new.
+    expect(formatDigestDelta(digestDelta(3, 0), formatUSD)).toBe("+$3.00 (none the week before)");
     expect(formatDigestDelta(digestDelta(7, 7), (n) => String(n))).toBe("no change");
   });
 

@@ -612,6 +612,13 @@ describe("CLI dispatch & exit codes", () => {
     expect(r.stdout).toBe("");
   });
 
+  test("report refuses a week that has not started, and says why", async () => {
+    const r = await run(["report", "--week", "2098-01-01"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("has not started yet (today is ");
+    expect(r.stdout).toBe("");
+  });
+
   test("report rejects a malformed --week and refuses an empty index", async () => {
     const bad = await run(["report", "--week", "last-monday"]);
     expect(bad.code).toBe(2);

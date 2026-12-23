@@ -16,7 +16,10 @@ import {
   formatDigestDelta,
   formatUSD,
   INDEXED_COST_CAVEAT,
+  isDayString,
   isEmptyPeriod,
+  isPeriodInProgress,
+  lastCompleteWeek,
   type ModelRow,
   type MonthRow,
   type ProjectRow,
@@ -25,8 +28,11 @@ import {
   type SessionSearchResult,
   type SessionWithProject,
   type StatsResponse,
+  shiftDay,
   unpricedNote,
+  WEEK_IN_PROGRESS_NOTE,
   type WeeklyDigest,
+  weekPeriod,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
 import {
@@ -40,6 +46,7 @@ import {
 } from "../chart-hover.tsx";
 import { copyText } from "../clipboard.ts";
 import { ExportMenu } from "../ExportMenu.tsx";
+import { callDaysHref } from "../evidence-link.ts";
 import { maxOf } from "../extent.ts";
 import { count, date, duration, plural, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
@@ -506,8 +513,8 @@ const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
 };
 
 /**
- * Compact weekly digest: last complete week at a glance, plus a "copy as
- * markdown" button. The markdown is built client-side with the same bun-free
+ * Compact weekly digest: one week at a glance (the last complete one unless the
+ * reader steps to another), plus a "copy as markdown" button for that week. The markdown is built client-side with the same bun-free
  * `buildDigestMarkdown` the CLI's `report --md` uses — identical output, no
  * extra endpoint. The redacted choice copies what `report --md --redact` prints;
  * the server does the redacting. The full report lives in `cc-analyzer report`.
@@ -518,9 +525,11 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   // `insights: false` keeps first paint cheap — the card below renders no
   // finding; only the copied markdown has an insights section, and that pays
   // for the full report at click time.
-  const { data, error, loading, retry } = useAsync(
-    () => api.report(undefined, { insights: false }),
-    [costBasis],
+  const [weekParam, setWeekParam] = useHashParam<string>("week", "");
+  const week = isDayString(weekParam) ? weekParam : undefined;
+  const { data, error, loading, refreshing, retry } = useAsync(
+    (signal) => api.report(week, { insights: false }, signal),
+    [costBasis, week],
   );
   const [copied, setCopied] = useState<"idle" | "copying" | "ok" | "failed">("idle");
   // The digest payload carries no `knownLabels`; the markdown's "claude dir"
@@ -529,13 +538,11 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   // the rendered rows only, exactly as a hand-built digest does.
   const allProjects = useProjects().data;
   const [contents, setContents] = useState<(typeof DIGEST_CONTENTS)[number]>("Full");
-  // The digests to copy, each fetched once per index and cost basis and reused
-  // across clicks.
+  // The digests to copy, each fetched once per week, index and cost basis and
+  // reused across clicks.
   const epoch = useEpoch();
   const version = `${costBasis}:${epoch}`;
-  const fetched = useRef<{ version: string; Full?: WeeklyDigest; Redacted?: WeeklyDigest }>({
-    version,
-  });
+  const fetched = useRef({ version, digests: new Map<string, WeeklyDigest>() });
   // Settle back to idle so a stale "Copied" doesn't sit next to the button for
   // the rest of the session.
   useEffect(() => {
@@ -550,12 +557,29 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   const stale = data !== null && data.costBasis !== costBasis;
   if (loading) return <LoadingNotice>Loading the weekly digest…</LoadingNotice>;
   if (error)
-    return <ErrorNotice error={error} retry={retry} label="Couldn’t load the weekly digest." />;
+    return (
+      <>
+        <ErrorNotice error={error} retry={retry} label="Couldn’t load the weekly digest." />
+        {week && (
+          <button type="button" className="row-button" onClick={() => setWeekParam("")}>
+            Show the last complete week
+          </button>
+        )}
+      </>
+    );
   if (!data) return null;
   if (stale) return <LoadingNotice>Loading the weekly digest…</LoadingNotice>;
 
   const h = data.headline;
-  const topProject = data.projects[0];
+  const top = data.projects[0];
+  const inProgress = isPeriodInProgress(data);
+  // Steps from the week asked for, so quick clicks add up while one still loads.
+  const asked = weekPeriod(week ?? data.period.start);
+  const show = (day: string) => {
+    const { start } = weekPeriod(day);
+    setWeekParam(start === lastCompleteWeek(data.today).start ? "" : start);
+    setCopied("idle");
+  };
   // Same labelling rule as every other table: tag a name with its root when
   // another root holds a project of that name (judged over the whole portfolio).
   const digestLabel = shortRootLabeller(data.projects, allProjects);
@@ -570,11 +594,13 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
     setCopied("copying");
     void (async () => {
       try {
-        if (fetched.current.version !== version) fetched.current = { version };
-        const slot = fetched.current;
+        if (fetched.current.version !== version) fetched.current = { version, digests: new Map() };
+        const slots = fetched.current.digests;
+        const slot = `${data.period.start}:${contents}`;
         const digest =
-          slot[contents] ?? (await api.report(undefined, { redact: contents === "Redacted" }));
-        slot[contents] = digest;
+          slots.get(slot) ??
+          (await api.report(data.period.start, { redact: contents === "Redacted" }));
+        slots.set(slot, digest);
         // The basis was changed elsewhere since this page loaded: what gets copied
         // is current, so bring the page along.
         if (digest.costBasis !== costBasis) void checkLive("focus");
@@ -588,14 +614,39 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   };
 
   return (
-    <section>
+    <section aria-busy={refreshing}>
       <h2>Weekly digest</h2>
-      <p className="muted">
-        {data.period.start} → {data.period.end} · vs {data.prior.start} → {data.prior.end}
-      </p>
+      <div className="digest-actions digest-weeks">
+        <button type="button" onClick={() => show(shiftDay(asked.start, -7))}>
+          ← Previous week
+        </button>
+        <button
+          type="button"
+          onClick={() => show(shiftDay(asked.start, 7))}
+          disabled={asked.end >= data.today}
+        >
+          Next week →
+        </button>
+        <span className="muted" aria-live="polite">
+          {data.period.start} → {data.period.end} · vs {data.prior.start} → {data.prior.end}
+        </span>
+      </div>
+      {inProgress && <p className="muted">{WEEK_IN_PROGRESS_NOTE}</p>}
       <p className="muted">{ATTRIBUTION_NOTE}</p>
       {isEmptyPeriod(data) ? (
-        <EmptyNotice>No sessions in this period.</EmptyNotice>
+        <>
+          <EmptyNotice>No sessions in this period.</EmptyNotice>
+          {data.newestDay && (
+            <button
+              type="button"
+              className="row-button"
+              onClick={() => show(data.newestDay as string)}
+            >
+              Show the newest week with sessions ({weekPeriod(data.newestDay).start} →{" "}
+              {weekPeriod(data.newestDay).end})
+            </button>
+          )}
+        </>
       ) : (
         <div className="cards">
           <Card
@@ -611,8 +662,15 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
           <Card
             label="Top project"
             text
-            value={topProject ? digestLabel(topProject) : "—"}
-            sub={topProject ? usd(topProject.cost) : undefined}
+            value={top ? digestLabel(top) : "—"}
+            sub={
+              top && (
+                <>
+                  {usd(top.cost)} ·{" "}
+                  <a href={callDaysHref(data.period, top.projectId)}>its&nbsp;sessions&nbsp;→</a>
+                </>
+              )
+            }
           />
           <Card
             label="Corrections"
@@ -621,7 +679,16 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
           />
         </div>
       )}
-      {!isEmptyPeriod(data) && <p className="muted spark-cap">{CORRECTION_CAVEAT}</p>}
+      {!isEmptyPeriod(data) && (
+        <>
+          <p>
+            <a href={callDaysHref(data.period)}>
+              Show the {plural(h.sessions.current, "session")} of this week →
+            </a>
+          </p>
+          <p className="muted spark-cap">{CORRECTION_CAVEAT}</p>
+        </>
+      )}
       <div className="digest-actions">
         <Seg
           label="Contents of the copied digest"

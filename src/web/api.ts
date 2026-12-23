@@ -25,7 +25,13 @@ import {
 } from "../core/claude-handoff.ts";
 import type { CostBasis } from "../core/cost-framing.ts";
 import { indexErrorMessage } from "../core/db.ts";
-import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
+import {
+  futureWeekError,
+  isDayString,
+  lastCompleteWeek,
+  weekPeriod,
+  withoutRenderAids,
+} from "../core/digest.ts";
 import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
 import { exportBundle, exportName, parseFormats, zipExport } from "../core/export.ts";
@@ -414,10 +420,13 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.get("/api/session-signals", (c) => {
     const signal = c.req.query("signal");
     if (!isSessionSignal(signal)) return c.json({ error: "unknown signal" }, 400);
-    const from = c.req.query("from") || undefined;
-    const to = c.req.query("to") || undefined;
-    if ((from && !isDayString(from)) || (to && !isDayString(to))) {
-      return c.json({ error: "from and to must be YYYY-MM-DD days" }, 400);
+    // `from`/`to` pick sessions by start day, `active-from`/`active-to` by the
+    // days their API calls were made on.
+    const [from, to, activeFrom, activeTo] = ["from", "to", "active-from", "active-to"].map(
+      (name) => c.req.query(name) || undefined,
+    );
+    if ([from, to, activeFrom, activeTo].some((day) => day && !isDayString(day))) {
+      return c.json({ error: "from, to, active-from and active-to must be YYYY-MM-DD days" }, 400);
     }
     const project = c.req.query("project") || undefined;
     const p = project ? projectParam(c, project) : undefined;
@@ -429,6 +438,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       idle: c.req.query("idle") || undefined,
       from,
       to,
+      activeFrom,
+      activeTo,
     });
     return c.json({
       ...report,
@@ -523,6 +534,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json({ error: "week must be a YYYY-MM-DD day" }, 400);
     }
     const today = localDayOfMs(Date.now());
+    const future = week ? futureWeekError(week, today) : undefined;
+    if (future) return c.json({ error: future[0]?.toUpperCase() + future.slice(1) }, 400);
     const period = week ? weekPeriod(week) : lastCompleteWeek(today);
     const redact = boolParam(c, "redact");
     if (redact === undefined) return c.json({ error: "redact takes 1/true or 0/false" }, 400);
@@ -697,7 +710,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       parentMissing: parsed.parentMissing,
       ...(copies.length > 0 ? { copies } : {}),
       insights: {
-        whatIf: sessionWhatIf(analysis.models, pricing),
+        whatIf: sessionWhatIf(analysis, pricing),
         rank,
         ...(indexed
           ? {
@@ -946,7 +959,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       coverage: parsed.coverage,
       agentMeta: parsed.agentMeta,
     });
-    const whatIf = sessionWhatIf(analysis.models, pricing);
+    const whatIf = sessionWhatIf(analysis, pricing);
     c.header("Content-Type", "application/x-ndjson; charset=utf-8");
     c.header("Cache-Control", "no-store");
     return stream(c, async (s) => {

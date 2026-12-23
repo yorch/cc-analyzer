@@ -275,7 +275,9 @@ function signals(over: Overrides = {}): PortfolioSignals {
         bestModel: "claude-sonnet-5",
         bestCost: 98,
         bestDelta: -2,
-        fallbackAlternatives: false,
+        models: ["claude-sonnet-5"],
+        excluded: [],
+        unknownWindow: [],
         ...over.whatIfSummary,
       },
       rows: [],
@@ -704,7 +706,7 @@ describe("parse-coverage-drop", () => {
     const f = out.find((d) => d.code === "parse-coverage-drop");
     expect(f?.severity).toBe("warning");
     expect(f?.evidence).toContain("2.4.0");
-    expect(f?.evidence).toContain("1.0%");
+    expect(f?.evidence).toContain("1.00%");
     expect(f?.evidence).toContain("200,000");
     expect(f?.action).toContain("cc-analyzer update");
   });

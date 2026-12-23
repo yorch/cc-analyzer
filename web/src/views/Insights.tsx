@@ -23,6 +23,7 @@ import {
   type SessionCacheRow,
   WHATIF_CAVEAT,
   type WhatIfRepricing,
+  whatIfNotes,
 } from "../api.ts";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { EvidenceLinks } from "../EvidenceLinks.tsx";
@@ -289,7 +290,7 @@ function ContextTaxPanel({ tax, known }: { tax: ContextTax; known: IndexedProjec
   );
 }
 
-/** Each model's actual token mix replayed at the other models' rates. */
+/** Each model's actual token mix replayed at the current models' rates. */
 function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
   if (whatIf.rows.length === 0) return null;
   const s = whatIf.summary;
@@ -298,11 +299,7 @@ function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
       <h2 className="section-h">What-if · the same tokens at another model's rates</h2>
       <p className="muted">
         Every model's actual token mix — input, output, both cache-write TTLs, and cache-read —
-        priced at the rates of{" "}
-        {s.fallbackAlternatives
-          ? "a canonical model per family"
-          : "the other models you actually ran"}
-        .
+        priced at the rates of the current models.
         {s.bestModel && s.bestDelta < 0 && (
           <>
             {" "}
@@ -315,12 +312,7 @@ function WhatIfPanel({ whatIf }: { whatIf: WhatIfRepricing }) {
       <p className="insight-callout">
         <strong>Caveat:</strong> {WHATIF_CAVEAT}
       </p>
-      {s.fallbackAlternatives && (
-        <p className="muted">
-          You've run fewer than two priceable models, so the comparison uses a canonical model per
-          family rather than your own mix.
-        </p>
-      )}
+      <p className="muted">{whatIfNotes(s).join(" ")}</p>
       <div className="tablewrap">
         <table>
           <thead>

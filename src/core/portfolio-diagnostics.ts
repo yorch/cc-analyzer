@@ -16,7 +16,8 @@
  */
 
 import { type CostBasis, costWords, unpricedNote } from "./cost-framing.ts";
-import { formatUSD, pct } from "./format-shared.ts";
+import { formatUSD, pct, pctUnparsed } from "./format-shared.ts";
+import { whatIfExclusions } from "./session-insights.ts";
 import type { EvidenceTarget } from "./session-signals.ts";
 import type { SetupAudit } from "./setup-audit.ts";
 import type {
@@ -468,7 +469,10 @@ export function buildPortfolioDiagnostics(
         title: words.downshiftTitle,
         evidence:
           `${words.downshiftEvidence(s.bestModel, formatUSD(s.bestCost), formatUSD(s.actualCost))} — ` +
-          `${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
+          [
+            `${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
+            ...whatIfExclusions(s),
+          ].join(" "),
         action:
           "A judgment call, not a directive: this replays your actual token counts at other " +
           "rates — a different model produces different tokens, and quality is not priced in. " +
@@ -702,7 +706,7 @@ export function buildPortfolioDiagnostics(
         severity: "warning",
         title: "The newest Claude Code version's sessions don't fully parse",
         evidence:
-          `${(newest.unparsedShare * 100).toFixed(1)}% of the ${tok(newest.lines)} lines written by ` +
+          `${pctUnparsed(newest.unparsedShare)} of the ${tok(newest.lines)} lines written by ` +
           `Claude Code ${newest.version} (${plural(newest.sessions, "session")}) were not fully ` +
           `understood — ${tok(newest.parseErrors)} unreadable, ` +
           `${tok(newest.unknownEvents)} kept as unknown events.`,

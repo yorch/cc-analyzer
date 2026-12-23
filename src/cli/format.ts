@@ -20,6 +20,7 @@ export {
   pct,
   pctEstimated,
   pctFloor,
+  pctParsed,
 } from "../core/format-shared.ts";
 
 /** Token count next to a cost: "213M" or "213M +52B cache". */

@@ -2,7 +2,12 @@ import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { renderWeeklyDigest } from "../../src/cli/render.ts";
 import { openDb } from "../../src/core/db.ts";
-import { buildDigestMarkdown, isEmptyPeriod, withoutRenderAids } from "../../src/core/digest.ts";
+import {
+  buildDigestMarkdown,
+  isEmptyPeriod,
+  WEEK_IN_PROGRESS_NOTE,
+  withoutRenderAids,
+} from "../../src/core/digest.ts";
 import { buildWeeklyDigest } from "../../src/core/digest-signals.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 import { insertSession } from "../helpers/sessions.ts";
@@ -127,6 +132,60 @@ describe("buildWeeklyDigest period scoping", () => {
     expect(d.projects[1]?.delta.share).toBeNull();
   });
 
+  test("projects that fell are listed, and the table adds up to the headline", () => {
+    const project = (id: string, week: string, cost: number) =>
+      insertSession(db, { path: `${id}-${week}`, day: week, project_id: id, cost_total: cost });
+    // Seven more projects this week, one that only the week before had, and one
+    // too small in either week to be listed.
+    for (let i = 0; i < 7; i++) project(`n${i}`, "2026-07-08", 20 + i);
+    project("stopped", "2026-07-01", 40);
+    project("tiny", "2026-07-01", 0.5);
+    const d = build();
+    expect(d.projects.find((p) => p.projectId === "stopped")).toMatchObject({
+      cost: 0,
+      sessions: 0,
+      delta: { absolute: -40, share: -1 },
+    });
+    expect(d.projects.map((p) => p.projectId)).toEqual([
+      "n6",
+      "n5",
+      "n4",
+      "n3",
+      "n2",
+      "p1",
+      "stopped",
+      "tiny",
+    ]);
+    expect(d.otherProjects?.projects).toBe(3);
+    const rows = [...d.projects, d.otherProjects].flatMap((r) => (r ? [r] : []));
+    const total = (pick: (r: (typeof rows)[number]) => number) =>
+      rows.reduce((s, r) => s + pick(r), 0);
+    expect(total((r) => r.cost)).toBeCloseTo(d.headline.cost.current, 9);
+    expect(total((r) => r.delta.absolute)).toBeCloseTo(d.headline.cost.absolute, 9);
+    expect(total((r) => r.sessions)).toBe(d.headline.sessions.current);
+    expect(buildDigestMarkdown(d)).toContain("| 3 other projects | $44.00 | 3 | +$44.00 (");
+    expect(renderWeeklyDigest(d)).toContain("3 other projects");
+  });
+
+  test("an empty week names the newest one with sessions, never a later day", () => {
+    const d = build({ week: "2025-01-01" });
+    expect(d.newestDay).toBe("2026-07-13");
+    for (const text of [buildDigestMarkdown(d), renderWeeklyDigest(d)]) {
+      expect(text).toContain("The newest week with sessions is 2026-07-13 → 2026-07-19");
+      expect(text).toContain("cc-analyzer report --week 2026-07-13");
+    }
+    insertSession(db, { path: "clock", day: "2031-01-01", cost_total: 1 });
+    expect(build({ week: "2025-01-01" }).newestDay).toBe("2026-07-13");
+    expect(build().newestDay).toBeUndefined();
+  });
+
+  test("only the running week says it is in progress", () => {
+    for (const render of [buildDigestMarkdown, renderWeeklyDigest]) {
+      expect(render(build({ week: TODAY }))).toContain(WEEK_IN_PROGRESS_NOTE);
+      expect(render(build())).not.toContain(WEEK_IN_PROGRESS_NOTE);
+    }
+  });
+
   test("folds the model mix per period, carrying the prior period's cost", () => {
     const models = build().models;
     expect(models).toEqual([{ model: "claude-opus-4-7", calls: 5, cost: 12, priorCost: 10 }]);
@@ -181,7 +240,7 @@ describe("buildWeeklyDigest period scoping", () => {
     expect(d.headline.cost.current).toBe(0);
     expect(d.headline.sessions.prior).toBe(1);
     expect(d.headline.cost.prior).toBe(99);
-    expect(d.projects).toEqual([]);
+    expect(d.projects.map((p) => [p.cost, p.delta.prior])).toEqual([[0, 99]]);
     expect(d.models).toEqual([]);
     expect(d.skills).toEqual([]);
     // Insights are current-state, so they still run over the whole portfolio.

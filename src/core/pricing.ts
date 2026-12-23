@@ -243,6 +243,8 @@ export const addCost = (a: CostBreakdown, b: CostBreakdown): CostBreakdown => ({
 });
 
 export interface ResolvedPricing {
+  /** The entry of the table the price came from. */
+  key: string;
   pricing: ModelPricing;
   /** True when the table prices this very model; false when the price was
    * borrowed (another version of the family, or another provider's entry). */
@@ -408,7 +410,7 @@ export function resolveModel(table: PricingTable, modelId: string): ResolvedPric
     const fastMultiplier =
       pricing.fastMultiplier ??
       (id && DOCUMENTED_FAST_MULTIPLIERS.get(`claude-${id.family}-${id.version.join("-")}`));
-    result = { pricing, exact, ...(fastMultiplier ? { fastMultiplier } : {}) };
+    result = { key, pricing, exact, ...(fastMultiplier ? { fastMultiplier } : {}) };
   }
   index.resolved.set(modelId, result);
   return result;

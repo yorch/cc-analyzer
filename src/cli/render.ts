@@ -20,6 +20,10 @@ import {
   digestSummaryRows,
   formatDigestDelta,
   isEmptyPeriod,
+  isPeriodInProgress,
+  newestWeekHint,
+  otherProjectsLabel,
+  WEEK_IN_PROGRESS_NOTE,
   type WeeklyDigest,
 } from "../core/digest.ts";
 import type { IndexStatus } from "../core/index-status-types.ts";
@@ -37,6 +41,7 @@ import {
   outcomeRows,
   retriesText,
   sessionOutcomes,
+  whatIfNotes,
 } from "../core/session-insights.ts";
 import {
   formatSignalValue,
@@ -79,7 +84,7 @@ import {
   formatUSD,
   pct,
   pctEstimated,
-  pctFloor,
+  pctParsed,
   table,
   truncate,
 } from "./format.ts";
@@ -372,9 +377,9 @@ export function renderSessionSummary(
     );
     lines.push(
       `  cheapest single model: ${s.bestModel} at ${formatUSD(s.bestCost)} ` +
-        `(${formatSignedUSD(s.bestDelta)} vs actual` +
-        `${s.fallbackAlternatives ? ", stock alternatives" : ""})`,
+        `(${formatSignedUSD(s.bestDelta)} vs actual)`,
     );
+    for (const note of whatIfNotes(s)) lines.push(muted(note, options));
     lines.push(muted(WHATIF_CAVEAT, options));
   }
 
@@ -739,6 +744,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
   lines.push(
     muted(`${d.period.start} → ${d.period.end} · vs ${d.prior.start} → ${d.prior.end}`, options),
   );
+  if (isPeriodInProgress(d)) lines.push(WEEK_IN_PROGRESS_NOTE);
   lines.push(muted(digestPrivacyNote(d), options));
   const framingNote = costFramingNote(d.costBasis);
   if (framingNote) lines.push(muted(framingNote, options));
@@ -755,6 +761,8 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
         ),
       );
     }
+    const hint = newestWeekHint(d);
+    if (hint) lines.push(hint);
   } else {
     lines.push(
       table(
@@ -781,21 +789,36 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
         (p) => p.claudeDir,
         d.knownLabels,
       );
+      const cells = (
+        name: string,
+        row: Pick<WeeklyDigest["projects"][number], "cost" | "sessions" | "delta">,
+        root: string,
+      ): string[] => {
+        const base = [
+          formatUSD(row.cost),
+          String(row.sessions),
+          change(row.delta, formatUSD),
+          truncate(name, 44),
+        ];
+        return multiRoot ? [...base, truncate(root, 24)] : base;
+      };
+      const rows = d.projects.map((p) =>
+        cells(
+          projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
+          p,
+          rootLabel(p.claudeDir),
+        ),
+      );
+      if (d.otherProjects) {
+        rows.push(cells(otherProjectsLabel(d.otherProjects), d.otherProjects, ""));
+      }
       lines.push(`\n${section("Top projects", options)}`);
       lines.push(
         table(
           multiRoot
             ? ["cost", "sessions", "change", "project", "claude dir"]
             : ["cost", "sessions", "change", "project"],
-          d.projects.map((p) => {
-            const base = [
-              formatUSD(p.cost),
-              String(p.sessions),
-              change(p.delta, formatUSD),
-              truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 44),
-            ];
-            return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
-          }),
+          rows,
           {
             align: multiRoot
               ? ["right", "right", "right", "left", "left"]
@@ -905,7 +928,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
  */
 export function renderParseCoverageLine(c: ParseCoverageSummary): string {
   if (c.lines === 0) return "Parse coverage: no indexed lines yet.";
-  const clean = pctFloor(1 - c.unparsedShare, 2);
+  const clean = pctParsed(c.unparsedShare);
   const tail =
     c.unparsedShare >= PARSE_COVERAGE_MAX_UNPARSED_SHARE
       ? " — run `cc-analyzer update`; the session format may have moved ahead of this parser."
@@ -1205,14 +1228,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
         ),
       );
     }
-    if (w.summary.fallbackAlternatives) {
-      lines.push(
-        muted(
-          "Fewer than two priceable models used — compared against one model per family.",
-          options,
-        ),
-      );
-    }
+    for (const note of whatIfNotes(w.summary)) lines.push(muted(note, options));
     lines.push(muted(WHATIF_CAVEAT, options));
   }
 

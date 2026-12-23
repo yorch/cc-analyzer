@@ -9,6 +9,8 @@ import type {
   SessionSignal,
   SignalScope,
 } from "../../src/core/session-signals.ts";
+import { callDayLabel } from "../../src/core/session-signals.ts";
+import type { DayRange } from "../../src/core/stats-types.ts";
 
 /** Hash-query param of the sessions page per scope field. */
 export const SCOPE_PARAMS = {
@@ -18,6 +20,8 @@ export const SCOPE_PARAMS = {
   idle: "idle",
   from: "from",
   to: "to",
+  activeFrom: "active-from",
+  activeTo: "active-to",
 } as const satisfies Record<keyof SignalScope, string>;
 
 const query = (signalParam: string, signal: SessionSignal, scope: SignalScope): string => {
@@ -32,6 +36,11 @@ const query = (signalParam: string, signal: SessionSignal, scope: SignalScope): 
 /** The sessions page, ranked by `signal`. */
 export const signalHref = (signal: SessionSignal, scope: SignalScope = {}): string =>
   `#/sessions?${query("by", signal, scope)}`;
+
+/** The sessions with API calls in a range of days, by what they cost in it: the
+ *  list behind a day, week or month of spend. */
+export const callDaysHref = (range: DayRange, projectId?: string): string =>
+  signalHref("cost", { projectId, activeFrom: range.start, activeTo: range.end });
 
 /** The same list from the API. */
 export const signalUrl = (signal: SessionSignal, scope: SignalScope = {}): string =>
@@ -53,6 +62,10 @@ export function scopeFilters(
   if (scope?.idle) filters.push(["idle", scope.idle]);
   if (scope?.from) filters.push(["from", `started ${scope.from} or later`]);
   if (scope?.to) filters.push(["to", `started ${scope.to} or earlier`]);
+  // One filter for the range: half of it is not what the reader picked.
+  if (scope?.activeFrom || scope?.activeTo) {
+    filters.push([scope.activeFrom ? "activeFrom" : "activeTo", callDayLabel(scope)]);
+  }
   return filters;
 }
 
@@ -76,6 +89,8 @@ export const evidenceHref = (target: EvidenceTarget): string =>
         idle: target.idle,
         from: target.from,
         to: target.to,
+        activeFrom: target.activeFrom,
+        activeTo: target.activeTo,
       });
 
 /** DOM id of a section a link can land on. */

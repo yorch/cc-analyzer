@@ -341,7 +341,7 @@ CSV is `sessions.csv` (one row per session) + `turns.csv` (one row per turn, pro
 - **Cost per outcome**: spend divided into observable units — per turn, per file
   touched, per test run, per active hour (a ratio is absent, not $0, when its
   denominator is zero; the ratios measure activity, not value).
-- **What-if repricing** of this session's token mix at the other models' rates —
+- **What-if repricing** of this session's token mix at the current models' rates —
   a rate comparison only, with the caveat printed alongside.
 - **Subagent bursts**: per-burst sidechain spend (calls, cost, spawning turn).
   Claude Code writes each subagent's transcript beside the session, so bursts are
@@ -567,8 +567,9 @@ and the cache is disposable (delete and rebuild anytime).
 - The most expensive sessions.
 - Your **skills ranked by the cost of the turns that invoked them**.
 - **What-if model repricing** — replays each model's actual token mix (all four
-  categories, both cache-write TTLs) at the rates of the other models you ran. A
-  rate comparison only: a different model would produce different tokens, and
+  categories, both cache-write TTLs) at the rates of the current Opus, Sonnet and
+  Haiku. A model whose context window is too small for your prompts is left out,
+  and the report says so. A rate comparison only: a different model would produce different tokens, and
   quality is not priced in.
 - **Context tax** — the median/p90 tokens each project's sessions pay before you
   type anything (system prompt + CLAUDE.md + MCP tool schemas, from the first
@@ -646,7 +647,8 @@ into something you read on a schedule: one week of usage, what changed against
 the week before, and what to fix. It prints:
 
 - A headline (cost, sessions, active time, tokens) with signed deltas.
-- The week's top projects, model mix, and cache economics.
+- The top projects of both weeks, so one that fell shows too, with the rest in
+  one line; the model mix; and cache economics.
 - Reliability — tool errors, test runs, retries, thrash, corrections.
 - The skills that cost the most turn-scoped dollars.
 - A snapshot of the portfolio insights.
@@ -665,7 +667,9 @@ stay.
 
 The default period is the **last complete ISO week** (Monday–Sunday) — a
 half-finished current week would always read as a decline; `--week YYYY-MM-DD`
-reports the week containing any given day. Spend, tokens, cache figures and
+reports the week containing any given day. A week still in progress is marked as
+such, one that has not started is refused, and an empty one names the newest week
+with sessions. Spend, tokens, cache figures and
 session counts go by the **day of each API call**, here and in every burn chart,
 so a session running past midnight is split and counts as active on both days.
 Active time, turns, tools, corrections and skills go by the day the session
@@ -673,7 +677,8 @@ started (the digest says so wherever it renders). The insight snapshot is
 deliberately **not** period-scoped — it is current state across the whole
 portfolio, because one week rarely carries enough evidence to fire those
 thresholds honestly. The same digest is served at `/api/report` and summarized
-in a card on the web app's Dashboard, which can copy the identical markdown to
+in a card on the web app's Dashboard, which steps through the weeks, links to the
+sessions behind each, and can copy the identical markdown of the week shown to
 your clipboard, **Full** or **Redacted**.
 
 The index carries a schema version; when it changes (e.g. new columns for the
@@ -832,7 +837,9 @@ The UI's pages:
 - **Sessions** — every session ranked by one signal: cost, retries, failing test
   streak, redundant reads, corrections, interruptions, compactions, cache waste,
   first-call tokens, subagent cost, tool errors, estimated or unpriced cost, or
-  unread lines. Insights, Tools, and project pages link here, already filtered.
+  unread lines. Insights, Tools, and project pages link here, already filtered. So
+  do the weekly digest, the calendar, and a pinned point of a burn or model-mix
+  chart: for the days clicked, with the same total.
 - **Trends** — 30-day, peak-spend, and error-rate headlines plus burn (opens at
   the finest day/week/month granularity that still fits the chart's width, so a
   long portfolio history doesn't cram hundreds of daily points into it; the

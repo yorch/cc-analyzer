@@ -6,7 +6,7 @@ import type { PricingTable, TokenCounts } from "./pricing.ts";
 import { cacheTokens, ioTokens } from "./pricing.ts";
 import { GROUP_CLAUDE_DIR, ROW_CLAUDE_DIR, sessionRowById } from "./queries.ts";
 import { compareVersions } from "./release.ts";
-import { repriceModelMixes } from "./session-insights.ts";
+import { type CallGroup, repriceModelMixes } from "./session-insights.ts";
 import type {
   AnalyticsRollup,
   CacheSummary,
@@ -1341,10 +1341,10 @@ export function contextTax(db: Database, projectId?: string, limit = 30): Contex
 // The repricing fold itself lives bun-free in session-insights.ts, shared
 // with the per-session what-if — re-exported here so existing callers keep
 // their import site.
-export { FALLBACK_WHATIF_MODELS } from "./session-insights.ts";
+export { WHATIF_MODELS } from "./session-insights.ts";
 
 /**
- * Replay each model's ACTUAL portfolio-wide token mix at the other models'
+ * Replay each model's ACTUAL portfolio-wide token mix at the current models'
  * rates — the "should I have routed this work somewhere cheaper?" signal.
  * The fold (alternative selection, all four token categories, both cache-write
  * TTLs, the caveat contract) is `repriceModelMixes` in `session-insights.ts`,
@@ -1355,12 +1355,31 @@ export function whatIfRepricing(
   pricing: PricingTable,
   projectId?: string,
 ): WhatIfRepricing {
+  const groups = new Map<string, CallGroup[]>();
+  for (const { model, calls, ...tokens } of scopedAll<
+    { model: string; calls: number } & TokenCounts
+  >(
+    db,
+    `SELECT model, api_calls AS calls,
+        input_tokens AS inputTokens,
+        output_tokens AS outputTokens,
+        cache_write_5m AS cacheWrite5mTokens,
+        cache_write_1h AS cacheWrite1hTokens,
+        cache_read AS cacheReadTokens
+      FROM ${USAGE} WHERE model <> '' ${projectScope(projectId)}`,
+    projectId,
+  )) {
+    const list = groups.get(model) ?? [];
+    list.push({ calls, tokens });
+    groups.set(model, list);
+  }
   return repriceModelMixes(
     [...modelTotals(db, projectId).entries()].map(([model, v]) => ({
       model,
       calls: v.calls,
       cost: v.cost,
       tokens: v.tokens,
+      groups: groups.get(model),
     })),
     pricing,
   );

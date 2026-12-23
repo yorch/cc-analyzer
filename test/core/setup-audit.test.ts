@@ -94,6 +94,13 @@ describe("unused-skill", () => {
     expect(audit.findings[0]?.evidence).toContain("your ~/.claude dir");
   });
 
+  test("accuses nothing when no session is indexed", () => {
+    const inv = inventory({ skills: [user("tidy")], agents: [user("scout")] });
+    const audit = buildSetupAudit(inv, { ...usage(), anySessions: false }, TODAY);
+    expect(audit).toMatchObject({ findings: [], noSessions: true, counts: { skills: 1 } });
+    expect(buildSetupAudit(inv, { ...usage(), anySessions: true }, TODAY).findings).toHaveLength(2);
+  });
+
   test("stays quiet when the skill was invoked", () => {
     const audit = buildSetupAudit(
       inventory({ skills: [user("tidy")] }),

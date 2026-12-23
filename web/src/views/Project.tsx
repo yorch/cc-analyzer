@@ -281,7 +281,7 @@ export function Project({ id }: { id: string }) {
             <>
               {trends.daily.length > 0 && (
                 <section className="trend-panel">
-                  <BurnPanel daily={trends.daily} />
+                  <BurnPanel daily={trends.daily} projectId={id} />
                 </section>
               )}
               {trends.modelMix.length > 0 && (
@@ -290,7 +290,7 @@ export function Project({ id }: { id: string }) {
                     <h2>Model mix</h2>
                     <span className="muted">daily {words.spend} per model in this project</span>
                   </div>
-                  <ModelMix rows={trends.modelMix} />
+                  <ModelMix rows={trends.modelMix} projectId={id} />
                 </section>
               )}
 

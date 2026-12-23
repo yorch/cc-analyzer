@@ -48,6 +48,7 @@ import {
   turnFlags,
   unpricedNote,
   WHATIF_CAVEAT,
+  whatIfNotes,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
@@ -588,7 +589,9 @@ function Summary({
             cheapest single model: {whatIf.summary.bestModel} at {usd(whatIf.summary.bestCost)} (
             {formatSignedUSD(whatIf.summary.bestDelta)} vs actual {usd(whatIf.summary.actualCost)})
           </p>
-          <p className="muted">{WHATIF_CAVEAT}</p>
+          <p className="muted">
+            {whatIfNotes(whatIf.summary).join(" ")} {WHATIF_CAVEAT}
+          </p>
         </section>
       )}
       {/* Detailed tools & skills breakdown — session-level, with error rates and turn-scoped cost */}

@@ -43,6 +43,15 @@ describe("formatUSD", () => {
     expect(formatUSD(0)).toBe("$0.00");
   });
 
+  test("the same dollars summed in another order print the same cents", () => {
+    // Both are $56.925; plain rounding put one at .92 and the other at .93.
+    expect(formatUSD(56.925000000000004)).toBe("$56.93");
+    expect(formatUSD(56.92499999999999)).toBe("$56.93");
+    expect(formatUSD(-56.92499999999999)).toBe("-$56.93");
+    expect(formatUSD(0.009999999999999998)).toBe("$0.01");
+    expect(formatUSD(56.924)).toBe("$56.92");
+  });
+
   test("non-finite values render as a dash", () => {
     expect(formatUSD(Number.NaN)).toBe("-");
   });
