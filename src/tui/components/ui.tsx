@@ -1,8 +1,9 @@
-import { Box, useInput, useStdout } from "ink";
+import { Box, useInput } from "ink";
 import { useMemo } from "react";
 import { fitHints, wrapText } from "../text.ts";
 import { palette, role, tint } from "../theme.ts";
 import { useLive } from "../useLive.ts";
+import { useTermSize } from "../useTermSize.ts";
 import { Text } from "./Text.tsx";
 
 /** The bottom hint bar, always exactly one line: `? help` is appended, and hints
@@ -205,10 +206,10 @@ export function HelpOverlay({
   rows?: number;
   columns?: number;
 }) {
-  const { stdout } = useStdout();
-  const termRows = rows ?? stdout?.rows ?? 24;
+  const live = useTermSize();
+  const termRows = rows ?? live.rows;
   const size = Math.max(3, termRows - HELP_CHROME_ROWS);
-  const termColumns = columns ?? stdout?.columns ?? 80;
+  const termColumns = columns ?? live.columns;
   const lines = useMemo(() => helpLines(termColumns - HELP_CHROME_CELLS), [termColumns]);
   const maxOffset = Math.max(0, lines.length - size);
   const [offset, setOffset, readOffset] = useLive(0);
