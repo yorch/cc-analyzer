@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
+import { EmptyNotice, ErrorNotice, GoneNotice, goneFrom, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   api,
   buildContextGrowth,
@@ -55,6 +55,7 @@ import {
   whatIfNotes,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
+import { CodeText } from "../CodeText.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { ExportMenu } from "../ExportMenu.tsx";
 import { useFocusNew } from "../focus-new.ts";
@@ -203,10 +204,12 @@ export function Session({ id }: { id: string }) {
   const project = projects.data?.find((row) => row.projectId === a.projectId);
   const c = a.totals.cost;
   const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
-  const indexedNote = indexedCostNote(a.insights?.indexed, a.totals);
+  const gone = goneFrom(analysis.staleCause);
+  // Lists and totals count nothing for a session the index dropped.
+  const indexedNote = gone === "index" ? undefined : indexedCostNote(a.insights?.indexed, a.totals);
   const framing = costFramingNote(a.insights?.costBasis ?? "api");
   const unread = parseCoverageNote(a.parseCoverage);
-  const rankCard = pickRankCohort(a.insights?.rank ?? null);
+  const rankCard = gone === "index" ? undefined : pickRankCohort(a.insights?.rank ?? null);
 
   return (
     <>
@@ -233,6 +236,7 @@ export function Session({ id }: { id: string }) {
         <h1>{a.title ?? a.sessionId ?? "(untitled)"}</h1>
         <ExportMenu sessionId={id} />
       </header>
+      <GoneNotice what="session" cause={analysis.staleCause} />
       {a.parentMissing && (
         <div className="notice empty-notice" role="note">
           <strong>The main transcript of this session is gone.</strong> Only its subagent
@@ -281,7 +285,11 @@ export function Session({ id }: { id: string }) {
           <Card label="Cost rank" value={`p${rankCard.cohort.pct}`} sub={rankCard.sub} />
         )}
       </div>
-      {indexedNote && <p className="muted">{indexedNote}</p>}
+      {indexedNote && (
+        <p className="muted">
+          <CodeText text={indexedNote} />
+        </p>
+      )}
       {framing && <p className="muted">{framing}</p>}
 
       <ViewTabs
@@ -536,6 +544,8 @@ export function Summary({
   const whatIf = a.insights?.whatIf;
   const cacheWaste = cacheWasteText(a);
   const corrected = a.correctionTurns > 0 || a.interruptionTurns > 0;
+  // That finding already carries the caveat, right above.
+  const correctionFinding = diagnostics.some((d) => d.code === "correction-loop");
   return (
     <section>
       <section className="session-diagnostics" aria-labelledby="session-diagnostics-title">
@@ -549,7 +559,7 @@ export function Summary({
         )}
       </section>
       <div className="summary-grid">
-        <SummaryGroup title="Cost & Tokens">
+        <SummaryGroup title="Cost & Tokens" note={cacheWaste && CACHE_WASTE_NOTE}>
           <Row k="Cost (input/output)" v={`${usd(c.input)} / ${usd(c.output)}`} />
           <Row k="Cost (cache write/read)" v={`${usd(c.cacheWrite)} / ${usd(c.cacheRead)}`} />
           <Row k="Tokens (input/output)" v={`${count(t.inputTokens)} / ${count(t.outputTokens)}`} />
@@ -557,12 +567,16 @@ export function Summary({
             k="Tokens (cache write/read)"
             v={`${count(t.cacheWrite5mTokens + t.cacheWrite1hTokens)} / ${count(t.cacheReadTokens)}`}
           />
+          {cacheWaste && <Row k={SIGNAL_INFO["cache-waste"].name} v={cacheWaste} />}
+          {a.firstPromptTokens !== undefined && (
+            <Row k={SIGNAL_INFO["context-tax"].name} v={count(a.firstPromptTokens)} />
+          )}
           <Row
             k="Active / wall time"
             v={`${duration(a.totals.activeMs)} / ${duration(a.durationMs)}`}
           />
         </SummaryGroup>
-        <SummaryGroup title="Execution">
+        <SummaryGroup title="Execution" note={corrected && !correctionFinding && CORRECTION_CAVEAT}>
           <Row k="Models" v={Object.keys(a.models).join(", ") || "-"} />
           <Row k="Web search / fetch" v={`${a.totals.webSearches} / ${a.totals.webFetches}`} />
           <Row k="Stop reasons" v={topEntries(a.stopReasons) || "-"} />
@@ -571,10 +585,6 @@ export function Summary({
           <Row k="Tool-call churn" v={retriesText(a)} />
           {a.redundantReads > 0 && (
             <Row k="Redundant file reads" v={`${a.redundantReads} (3rd or later read of a file)`} />
-          )}
-          {cacheWaste && <Row k={SIGNAL_INFO["cache-waste"].name} v={cacheWaste} />}
-          {a.firstPromptTokens !== undefined && (
-            <Row k={SIGNAL_INFO["context-tax"].name} v={count(a.firstPromptTokens)} />
           )}
           {corrected && <Row k="Corrections" v={correctionsText(a)} />}
           <Row
@@ -598,16 +608,13 @@ export function Summary({
           <Row k="Shell commands" v={topEntries(a.bashCommands, 8) || "-"} />
         </SummaryGroup>
         {outcomes.length > 0 && (
-          <SummaryGroup title="Cost per outcome">
+          <SummaryGroup title="Cost per outcome" note={OUTCOME_CAVEAT}>
             {outcomes.map((r) => (
               <Row key={r.label} k={capitalize(r.label)} v={usd(r.cost)} />
             ))}
           </SummaryGroup>
         )}
       </div>
-      {outcomes.length > 0 && <p className="muted">{OUTCOME_CAVEAT}</p>}
-      {cacheWaste && <p className="muted">{CACHE_WASTE_NOTE}</p>}
-      {corrected && <p className="muted">{CORRECTION_CAVEAT}</p>}
       <CostliestTurns a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />
       <LargestAdditions a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />
       <Subagents bursts={a.sidechainBursts} onGoToTurn={onGoToTurn} />
@@ -803,7 +810,16 @@ function BurstTurnCell({
   );
 }
 
-function SummaryGroup({ title, children }: { title: string; children: ReactNode }) {
+/** `note`: what a reader must know about these rows, in their own box. */
+function SummaryGroup({
+  title,
+  note,
+  children,
+}: {
+  title: string;
+  note?: string | false;
+  children: ReactNode;
+}) {
   return (
     <section className="summary-group">
       <h2>{title}</h2>
@@ -812,6 +828,7 @@ function SummaryGroup({ title, children }: { title: string; children: ReactNode 
           <tbody>{children}</tbody>
         </table>
       </div>
+      {note && <p className="muted summary-note">{note}</p>}
     </section>
   );
 }

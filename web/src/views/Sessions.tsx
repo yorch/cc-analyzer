@@ -12,6 +12,7 @@ import {
   type SessionSignalsResponse,
   SIGNAL_INFO,
   type SignalSession,
+  searchable,
   signalCaveat,
   signalDetail,
   signalEmptyText,
@@ -177,11 +178,11 @@ function SignalTable({
 }) {
   const [text, setText] = useHashParam<string>("q", "");
   const projectLabel = rootLabeller<SignalSession>(data.rows, useProjects().data);
-  const q = text.trim().toLowerCase();
+  const q = searchable(text.trim());
   const filtered = q
     ? data.rows.filter(
         (s) =>
-          `${s.title ?? ""} ${s.sessionId ?? ""} ${s.ref}`.toLowerCase().includes(q) ||
+          searchable(`${s.title ?? ""} ${s.sessionId ?? ""} ${s.ref}`).includes(q) ||
           projectMatches(q, s, projectLabel(s)),
       )
     : data.rows;

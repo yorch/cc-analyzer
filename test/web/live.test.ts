@@ -97,7 +97,7 @@ describe("an open page and changes made elsewhere", () => {
     expect(live.get().costBasis).toBe("subscription");
   });
 
-  test("an unreachable server changes nothing and the next check still works", async () => {
+  test("an unreachable server changes nothing; its first answer is a change, once", async () => {
     let down = true;
     const live = createLive({
       live: async () => {
@@ -111,6 +111,9 @@ describe("an open page and changes made elsewhere", () => {
     expect(live.get()).toEqual({ costBasis: "api", status: null, epoch: 0 });
     down = false;
     await live.check(0);
-    expect(live.get().costBasis).toBe("subscription");
+    // The same index as before: only the epoch makes a page with an error ask again.
+    expect(live.get()).toMatchObject({ costBasis: "subscription", epoch: 1 });
+    await live.check(0);
+    expect(live.get().epoch).toBe(1);
   });
 });

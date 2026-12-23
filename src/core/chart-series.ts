@@ -606,7 +606,10 @@ export function turnFlags(t: TurnPoint): string[] {
   if (t.testFailures > 0) flags.push(plural(t.testFailures, "failing test", "failing tests"));
   if (t.redundantReads > 0)
     flags.push(plural(t.redundantReads, "redundant read", "redundant reads"));
-  if (t.toolErrors > 0) flags.push(plural(t.toolErrors, "tool error", "tool errors"));
+  // A failing test run is also a call that returned an error; it is named above.
+  const errors = t.toolErrors - t.testFailures;
+  const other = t.testFailures > 0 ? "other " : "";
+  if (errors > 0) flags.push(plural(errors, `${other}tool error`, `${other}tool errors`));
   return flags;
 }
 

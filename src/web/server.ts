@@ -13,11 +13,12 @@ import {
 import { inspectIndexStatus } from "../core/index-status.ts";
 import { INDEX_AGE_WARNING_MS } from "../core/index-status-types.ts";
 import type { PricingTable } from "../core/pricing.ts";
+import { watchCachedPricing } from "../core/pricing-source.ts";
 import { isIndexEmpty } from "../core/queries.ts";
 import { READ_ONLY_SCOPE } from "../core/read-only.ts";
 import { loadIndexPricing } from "../core/repricing.ts";
 import { injectSpaTelemetry, spaTelemetryConfig } from "../core/telemetry.ts";
-import { createApi } from "./api.ts";
+import { type ApiDeps, createApi } from "./api.ts";
 import { hostChecker, hostName, isLoopbackHost } from "./loopback.ts";
 import { openBrowser } from "./open-browser.ts";
 import { hasSpa, spaHtml } from "./spa.ts";
@@ -84,6 +85,7 @@ export function createApp(
     bindHost?: string;
     allowHosts?: string[];
     readOnly?: boolean;
+    newPricing?: ApiDeps["newPricing"];
   },
 ): Hono {
   const app = new Hono();
@@ -112,7 +114,11 @@ export function createApp(
 
   app.route(
     "/",
-    createApi(db, pricing, { allowWrites: opts.loopbackOnly, readOnly: opts.readOnly }),
+    createApi(db, pricing, {
+      allowWrites: opts.loopbackOnly,
+      readOnly: opts.readOnly,
+      newPricing: opts.newPricing,
+    }),
   );
 
   // Unknown API paths must fail as JSON, not fall through to the SPA HTML.
@@ -188,6 +194,7 @@ export function networkUrls(
  */
 export async function runServe(opts: ServeOptions = {}): Promise<number> {
   const db = openDb();
+  const newPricing = watchCachedPricing();
   const { table } = await loadIndexPricing(db);
   const refreshed = await refreshIndexIfNeeded(db, {
     refresh: opts.refresh,
@@ -246,6 +253,7 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
     bindHost: hostname,
     allowHosts: opts.allowHosts,
     readOnly: opts.readOnly,
+    newPricing,
   });
 
   const port = opts.port ?? 4317;

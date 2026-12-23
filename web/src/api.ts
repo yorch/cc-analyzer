@@ -30,7 +30,7 @@ import type {
   ProjectTrends,
   SessionCacheRow,
 } from "../../src/core/stats-types.ts";
-import { stripBidi } from "../../src/core/terminal-text.ts";
+import { searchable, stripBidi } from "../../src/core/terminal-text.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { ApiError, reachable } from "./api-error.ts";
 import { signalUrl } from "./evidence-link.ts";
@@ -104,6 +104,7 @@ export * from "../../src/core/stats-types.ts";
 export type { StepKind, TurnStep } from "../../src/core/steps.ts";
 export type { TranscriptItem } from "../../src/core/transcript.ts";
 export { ApiError, errorText } from "./api-error.ts";
+export { searchable };
 
 /** Listing rows as the API sends them: each carries its link-safe `ref`. */
 export type IndexedSession = IndexedSessionRow & { ref?: string };
@@ -137,7 +138,7 @@ export type SessionResponse = SessionAnalysis & {
    *  left, which is why it has a cost but no turns. */
   parentMissing?: boolean;
   insights?: SessionInsightsPayload;
-  /** Changes when the session's files do; see `api.session`. */
+  /** Changes when the session's files or the prices do; see `api.session`. */
   version?: string;
   /** Other sessions the requested id could mean; absent when it names one. */
   copies?: SessionWithProject[];
@@ -145,7 +146,7 @@ export type SessionResponse = SessionAnalysis & {
 
 export interface TranscriptData {
   items: TranscriptItem[];
-  /** The same as `SessionResponse.version`. */
+  /** Changes when the session's files do; prices do not matter to it. */
   version?: string;
 }
 

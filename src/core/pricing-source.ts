@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import bundled from "./bundled-pricing.json" with { type: "json" };
 import { pricingCachePath, pricingFailurePath } from "./paths.ts";
 import { correctPricing, type ModelPricing, type PricingTable } from "./pricing.ts";
@@ -157,6 +158,29 @@ function isRecent(at: number, windowMs: number): boolean {
 export async function loadPricing(opts: LoadPricingOptions = {}): Promise<LoadedPricing> {
   const loaded = await loadPricingSource(opts);
   return { ...loaded, table: correctPricing(loaded.table) };
+}
+
+/**
+ * For a process that outlives its price list (`serve`): each call answers the
+ * cached list when another command replaced it since, else undefined. Never goes
+ * to the network. Create it before the first `loadPricing()`, so that a list that
+ * load writes counts as new, and one it could not write never replaces the newer
+ * one in memory.
+ */
+export function watchCachedPricing(): () => Promise<PricingTable | undefined> {
+  const path = pricingCachePath();
+  const stamp = () => {
+    const s = statSync(path, { throwIfNoEntry: false });
+    return s && `${s.ino}:${s.size}:${s.mtimeMs}`;
+  };
+  let seen = stamp();
+  return async () => {
+    const now = stamp();
+    if (now === undefined || now === seen) return undefined;
+    const cached = await readCache(path);
+    seen = now;
+    return cached ? correctPricing(withBundled(cached.table)) : undefined;
+  };
 }
 
 /**

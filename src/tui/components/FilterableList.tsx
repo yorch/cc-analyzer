@@ -1,5 +1,6 @@
 import { Box, useInput } from "ink";
 import { type ReactNode, useEffect, useRef } from "react";
+import { searchable } from "../../core/terminal-text.ts";
 import { setFilterTyping } from "../inputGuard.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
 import { palette, role } from "../theme.ts";
@@ -58,8 +59,8 @@ export function FilterableList<T>({
   const size = Math.max(1, pageSize);
 
   const matching = (text: string) => {
-    const q = text.toLowerCase();
-    return q ? items.filter((i) => filterText(i).toLowerCase().includes(q)) : items;
+    const q = searchable(text);
+    return q ? items.filter((i) => searchable(filterText(i)).includes(q)) : items;
   };
   const filtered = matching(query);
   // Re-derived on every render: `items` can shrink (a stale offset would slice

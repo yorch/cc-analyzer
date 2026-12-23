@@ -1,5 +1,8 @@
+import { useEffect } from "react";
 import { projectDisplayName } from "../../src/core/project-labels.ts";
+import { announce } from "./announce.tsx";
 import { ApiError, ambiguousProjectCandidates, type IndexedProject } from "./api.ts";
+import { CodeText } from "./CodeText.tsx";
 import { PathText } from "./PathText.tsx";
 import { rootText } from "./project-label.ts";
 import { link } from "./router.ts";
@@ -34,7 +37,9 @@ export function ErrorNotice({
     return (
       <div className="notice error-notice" role="alert">
         <Label>{label}</Label>
-        <span>{error}</span>
+        <span>
+          <CodeText text={error} />
+        </span>
         <p className="muted notice-help">
           Check the link. If this is recent work, run <code>cc-analyzer index</code> and reload. You
           can also <a href={link.dashboard()}>search from the dashboard</a> or{" "}
@@ -46,10 +51,42 @@ export function ErrorNotice({
   return (
     <div className="notice error-notice" role="alert">
       <Label>{label}</Label>
-      <span>{error}</span>
+      <span>
+        <CodeText text={error} />
+      </span>
       <button type="button" onClick={retry}>
         Try Again
       </button>
+    </div>
+  );
+}
+
+/** What a page shows was deleted while it was open. The answer to its last
+ *  refresh (`AsyncState.staleCause`), or undefined for any other failure. */
+export function goneFrom(cause: unknown): "index" | "disk" | undefined {
+  if (!(cause instanceof ApiError) || cause.status !== 404) return undefined;
+  return (cause.body as { fileMissing?: unknown } | undefined)?.fileMissing ? "disk" : "index";
+}
+
+const GONE = {
+  session: "This session is no longer in the index.",
+  project: "This project has no sessions in the index any more.",
+} as const;
+
+/** Above a page that is still on screen but can no longer be loaded. `cause` is its
+ *  `AsyncState.staleCause`; for any other failure nothing shows. */
+export function GoneNotice({ what, cause }: { what: keyof typeof GONE; cause: unknown }) {
+  const from = goneFrom(cause);
+  const headline =
+    from === "disk" ? "The transcript of this session is no longer on disk." : from && GONE[what];
+  useEffect(() => {
+    if (headline) announce(headline);
+  }, [headline]);
+  if (!headline) return null;
+  return (
+    <div className="notice empty-notice" role="note">
+      <strong>{headline}</strong> You still see it as it was before. After a reload it is gone, and
+      it can no longer be exported.
     </div>
   );
 }

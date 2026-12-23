@@ -342,5 +342,6 @@ export function indexedCostNote(
     const n = totals.apiCalls - indexed.apiCalls;
     return `${lead} ${n.toLocaleString("en-US")} of its API calls ${n === 1 ? "is" : "are"} also in another transcript (a copy, or a session it shares history with), and every call counts once there.`;
   }
-  return `${lead} They use the prices from when it was indexed; \`cc-analyzer index --rebuild\` applies the current ones.`;
+  // Which side is behind cannot be seen from here, so the advice covers both.
+  return `${lead} The two were worked out with different prices. They agree after \`cc-analyzer index --rebuild\` and a restart of \`cc-analyzer serve\`.`;
 }
