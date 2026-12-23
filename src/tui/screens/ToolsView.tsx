@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { Box, useInput } from "ink";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatCount, formatUSD, pctParsed } from "../../cli/format.ts";
 import {
   PARSE_COVERAGE_MAX_UNPARSED_SHARE,
@@ -145,13 +145,13 @@ export function ToolsView({ db, columns, rows, isActive, onBack, onHints, revisi
   };
   const selected = useRef<string | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: only for newly read rows; a new sort or panel starts at the top
-  useEffect(() => {
+  useLayoutEffect(() => {
     const name = selected.current;
     if (name === undefined || name === nameAt(win.cursor)) return;
     const at = list.findIndex((_, i) => nameAt(i) === name);
     if (at >= 0) win.select(at);
   }, [rollup]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     selected.current = nameAt(win.cursor);
   });
 

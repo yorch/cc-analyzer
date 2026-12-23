@@ -29,7 +29,7 @@
   "dependencies": {
     "@plausible-analytics/tracker": "0.4.7",
     "hono": "5.0.5",
-    "ink": "7.1.1",
+    "ink": "8.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "4.6.7"
@@ -45,7 +45,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "ink-testing-library": "4.0.0",
-    "react-devtools-core": "7.0.1",
+    "react-devtools-core": "8.0.1",
     "typescript": "7.1.2",
     "vite": "8.4.5",
     "vite-plugin-singlefile": "2.3.4"

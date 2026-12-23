@@ -1,5 +1,5 @@
 import { Box, useInput } from "ink";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { hasTerms, words } from "../../core/search-words.ts";
 import { setActiveList } from "../activeList.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
@@ -95,7 +95,7 @@ export function FilterableList<T>({
   // (a reindex): follow the row, so enter opens what was selected.
   const currentKey = current === undefined ? undefined : itemKey?.(current);
   const seen = useRef({ key: currentKey, at: `${activeCursor}|${query}|${sortLabel}` });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const at = `${activeCursor}|${query}|${sortLabel}`;
     const { key } = seen.current;
     if (itemKey && key !== undefined && key !== currentKey && at === seen.current.at) {

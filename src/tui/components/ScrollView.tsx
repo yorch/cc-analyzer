@@ -1,5 +1,5 @@
 import { Box, type DOMElement, useBoxMetrics, useInput } from "ink";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { useLive } from "../useLive.ts";
 import { ScrollRange } from "./ui.tsx";
 
@@ -38,8 +38,10 @@ export function ScrollView({
   const offsetOf = (p: number | "end") => (p === "end" ? max : Math.min(p, max));
   const offset = offsetOf(pos);
 
+  // A layout effect, so before the frame is drawn: a key pressed on seeing the
+  // frame must not be undone.
   const shownKey = useRef(topKey);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (shownKey.current === topKey) return;
     shownKey.current = topKey;
     setPos(0);
@@ -52,6 +54,9 @@ export function ScrollView({
 
   useInput(
     (input, key) => {
+      // Not `max`: Ink measures content only after drawing it, so what was just
+      // added is not in there yet.
+      if (input === "G") return setPos("end");
       const page = Math.max(1, size - 1);
       const delta =
         key.downArrow || input === "j"
@@ -64,9 +69,7 @@ export function ScrollView({
                 ? -page
                 : input === "g"
                   ? -max
-                  : input === "G"
-                    ? max
-                    : 0;
+                  : 0;
       if (delta === 0) return;
       const next = Math.max(0, Math.min(offsetOf(readPos()) + delta, max));
       setPos(follow && next === max ? "end" : next);

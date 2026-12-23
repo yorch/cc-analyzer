@@ -6,17 +6,21 @@ export interface TermSize {
   rows: number;
 }
 
-/** Live terminal size, updated on resize. Falls back to 80×24 when unknown. */
+/** Ink types its stdout as any stream; only a terminal has a size. */
+function sizeOf(stdout: NodeJS.WritableStream & Partial<TermSize>): TermSize {
+  return { columns: stdout.columns ?? 80, rows: stdout.rows ?? 24 };
+}
+
+/**
+ * Live terminal size, updated on resize. Falls back to 80×24 when unknown, where
+ * Ink's own `useWindowSize` would ask the terminal this process was started from.
+ */
 export function useTermSize(): TermSize {
   const { stdout } = useStdout();
-  const [size, setSize] = useState<TermSize>({
-    columns: stdout?.columns ?? 80,
-    rows: stdout?.rows ?? 24,
-  });
+  const [size, setSize] = useState<TermSize>(() => sizeOf(stdout));
 
   useEffect(() => {
-    if (!stdout) return;
-    const onResize = () => setSize({ columns: stdout.columns ?? 80, rows: stdout.rows ?? 24 });
+    const onResize = () => setSize(sizeOf(stdout));
     stdout.on("resize", onResize);
     return () => {
       stdout.off("resize", onResize);

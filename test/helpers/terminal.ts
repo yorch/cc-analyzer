@@ -12,8 +12,10 @@ export function renderTerminal(tree: ReactNode, columns: number, rows: number) {
   const stdout = Object.assign(new EventEmitter(), {
     columns,
     rows,
-    write: (frame: string) => {
-      last = frame;
+    // On exit Ink writes "" and waits until the stream says that it is written.
+    write: (frame: string, written?: () => void) => {
+      if (frame) last = frame;
+      written?.();
       return true;
     },
   });
@@ -53,6 +55,7 @@ export function renderTerminal(tree: ReactNode, columns: number, rows: number) {
       Object.assign(stdout, { columns: nextColumns, rows: nextRows });
       stdout.emit("resize");
     },
+    rerender: app.rerender,
     unmount: app.unmount,
     waitUntilExit: app.waitUntilExit,
   };

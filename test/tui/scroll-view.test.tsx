@@ -52,4 +52,16 @@ describe("ScrollView", () => {
     await writeUntil(t.stdin, "G", t.lastFrame, "E4");
     t.unmount();
   });
+
+  test("G means the end, also of lines that were not measured yet", async () => {
+    const t = renderTerminal(view(paragraphs(3)), 40, 12);
+    await writeUntil(t.stdin, "G", t.lastFrame, "E3");
+    t.rerender(view(paragraphs(5)));
+    await waitForFrame(t.lastFrame, "E5");
+    const total = Number(/\/ (\d+)/.exec(t.lastFrame())?.[1]);
+    expect(t.lastFrame()).toContain(`${total - 6}–${total} / ${total}`);
+    t.stdin.write("k"); // still steps from there
+    await waitForFrame(t.lastFrame, `${total - 7}–${total - 1} / ${total}`);
+    t.unmount();
+  });
 });

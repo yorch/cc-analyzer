@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { Box, useInput } from "ink";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   errorRate,
   formatCount,
@@ -1206,7 +1206,7 @@ function TranscriptView({
   // what makes asking for the same turn twice jump twice (the web session view
   // uses the identical protocol).
   // biome-ignore lint/correctness/useExhaustiveDependencies: a jump happens once per request; `win` changes on every scroll and must not repeat it
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focus) return;
     const start = turnStarts.get(focus.turn);
     if (start === undefined) return;
