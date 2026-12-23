@@ -1,5 +1,95 @@
 # cc-analyzer
 
+## 0.30.0
+
+### Minor Changes
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - The web UI works better with a keyboard, a touch screen and a screen reader:
+  
+  - Chart data tables now hold everything the chart shows: the cost split, subagent share, flags, step kinds, tool errors, compactions and idle gaps. Each table names its chart, and the skill trend and the calendar have one too. The model mix table lists every day the chart draws.
+  - Calendar and heatmap cells show their value on a tap, or with the arrow keys once the chart has the focus.
+  - Trend lines can be zoomed and moved with buttons, not only by dragging.
+  - Going back returns the focus to the link or tab you left from. Arrowing through tabs adds one step to the browser history instead of one per tab.
+  - "Show more", Download and Copy no longer lose the focus, and filters announce how many rows match.
+  - Session details wrap on narrow screens, tooltips stay inside narrow charts, and a pinned timeline tooltip survives scrolling the timeline.
+  - Expanding a turn explains its cost label in text.
+  - Tables that scroll and hold no links can be reached and scrolled with the keyboard.
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - Clearer command line, and sessions you can recognize:
+  
+  - A session without a title is named after its first prompt, in every list, with joined emoji and Persian or Indic words intact. Redacted exports and digests still hide it.
+  - `sessions` shows and sorts by last activity, like the web app and TUI, not by file time. `--json` gains `lastActivity`.
+  - Projects that share an alias are one row in `projects`, and `sessions <alias>` lists them all. Two aliases inside one project directory are two rows, as in `stats`. Search finds a project by its alias in every interface.
+  - `projects` counts sessions whose main transcript is gone, and `analyze`, `doctor` and `export` open them.
+  - `doctor` lists the line numbers of damaged records.
+  - `cc-analyzer help <command>` shows one command's options. A mistyped command gets a one-line error with the likely name.
+  - After an update that changes the index, reports, lists, exports and lookups by alias say that it needs a rebuild instead of calling it empty or the name unknown. `index --check` says when there is no index yet.
+  - `index` reports sessions it kept because their files cannot be read, and what it archived first. `archive alias list` works while the archive is not connected.
+  - `serve` prints the addresses other devices can open, explains a busy port or a wrong `--host`, and its 403 page names the rejected host.
+  - `telemetry on` says when an environment variable still turns telemetry off.
+  
+  The index is rebuilt once after this update: `serve` and the TUI do it when they start, otherwise run `cc-analyzer index`.
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - A weekly digest you can walk through, and what-if answers that agree:
+  
+  - The weekly digest lists the top projects of both weeks, so a project that fell is no longer missing, and sums the others in one line. The table now adds up to the headline.
+  - The Dashboard's digest card has **Previous week** and **Next week** buttons, and **Copy as markdown** copies the week shown and says which one it copied.
+  - See the sessions behind a figure: the digest, the peak spend day, and pinned calendar days and points of the burn and model-mix charts link to the Sessions page for those days, with the same total. The API takes `active-from` and `active-to` on `/api/session-signals`.
+  - A week that is not over says so, a week that has not started is refused, and a week without sessions names the newest one that has some. A change from nothing reads "none the week before" instead of "new".
+  - What-if repricing always compares with the current Opus, Sonnet and Haiku, so sessions and the portfolio name the same cheapest model. The model you already run is never offered under another name, for example to Bedrock and Vertex users. A model whose context window is too small for the prompts you sent is left out, with the reason. In `--json`, `whatIf` gains `models`, `excluded` and `unknownWindow`.
+  - The digest no longer prints "tool calls - (- errors" when a tool is named like `constructor`.
+  - Parse coverage and small dollar amounts read the same in the CLI, the TUI and the web app.
+  - The web setup audit no longer calls everything unused while no session is indexed.
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - Exports say what they hold, never overwrite a file silently, and look right in print, on a phone and in Excel.
+  
+  - The Export menu, the TUI and the CLI now state what a full, redacted or combined export contains before or right after you make it. Redaction is unchanged, except that the ids of other sessions named by a health finding are now hidden too; the note now also names what it keeps: exact times, cost ranks and Claude Code versions.
+  - File names say what is inside. A redacted session report is `cc-analyzer-<id>-redacted.<ext>`; a full one keeps its old name. Bundles are named like `cc-analyzer-export-portfolio-redacted-2026-12-23`, with session, project or portfolio and full, redacted or both, and web downloads use the same names. If a script relies on the default folder name, pass `--out`.
+  - `analyze --out` refuses to replace an existing file. A script that rewrites the same report must add the new `--force`, which only replaces an earlier report.
+  - The HTML report prints on far fewer pages (tables with one row per API call are collapsed), repeats table headers, fits a phone without sideways scrolling, and shows one cache hit rate, the same as the charts.
+  - CSV files start with a UTF-8 byte order mark so Excel shows accents and emoji. Python readers should use `encoding="utf-8-sig"`. Dollars have at most six decimals, and new columns at the end give a turn number from 1, its start time and project (`turns.csv`) and the model names as text (`sessions.csv`).
+  - Read-only servers say in the same words everywhere that transcripts and single-session reports stay readable.
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - The web app stays current and reads correctly for both ways of paying:
+  
+  - An open page notices when the index was refreshed or the cost basis was changed on the command line, and updates every view by itself. The "new sessions" banner says what to run and where, and can be hidden.
+  - With `cost-basis subscription`, headings and labels in the web app, the TUI and `stats` say "usage" instead of "spend". The numbers are the same.
+  - Browser tabs are named after the session, project or tab they show.
+  - With very little data, cache efficiency reads "unrated" (under $0.50 of cache writes) instead of "leaky" or "efficient", a chart with one point shows it clearly, and an empty index explains what to do next.
+  - The Dashboard's first screen uses plainer words, and the estimated share appears only when something was estimated.
+  - When the server has stopped, pages say so instead of showing "Failed to fetch". Pages opened from another computer no longer call it "this machine".
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - The session page explains itself better:
+  
+  - It shows corrections, interruptions, the longest run of failing tests and redundant file reads when a session has any, on the Summary tab and on each turn, and the cache waste and first-call tokens the Sessions page ranks by.
+  - It says when lines of the session could not be read, and why the lists count a different cost for it (for example a copy whose API calls count once).
+  - Each API call tells tokens read from the cache from tokens written to it, and a new list names the calls that added the most to the context.
+  - The projection of the remaining context counts down to the level where the session was compacted automatically before, not to a full window it never reaches.
+  
+  Each note on the Summary tab stands once, beside the rows it explains. A turn names a failing test run once, not also as a tool error.
+  
+  Failing tests that were run again without an edit are no longer called an edit-test loop, and are no longer reported a second time as retries. The cache figure at the top of a session in the terminal UI is now the cache hit rate the charts show. Tools, skills and models with names like `constructor` are counted correctly, and characters that reverse text can no longer disguise a title in the terminal or the browser.
+
+### Patch Changes
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - - Closing the terminal, or ending cc-analyzer from outside, now also stops an analysis that Claude Code is running for it. Before, it went on and cost tokens unseen. A run that does not react is killed after three seconds. Started with `nohup`, cc-analyzer keeps running when the terminal closes.
+  - With `cost-basis subscription`, `analyze` and the session summary in the TUI say once that dollar figures are API-equivalent value, not a bill.
+  - An open session page no longer loads the whole session again when only the index was refreshed.
+  - New prices reach an open page without restarting `serve` or reloading, and a page that could not reach the server recovers when it is back.
+  - A session or project that leaves the index while its page is open stays readable, with a notice that it is gone.
+
+- [#160](https://github.com/yorch/cc-analyzer/pull/160) [`897f3f9`](https://github.com/yorch/cc-analyzer/commit/897f3f90939e5948f798589dcd10ae82d4dbcdfd) Thanks [@yorch](https://github.com/yorch)! - `analyze --with-claude | head` stops the Claude run when `head` is done, instead of paying for the rest and printing a stack trace. Quitting the terminal UI while Claude ignores the request to stop now says what it waits for, and ctrl-c ends the wait. A redacted report no longer lists hidden session ids as "[redacted], [redacted]".
+
+- [#158](https://github.com/yorch/cc-analyzer/pull/158) [`614b31d`](https://github.com/yorch/cc-analyzer/commit/614b31debe6e0e4bef1a908a9ec7fbab8b10a9e7) Thanks [@yorch](https://github.com/yorch)! - Terminal UI:
+  
+  - `/` now finds sessions by words from a title, project path or alias, in any order, and lists the matches; typing there narrows all of them. An exact id or path still opens directly. The web search matches the same way.
+  - A Claude run keeps going while you read other tabs (esc on its tab, leaving the session or quitting still cancels it), and the search box warns before opening another session ends it. A failed run no longer says "done", and shows what it cost, as the web app and `analyze --with-claude` do. A long error can be scrolled.
+  - Every view picks up a reindex made while the TUI is open.
+  - `NO_COLOR` is honoured, with the selection still visible.
+  - On a 62x15 terminal the portfolio list shows five projects instead of one, the export tab shows the write key and its result first, also after scrolling, and the Claude tab shows the answer.
+  - The chart legend says that flagged turns include tool errors.
+  - The key bar no longer names keys that do nothing in the current view.
+
 ## 0.29.0
 
 ### Minor Changes
