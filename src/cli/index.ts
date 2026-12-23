@@ -61,6 +61,7 @@ import {
   listSessionsIn,
   type ProjectInfo,
   type ProjectLookup,
+  type SessionInfo,
   type SessionSource,
   scanSessions,
   sessionSourceAt,
@@ -177,10 +178,11 @@ import {
 import { knownLabelPairs } from "./known-labels.ts";
 import {
   groupByAlias,
-  indexedName,
+  indexedNames,
   lastActivity,
-  nameProject,
+  listedProjects,
   readListingIndex,
+  sessionAlias,
   typeableAlias,
   typeableIds,
 } from "./listing.ts";
@@ -654,15 +656,7 @@ async function cmdProjects(json: boolean): Promise<number> {
     return 0;
   }
   const index = readListingIndex();
-  const rows = await Promise.all(
-    projects.map(async (p) => ({
-      ...p,
-      ...(await nameProject(p, index, async () => {
-        const found = await Promise.all(p.dirs.map((dir) => listSessionsIn({ ...p, dir })));
-        return found.flat();
-      })),
-    })),
-  );
+  const rows = (await Promise.all(projects.map((p) => listedProjects(p, index, roots)))).flat();
   if (json) {
     console.log(
       terminalJson(
@@ -839,17 +833,30 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   const projectId = isPathRef(ref) ? expandPath(ref) : ref;
   const index = readListingIndex();
   const projects = await listProjects(roots);
-  const aliasOf = (p: ProjectInfo) => indexedName(p, index).alias;
-  const sharing = (alias: string) => projects.filter((p) => aliasOf(p) === alias);
+  const names = new Map(projects.map((p) => [p.id, indexedNames(p, index)]));
+  const namesOf = (p: ProjectInfo) => names.get(p.id) ?? [];
+  const sharing = (alias: string) =>
+    projects.filter((p) => namesOf(p).some((n) => n.alias === alias));
   const exact = projects.find((p) => p.id === projectId);
   // An alias names every project under it, as it does in `stats`; an id or a
   // directory name only its own.
-  let members = exact
-    ? [exact]
-    : projects.filter((p) => {
-        const alias = aliasOf(p);
-        return alias !== null && (alias === ref || projectAliasId(alias) === ref);
-      });
+  const typed = exact
+    ? undefined
+    : [...names.values()]
+        .flat()
+        .find(({ alias }) => alias !== null && (alias === ref || projectAliasId(alias) === ref));
+  let members = exact ? [exact] : typed?.alias ? sharing(typed.alias) : [];
+  // One directory can hold sessions of several aliases. Then an alias or a path
+  // means its own, and an id those without one, as `projects` lists them.
+  let meant =
+    typed?.alias ??
+    (isPathRef(ref) ? (index.aliases.get(normalizeAliasPath(projectId)) ?? null) : null);
+  const divided = (p: ProjectInfo) =>
+    namesOf(p).length > 1 && namesOf(p).some((n) => n.alias === meant);
+  const aliasOf = (p: ProjectInfo) => {
+    if (divided(p)) return meant;
+    return namesOf(p).length === 1 ? (namesOf(p)[0]?.alias ?? null) : null;
+  };
   const found: ProjectLookup =
     members.length > 0 ? { status: "unknown" } : await findProject(projectId, roots);
   let candidates = found.status === "ambiguous" ? found.candidates : [];
@@ -857,20 +864,30 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   else if (members.length === 0 && candidates.length === 0) {
     // Not a directory name: maybe a recorded path that does not encode to it.
     candidates = projects.filter((p) =>
-      p.dirs.some((dir) => index.projects.get(dir)?.path === projectId),
+      p.dirs.some((dir) => index.projects.get(dir)?.some((n) => n.path === projectId)),
     );
   }
   if (members.length === 0 && candidates.length > 0) {
     const aliases = new Set(candidates.map(aliasOf));
     const [alias] = aliases;
     if (candidates.length === 1) members = candidates;
-    else if (aliases.size === 1 && alias) members = sharing(alias);
+    else if (aliases.size === 1 && alias) {
+      members = sharing(alias);
+      meant = alias;
+    }
   }
   const alias = members.length === 1 ? aliasOf(members[0] as ProjectInfo) : null;
   if (alias !== null && alias !== ref && sharing(alias).length > 1) {
     console.error(
       `note: this project is one of ${sharing(alias).length} grouped as '${singleLine(alias)}'. ` +
         `List them all with: cc-analyzer sessions ${typeableAlias(alias)}`,
+    );
+  }
+  if (members.length === 1 && meant === null && divided(members[0] as ProjectInfo)) {
+    const others = namesOf(members[0] as ProjectInfo).flatMap((n) => n.alias ?? []);
+    console.error(
+      "note: other sessions of this directory are grouped by alias. List them with:\n" +
+        others.map((a) => `  cc-analyzer sessions ${typeableAlias(a)}`).join("\n"),
     );
   }
   if (members.length === 0 && candidates.length > 0) {
@@ -887,10 +904,15 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   }
   // The deduped listing, so this agrees with `projects` and with what the index holds.
   const memberIds = new Set(members.map((p) => p.id));
-  const sessions =
+  const held =
     members.length === 1
       ? await listSessions((members[0] as ProjectInfo).id, roots)
       : (await scanSessions(roots)).sessions.filter((s) => memberIds.has(s.projectId));
+  const dividedIds = new Set(members.filter(divided).map((p) => p.id));
+  const sessions: SessionInfo[] = [];
+  for (const s of held) {
+    if (!dividedIds.has(s.projectId) || (await sessionAlias(s, index)) === meant) sessions.push(s);
+  }
   if (sessions.length === 0) {
     // Redirect only when sessions really are here and were dropped as redundant
     // to another copy of the same session (typically the archive: the live files

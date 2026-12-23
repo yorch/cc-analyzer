@@ -6,7 +6,7 @@ Clearer command line, and sessions you can recognize:
 
 - A session without a title is named after its first prompt, in every list. Redacted exports and digests still hide it.
 - `sessions` shows and sorts by last activity, like the web app and TUI, not by file time. `--json` gains `lastActivity`.
-- Projects that share an alias are one row in `projects`, and `sessions <alias>` lists them all. Search finds a project by its alias in every interface.
+- Projects that share an alias are one row in `projects`, and `sessions <alias>` lists them all. Two aliases inside one project directory are two rows, as in `stats`. Search finds a project by its alias in every interface.
 - `projects` counts sessions whose main transcript is gone, and `analyze`, `doctor` and `export` open them.
 - `doctor` lists the line numbers of damaged records.
 - `cc-analyzer help <command>` shows one command's options. A mistyped command gets a one-line error with the likely name.
