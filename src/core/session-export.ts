@@ -45,7 +45,7 @@ export function sessionExporter(
   const { analysis, parsed, redact, includeTranscript } = input;
   const options = {
     costBasis: input.costBasis,
-    whatIf: sessionWhatIf(analysis.models, input.pricing),
+    whatIf: sessionWhatIf(analysis, input.pricing),
     health: inspectSessionHealth(parsed.events, parsed.errors, parsed.coverage),
     rank: input.rank,
     redact,

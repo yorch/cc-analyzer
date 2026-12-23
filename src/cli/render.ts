@@ -25,7 +25,12 @@ import {
 import type { TokenCounts } from "../core/pricing.ts";
 import { type KnownLabel, labelProjects, projectDisplayName } from "../core/project-labels.ts";
 import { buildSessionDiagnostics } from "../core/session-diagnostics.ts";
-import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "../core/session-insights.ts";
+import {
+  OUTCOME_CAVEAT,
+  outcomeRows,
+  sessionOutcomes,
+  whatIfNotes,
+} from "../core/session-insights.ts";
 import {
   formatSignalValue,
   type SessionsEvidence,
@@ -360,9 +365,9 @@ export function renderSessionSummary(
     );
     lines.push(
       `  cheapest single model: ${s.bestModel} at ${formatUSD(s.bestCost)} ` +
-        `(${formatSignedUSD(s.bestDelta)} vs actual` +
-        `${s.fallbackAlternatives ? ", stock alternatives" : ""})`,
+        `(${formatSignedUSD(s.bestDelta)} vs actual)`,
     );
+    for (const note of whatIfNotes(s)) lines.push(muted(note, options));
     lines.push(muted(WHATIF_CAVEAT, options));
   }
 
@@ -1192,14 +1197,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
         ),
       );
     }
-    if (w.summary.fallbackAlternatives) {
-      lines.push(
-        muted(
-          "Fewer than two priceable models used — compared against one model per family.",
-          options,
-        ),
-      );
-    }
+    for (const note of whatIfNotes(w.summary)) lines.push(muted(note, options));
     lines.push(muted(WHATIF_CAVEAT, options));
   }
 

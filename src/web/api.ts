@@ -677,7 +677,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       parentMissing: parsed.parentMissing,
       ...(copies.length > 0 ? { copies } : {}),
       insights: {
-        whatIf: sessionWhatIf(analysis.models, pricing),
+        whatIf: sessionWhatIf(analysis, pricing),
         rank,
       } satisfies SessionInsightsPayload,
     });
@@ -917,7 +917,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       coverage: parsed.coverage,
       agentMeta: parsed.agentMeta,
     });
-    const whatIf = sessionWhatIf(analysis.models, pricing);
+    const whatIf = sessionWhatIf(analysis, pricing);
     c.header("Content-Type", "application/x-ndjson; charset=utf-8");
     c.header("Cache-Control", "no-store");
     return stream(c, async (s) => {

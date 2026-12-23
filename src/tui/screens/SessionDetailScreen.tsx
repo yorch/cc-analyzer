@@ -51,6 +51,7 @@ import {
   outcomeRows,
   sessionOutcomes,
   sessionWhatIf,
+  whatIfNotes,
 } from "../../core/session-insights.ts";
 import { sessionCostRank } from "../../core/stats.ts";
 import {
@@ -213,7 +214,7 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
   // Computed at the screen boundary (has `pricing`) and handed down as a prop
   // — SummaryView only sees the analysis otherwise.
   const whatIf = useMemo<WhatIfRepricing | undefined>(
-    () => (data ? sessionWhatIf(data.analysis.models, pricing) : undefined),
+    () => (data ? sessionWhatIf(data.analysis, pricing) : undefined),
     [data, pricing],
   );
 
@@ -1544,6 +1545,7 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
             <Text color={role.cost}>{formatUSD(whatIfSummary.bestCost)}</Text> (
             {formatSignedUSD(whatIfSummary.bestDelta)} vs actual)
           </Text>
+          <Text color={role.muted}>{whatIfNotes(whatIfSummary).join(" ")}</Text>
           <Text color={role.muted}>{WHATIF_CAVEAT}</Text>
         </Box>
       )}

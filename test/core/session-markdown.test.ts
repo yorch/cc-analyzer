@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { SessionAnalysis } from "../../src/core/analyze.ts";
 import { analyzeSession } from "../../src/core/analyze.ts";
 import type { SessionEvent } from "../../src/core/events.ts";
+import { bundledPricing } from "../../src/core/pricing-source.ts";
 import { inspectSessionHealth, type SessionHealthReport } from "../../src/core/session-health.ts";
 import { sessionWhatIf } from "../../src/core/session-insights.ts";
 import {
@@ -164,11 +165,10 @@ describe("buildSessionMarkdown", () => {
 
   test("what-if section included when provided", () => {
     const { analysis } = makeAnalysis();
-    const whatIf = sessionWhatIf(analysis.models, pricing);
-    if (whatIf.rows.length > 0 && whatIf.summary.bestModel) {
-      const md = buildSessionMarkdown(analysis, { whatIf });
-      expect(md).toContain("## What-if");
-    }
+    const whatIf = sessionWhatIf(analysis, bundledPricing);
+    const md = buildSessionMarkdown(analysis, { whatIf });
+    expect(md).toContain("## What-if");
+    expect(md).toContain("Compared with the current model of each family");
   });
 
   test("handles empty/orphan session gracefully", () => {

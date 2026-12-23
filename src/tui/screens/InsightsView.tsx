@@ -12,6 +12,7 @@ import { assemblePortfolioSignals } from "../../core/portfolio-signals.ts";
 import type { PricingTable } from "../../core/pricing.ts";
 import { labelProjects, projectDisplayName } from "../../core/project-labels.ts";
 import { knownProjectLabels } from "../../core/queries.ts";
+import { whatIfExclusions } from "../../core/session-insights.ts";
 import {
   type CacheMetrics,
   type ContextTaxRow,
@@ -180,7 +181,10 @@ function InsightsBody({
   // list, the what-if goes first (number and caveat together), then the
   // findings: the ranked list is what this screen is for.
   const width = shellBodyWidth(columns);
-  const caveatLines = wrapText(WHATIF_CAVEAT, width);
+  const caveatLines = wrapText(
+    [...whatIfExclusions(whatIf.summary), WHATIF_CAVEAT].join(" "),
+    width,
+  );
   const taxRows = tax.summary.sessions > 0 ? 1 : 0;
   const findingRows = shownFindings.length + (overflow > 0 ? 1 : 0);
   const listRows = pageSize - 1 - taxRows;

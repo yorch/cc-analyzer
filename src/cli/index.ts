@@ -1178,7 +1178,7 @@ async function cmdAnalyzeWithClaude(
       sessionPath: path,
       analysis,
       model,
-      whatIf: sessionWhatIf(analysis.models, pricing),
+      whatIf: sessionWhatIf(analysis, pricing),
       signal: abort.signal,
     })) {
       if (event.type === "text") {
@@ -1306,7 +1306,7 @@ async function cmdAnalyze(
       color: colorEnabled(),
       // Session-scoped what-if: computed here because the renderer never
       // sees the pricing table.
-      whatIf: sessionWhatIf(analysis.models, pricing),
+      whatIf: sessionWhatIf(analysis, pricing),
     }),
   );
   // Parse coverage, not just the error count: a line kept as a tolerant

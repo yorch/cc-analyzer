@@ -328,7 +328,7 @@ describe("user-authored config names", () => {
     expect(Object.keys(r.stopReasons).sort()).toEqual([REDACTED, "end_turn"].sort());
     expect(Object.keys(r.permissionModes).sort()).toEqual([REDACTED, "default"].sort());
     expect(r.versions).toEqual(["2.1.0", REDACTED]);
-    const whatIf = sessionWhatIf(a.models, {
+    const whatIf = sessionWhatIf(a, {
       ...pricing,
       [ARN]: pricing["claude-opus-4-7"] as never,
     });

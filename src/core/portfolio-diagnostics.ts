@@ -17,6 +17,7 @@
 
 import { type CostBasis, costWords, unpricedNote } from "./cost-framing.ts";
 import { formatUSD, pct } from "./format-shared.ts";
+import { whatIfExclusions } from "./session-insights.ts";
 import type { EvidenceTarget } from "./session-signals.ts";
 import type { SetupAudit } from "./setup-audit.ts";
 import type {
@@ -468,7 +469,10 @@ export function buildPortfolioDiagnostics(
         title: words.downshiftTitle,
         evidence:
           `${words.downshiftEvidence(s.bestModel, formatUSD(s.bestCost), formatUSD(s.actualCost))} — ` +
-          `${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
+          [
+            `${formatUSD(savings)} (${pct(savings / s.actualCost)}) lower.`,
+            ...whatIfExclusions(s),
+          ].join(" "),
         action:
           "A judgment call, not a directive: this replays your actual token counts at other " +
           "rates — a different model produces different tokens, and quality is not priced in. " +

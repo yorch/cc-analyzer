@@ -41,7 +41,7 @@ import {
 } from "./redact.ts";
 import { buildSessionDiagnostics } from "./session-diagnostics.ts";
 import type { SessionHealthReport } from "./session-health.ts";
-import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "./session-insights.ts";
+import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes, whatIfNotes } from "./session-insights.ts";
 import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
 import {
   CORRECTION_CAVEAT,
@@ -322,9 +322,10 @@ export function buildSessionMarkdown(
     out.push(
       // biome-ignore lint/style/noNonNullAssertion: guarded by whatIf.summary.bestModel check
       `Cheapest single model: **${mdText(s.bestModel!)}** at ${formatUSD(s.bestCost)} ` +
-        `(${formatSignedUSD(s.bestDelta)} vs actual ${formatUSD(s.actualCost)}` +
-        `${s.fallbackAlternatives ? ", stock alternatives" : ""}).`,
+        `(${formatSignedUSD(s.bestDelta)} vs actual ${formatUSD(s.actualCost)}).`,
     );
+    out.push("");
+    out.push(mdText(whatIfNotes(s).join(" ")));
     out.push("");
     out.push(`_${WHATIF_CAVEAT}_`);
     out.push("");

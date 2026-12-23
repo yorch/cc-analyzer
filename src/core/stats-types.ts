@@ -1038,6 +1038,15 @@ export interface WhatIfRow {
   alternatives: WhatIfAlternative[];
 }
 
+/** A model that could not have done the work: some prompts exceed its window. */
+export interface WhatIfExclusion {
+  model: string;
+  /** Its context window, in tokens. */
+  window: number;
+  /** The largest prompt found; the real maximum may be higher. */
+  prompt: number;
+}
+
 export interface WhatIfSummary {
   /** Σ actual cost over the models that could be repriced. */
   actualCost: number;
@@ -1047,9 +1056,12 @@ export interface WhatIfSummary {
   bestCost: number;
   /** bestCost − actualCost; negative means routing everything there is cheaper. */
   bestDelta: number;
-  /** True when the alternatives came from the canonical fallback ladder rather
-   * than from models the user actually ran. */
-  fallbackAlternatives: boolean;
+  /** The models compared against: the same set on every surface. */
+  models: string[];
+  /** Those of them whose window is too small for some of the prompts sent. */
+  excluded: WhatIfExclusion[];
+  /** Those of them whose window size is not known, so it was not checked. */
+  unknownWindow: string[];
 }
 
 export interface WhatIfRepricing {
