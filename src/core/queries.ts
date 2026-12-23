@@ -18,6 +18,14 @@ export const LAST_ACTIVITY_MS =
   "COALESCE(CAST(ROUND((julianday(end_time) - 2440587.5) * 86400000) AS INTEGER), mtime_ms)";
 
 /**
+ * `LAST_ACTIVITY_MS` over a group. A session without a single timestamp (an
+ * empty transcript) knows only when its file was written, so it dates the group
+ * only when nothing else can.
+ */
+const GROUP_LAST_ACTIVITY_MS = `COALESCE(
+  MAX(CASE WHEN julianday(end_time) IS NOT NULL THEN ${LAST_ACTIVITY_MS} END), MAX(mtime_ms))`;
+
+/**
  * SQL expression for the Claude root a session belongs to. For this computer's
  * archived copy of a configured root that is the live root (`project_root`), not
  * the archive directory it was read from (`claude_dir`).
@@ -87,7 +95,7 @@ export function listIndexedProjects(db: Database): IndexedProject[] {
         SUM(cost_total) AS cost,
         SUM(${IO_TOKENS}) AS ioTokens,
         SUM(${CACHE_TOKENS}) AS cacheTokens,
-        MAX(${LAST_ACTIVITY_MS}) AS lastActivityMs
+        ${GROUP_LAST_ACTIVITY_MS} AS lastActivityMs
       FROM sessions
       GROUP BY project_id
       ORDER BY lastActivityMs DESC`,
@@ -260,29 +268,31 @@ export function listAllSessions(db: Database): SessionWithProject[] {
 /** Escape LIKE wildcards so user input matches literally (used with ESCAPE '\'). */
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
-const SEARCH_WHERE =
-  "(title LIKE ? ESCAPE '\\' OR session_id LIKE ? ESCAPE '\\' OR project_path LIKE ? ESCAPE '\\')";
+/** Takes the pattern as `?1`; a project is found by its path and by its alias. */
+const SEARCH_WHERE = `(${["title", "session_id", "project_path", "project_alias"]
+  .map((column) => `${column} LIKE ?1 ESCAPE '\\'`)
+  .join(" OR ")})`;
 
 /** How many sessions `searchSessions` would match without its limit, so a
  *  capped result list can say so. `exceptPath` leaves one row out. */
 export function countSearchSessions(db: Database, q: string, exceptPath = ""): number {
   const like = `%${escapeLike(q)}%`;
   const row = db
-    .query(`SELECT COUNT(*) AS n FROM sessions WHERE ${SEARCH_WHERE} AND path <> ?`)
-    .get(like, like, like, exceptPath) as { n: number };
+    .query(`SELECT COUNT(*) AS n FROM sessions WHERE ${SEARCH_WHERE} AND path <> ?2`)
+    .get(like, exceptPath) as { n: number };
   return row.n;
 }
 
-/** Sessions across all projects matching a query on title / session id / project path. */
+/** Sessions across all projects matching a query on title / session id / project path or alias. */
 export function searchSessions(db: Database, q: string, limit = 100): SessionWithProject[] {
   const like = `%${escapeLike(q)}%`;
   const rows = db
     .query(
       `SELECT ${SESSION_COLUMNS} FROM sessions
       WHERE ${SEARCH_WHERE}
-      ORDER BY mtimeMs DESC LIMIT ?`,
+      ORDER BY mtimeMs DESC LIMIT ?2`,
     )
-    .all(like, like, like, limit) as RawSessionWithProject[];
+    .all(like, limit) as RawSessionWithProject[];
   return rows.map(toSessionWithProject);
 }
 

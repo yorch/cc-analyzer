@@ -6,6 +6,7 @@ import {
   isInterruptionEvent,
   isInterruptionMarker,
   isRealPrompt,
+  promptTitle,
   slashCommandName,
   type UserEvent,
 } from "../../src/core/events.ts";
@@ -221,5 +222,19 @@ describe("isRealPrompt · machine-written records", () => {
     expect(slashCommandName(promptType("tools:fmt"))).toBe("tools:fmt");
     expect(slashCommandName(local("deploy"))).toBe("deploy");
     expect(slashCommandName(user("run /deploy"))).toBeUndefined();
+  });
+
+  test("promptTitle names a session after a human prompt, short and clean", () => {
+    expect(promptTitle(user("  Fix the\n\n login   bug "))).toBe("Fix the login bug");
+    expect(promptTitle(local("deploy"))).toStartWith("/deploy");
+    expect(promptTitle(user("<system-reminder>be nice</system-reminder>\nFix it"))).toBe("Fix it");
+    expect(promptTitle(user("a\u001b[31mb\u202ec\u200bd"))).toBe("abcd");
+    const long = promptTitle(user("word ".repeat(100))) as string;
+    expect(long).toMatch(/word…$/);
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(promptTitle(user("😀".repeat(200)))?.isWellFormed()).toBe(true);
+    expect(promptTitle(user("[Request interrupted by user]"))).toBeUndefined();
+    expect(promptTitle(user("<bash-input>ls</bash-input>"))).toBeUndefined();
+    expect(promptTitle(user("x", { isMeta: true }))).toBeUndefined();
   });
 });

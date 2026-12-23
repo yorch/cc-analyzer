@@ -12,7 +12,7 @@ import {
   writeMachineAliases,
   writeProjectAliases,
 } from "../../src/core/project-aliases.ts";
-import { resolveIndexedProject } from "../../src/core/queries.ts";
+import { listIndexedProjects, resolveIndexedProject } from "../../src/core/queries.ts";
 import { spendByProject } from "../../src/core/stats.ts";
 import { samplePricing } from "../helpers/pricing.ts";
 
@@ -367,4 +367,38 @@ describe("scoped alias re-ingest", () => {
     expect(res.indexed).toBe(2);
     expect(res.skipped).toBe(0);
   });
+});
+
+test("a transcript with no working directory follows its project's path and alias", async () => {
+  const rootPath = join(temp, "claude");
+  const root = { path: rootPath, slug: rootSlug(rootPath), source: "default" as const };
+  const project = join(rootPath, "projects", "proj-a");
+  await mkdir(project, { recursive: true });
+  await writeFile(join(project, "empty.jsonl"), "");
+  const run = () => reindex(db, { pricing: samplePricing, roots: [root] });
+  await run(); // alone there, it has no project path to take
+  const fixture = await readFile(
+    new URL("../fixtures/sample-session.jsonl", import.meta.url),
+    "utf8",
+  );
+  await writeFile(join(project, "real.jsonl"), fixture);
+  await run();
+  const rows = () =>
+    db
+      .query("SELECT DISTINCT project_id, project_path, project_alias FROM sessions")
+      .all() as Record<string, unknown>[];
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]?.project_path).toBe("/Users/dev/proj");
+
+  // The empty file was written last, but the project was active when its last event says.
+  const [listed] = listIndexedProjects(db);
+  expect(listed?.lastActivityMs).toBeLessThan(Date.UTC(2026, 11, 1));
+
+  for (const alias of ["Shared App", "Renamed App", undefined]) {
+    await writeProjectAliases(new Map(alias ? [["/Users/dev/proj", alias]] : []), archivePath);
+    await run();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.project_alias).toBe(alias ?? null);
+    expect((await inspectIndexStatus(db, Date.now(), [root])).stale).toBe(false);
+  }
 });

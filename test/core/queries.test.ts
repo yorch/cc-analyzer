@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import {
+  countSearchSessions,
   isIndexEmpty,
   knownProjectLabels,
   listAllSessions,
@@ -174,4 +175,18 @@ test("last activity is the last event, not when the file was copied", () => {
   expect(listAllSessions(copies)[2]?.mtimeMs).toBe(1_000);
   expect(listIndexedProjects(copies)[0]?.lastActivityMs).toBe(Date.parse("2026-05-01T00:00:00Z"));
   copies.close();
+});
+
+test("search finds the sessions of an aliased project by its alias", () => {
+  const d = openDb(":memory:");
+  const insert = d.query(
+    "INSERT INTO sessions (path, claude_dir, project_id, project_alias, project_path, session_id, mtime_ms, size_bytes) VALUES (?, '/r', ?, ?, '/w/app', ?, 1, 1)",
+  );
+  insert.run("/a.jsonl", "alias~1", "Shop Web", "a");
+  insert.run("/b.jsonl", "p", null, "b");
+  expect(searchSessions(d, "shop web").map((s) => s.path)).toEqual(["/a.jsonl"]);
+  expect(countSearchSessions(d, "shop web")).toBe(1);
+  expect(countSearchSessions(d, "shop web", "/a.jsonl")).toBe(0);
+  expect(searchSessions(d, "app", 1)).toHaveLength(1);
+  d.close();
 });
