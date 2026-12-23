@@ -261,7 +261,8 @@ export function listAllSessions(db: Database): SessionWithProject[] {
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
 const SEARCH_WHERE =
-  "(title LIKE ? ESCAPE '\\' OR session_id LIKE ? ESCAPE '\\' OR project_path LIKE ? ESCAPE '\\')";
+  "(title LIKE ? ESCAPE '\\' OR session_id LIKE ? ESCAPE '\\' OR project_path LIKE ? ESCAPE '\\' " +
+  "OR project_alias LIKE ? ESCAPE '\\')";
 
 /** How many sessions `searchSessions` would match without its limit, so a
  *  capped result list can say so. `exceptPath` leaves one row out. */
@@ -269,11 +270,11 @@ export function countSearchSessions(db: Database, q: string, exceptPath = ""): n
   const like = `%${escapeLike(q)}%`;
   const row = db
     .query(`SELECT COUNT(*) AS n FROM sessions WHERE ${SEARCH_WHERE} AND path <> ?`)
-    .get(like, like, like, exceptPath) as { n: number };
+    .get(like, like, like, like, exceptPath) as { n: number };
   return row.n;
 }
 
-/** Sessions across all projects matching a query on title / session id / project path. */
+/** Sessions across all projects matching a query on title / session id / project path or alias. */
 export function searchSessions(db: Database, q: string, limit = 100): SessionWithProject[] {
   const like = `%${escapeLike(q)}%`;
   const rows = db
@@ -282,7 +283,7 @@ export function searchSessions(db: Database, q: string, limit = 100): SessionWit
       WHERE ${SEARCH_WHERE}
       ORDER BY mtimeMs DESC LIMIT ?`,
     )
-    .all(like, like, like, limit) as RawSessionWithProject[];
+    .all(like, like, like, like, limit) as RawSessionWithProject[];
   return rows.map(toSessionWithProject);
 }
 

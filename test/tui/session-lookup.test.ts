@@ -6,6 +6,7 @@ import { claudeRoots } from "../../src/core/claude-roots.ts";
 import { openDb } from "../../src/core/db.ts";
 import {
   expandHome,
+  findSessions,
   lookupSession,
   sessionIdFromPath,
   stripQuotes,
@@ -66,5 +67,19 @@ describe("lookupSession", () => {
     expect(!missing.ok && missing.reason).toBe("not-found");
     const empty = await lookupSession(db, '""');
     expect(!empty.ok && empty.reason).toBe("empty");
+  });
+});
+
+describe("findSessions", () => {
+  test("a path typed after the `/` that opened the box still opens directly", async () => {
+    const result = await findSessions(db, file.slice(1));
+    expect(result.ok && result.session.path).toBe(file);
+  });
+
+  test("a missing file keeps its own reason", async () => {
+    const result = await findSessions(db, "/nowhere/gone.jsonl");
+    expect(!result.ok && "message" in result && result.message).toBe(
+      "File not found: /nowhere/gone.jsonl",
+    );
   });
 });

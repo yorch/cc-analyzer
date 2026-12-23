@@ -3,7 +3,13 @@ import { homedir } from "node:os";
 import { listArchiveRoots } from "../core/archive.ts";
 import { claudeRoots } from "../core/claude-roots.ts";
 import { findSessionById, sessionSourceAt } from "../core/discover.ts";
-import { type IndexedSession, indexedSessionById } from "../core/queries.ts";
+import {
+  countSearchSessions,
+  type IndexedSession,
+  indexedSessionById,
+  type SessionWithProject,
+  searchSessions,
+} from "../core/queries.ts";
 
 export type SessionLookup =
   | { ok: true; session: IndexedSession }
@@ -107,4 +113,34 @@ export async function lookupSession(
     };
   }
   return { ok: false, reason: "not-found", message: `Session not found: ${ref}` };
+}
+
+export type SessionSearch =
+  | Extract<SessionLookup, { ok: true }>
+  | { ok: false; matches: SessionWithProject[]; total: number; query: string }
+  | { ok: false; message: string };
+
+/**
+ * The whole search box: an exact id or path opens directly (`lookupSession`);
+ * anything else is looked for in titles, ids, project paths and aliases.
+ */
+export async function findSessions(
+  db: Database,
+  raw: string,
+  deps: LookupDeps = {},
+): Promise<SessionSearch> {
+  const exact = await lookupSession(db, raw, deps);
+  if (exact.ok || exact.reason === "empty") return exact;
+  const query = expandHome(stripQuotes(raw), deps.home);
+  const file = query.endsWith(".jsonl");
+  // The `/` that opened the box was the first character of a typed path.
+  if (file && /[\\/]/.test(query) && !query.startsWith("/")) {
+    const rooted = await lookupSession(db, `/${query}`, deps);
+    if (rooted.ok) return rooted;
+  }
+  const matches = searchSessions(db, query);
+  if (matches.length > 0)
+    return { ok: false, matches, total: countSearchSessions(db, query), query };
+  if (file || exact.reason === "unreadable") return exact;
+  return { ok: false, message: `No session matches: ${query}` };
 }

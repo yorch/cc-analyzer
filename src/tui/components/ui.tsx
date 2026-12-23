@@ -1,7 +1,7 @@
 import { Box, useInput, useStdout } from "ink";
 import { useMemo } from "react";
 import { fitHints, wrapText } from "../text.ts";
-import { palette, role } from "../theme.ts";
+import { palette, role, tint } from "../theme.ts";
 import { useLive } from "../useLive.ts";
 import { Text } from "./Text.tsx";
 
@@ -118,7 +118,7 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
       ["→ / tab", "show the turn's steps (turns mode); ← / tab / esc go back"],
       ["o / O", "cycle turn sort / flip direction (turns mode)"],
       ["r / m", "run / switch model (claude mode)"],
-      ["esc (while running)", "cancel the Claude run (leaving the tab cancels it too)"],
+      ["esc (while running)", "cancel the Claude run (leaving the session cancels it too)"],
       ["f / r / t / w", "format / redact / transcript / write (export mode)"],
       ["↑/↓ · j/k", "move, or scroll (charts / summary / claude)"],
       ["↵ / space", "expand row (turns / transcript)"],
@@ -128,17 +128,17 @@ const HELP_SECTIONS: { title: string; keys: [string, string][] }[] = [
   {
     title: "Session search",
     keys: [
-      ["/", "open session by ID or .jsonl path"],
-      ["type", "enter ID or path"],
-      ["↵", "open session"],
-      ["esc", "cancel"],
+      ["/", "open a session by ID or path, or find one"],
+      ["type", "ID, .jsonl path, or words from a title, project or alias"],
+      ["↵", "open the exact one, or list the matches"],
+      ["esc", "back, then cancel"],
     ],
   },
   {
     title: "Session charts legend",
     keys: [
       ["▼", "context compaction"],
-      ["▲", "flagged turn (interrupted/correction/thrash)"],
+      ["▲", "flagged turn (interrupted/correction/thrash/tool error)"],
       ["braille rows", "the plotted series (context, burn, …)"],
     ],
   },
@@ -208,7 +208,7 @@ export function HelpOverlay({
   );
   const visible = lines.slice(at, at + size);
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={palette.amber} padding={1}>
+    <Box flexDirection="column" borderStyle="round" borderColor={tint(palette.amber)} padding={1}>
       <Text bold color={role.heading}>
         Keybindings
       </Text>

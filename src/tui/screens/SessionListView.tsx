@@ -61,6 +61,7 @@ export function SessionListView<T extends IndexedSession>({
           onSelect={onOpen}
           onBack={onBack}
           onHighlight={setHighlighted}
+          itemKey={(s) => s.path}
           sortLabel={sort.label}
           onCycleSort={sort.cycle}
           onReverseSort={sort.reverse}

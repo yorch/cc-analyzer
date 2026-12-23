@@ -28,7 +28,7 @@ import { ScrollView } from "../components/ScrollView.tsx";
 import { Text } from "../components/Text.tsx";
 import { shellBodyRows } from "../shell/AppShell.tsx";
 import { padCells, truncate } from "../text.ts";
-import { palette, role, selection } from "../theme.ts";
+import { palette, role, selection, tab } from "../theme.ts";
 
 type Panel = "burn" | "heatmap" | "calendar" | "models";
 type HeatMetric = "sessions" | "cost";
@@ -147,8 +147,7 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
       <Text wrap="truncate-end">
         {PANELS.map((p) => (
           <Text key={p} {...(p === panel ? selection(true) : { color: role.muted })}>
-            {" "}
-            {p}{" "}
+            {tab(p, p === panel)}
           </Text>
         ))}
         <Text color={role.muted}> tab · 1/2/3/4 · esc menu</Text>

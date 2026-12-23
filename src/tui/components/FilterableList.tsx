@@ -1,5 +1,5 @@
 import { Box, useInput } from "ink";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { setFilterTyping } from "../inputGuard.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
 import { palette, role } from "../theme.ts";
@@ -26,6 +26,8 @@ export interface FilterableListProps<T> {
   onReverseSort?: () => void;
   /** Fires with the highlighted item as the cursor/filter moves (live preview). */
   onHighlight?: (item: T | undefined) => void;
+  /** Identifies an item, so the selection stays on it when the items are read again. */
+  itemKey?: (item: T) => string;
 }
 
 /** Fits a 24-row terminal; the App passes the real budget. */
@@ -49,6 +51,7 @@ export function FilterableList<T>({
   onCycleSort,
   onReverseSort,
   onHighlight,
+  itemKey,
 }: FilterableListProps<T>) {
   const [query, setQuery, readQuery] = useLive("");
   const [win, setWin, readWin] = useLive({ cursor: 0, offset: 0 });
@@ -75,6 +78,23 @@ export function FilterableList<T>({
   useEffect(() => {
     onHighlight?.(current);
   }, [current]);
+
+  // A row that moved under an unmoved cursor means the items were read again
+  // (a reindex): follow the row, so enter opens what was selected.
+  const currentKey = current === undefined ? undefined : itemKey?.(current);
+  const seen = useRef({ key: currentKey, at: `${activeCursor}|${query}|${sortLabel}` });
+  useEffect(() => {
+    const at = `${activeCursor}|${query}|${sortLabel}`;
+    const { key } = seen.current;
+    if (itemKey && key !== undefined && key !== currentKey && at === seen.current.at) {
+      const found = filtered.findIndex((i) => itemKey(i) === key);
+      if (found >= 0) {
+        setWin({ cursor: found, offset: scrollOffset(found, activeOffset, size) });
+        return;
+      }
+    }
+    seen.current = { key: currentKey, at };
+  });
 
   // Publish "this filter holds text" so the App's global `/` and `?` shortcuts
   // stand down while the user is typing a query. Only the active list speaks:

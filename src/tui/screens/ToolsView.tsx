@@ -24,7 +24,7 @@ import { Lines, ScrollRange } from "../components/ui.tsx";
 import { keyIndex } from "../keys.ts";
 import { shellBodyRows, shellBodyWidth } from "../shell/AppShell.tsx";
 import { padCells, truncate, truncateStart, wrapText } from "../text.ts";
-import { palette, role } from "../theme.ts";
+import { palette, role, tab } from "../theme.ts";
 import { useItemWindow } from "../useItemWindow.ts";
 import { useLive } from "../useLive.ts";
 
@@ -191,8 +191,7 @@ export function ToolsView({ db, columns, rows, isActive, onBack }: Props) {
       <Text wrap="truncate-end">
         {PANELS.map((p) => (
           <Text key={p} {...(p === panel ? { color: palette.amber } : { color: role.muted })}>
-            {" "}
-            {p}{" "}
+            {tab(p, p === panel)}
           </Text>
         ))}
         <Text color={role.muted}>
