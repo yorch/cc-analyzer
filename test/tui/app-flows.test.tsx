@@ -359,7 +359,9 @@ describe("App: keys that arrive in one burst all count", () => {
 
 describe("App: session keys act on what is on screen", () => {
   test("esc leaves every tab for the turns list", async () => {
-    const t = start();
+    // Stubbed: the claude tab names its run key only where Claude Code is installed.
+    const seams = { resolve: () => "/bin/claude" };
+    const t = renderTerminal(<App db={db} pricing={pricing} claudeSeams={seams} />, 80, 24);
     await openById(t, "efront-0");
     for (const [key, shows] of [
       ["c", "context window"],
