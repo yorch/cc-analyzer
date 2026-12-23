@@ -1327,7 +1327,8 @@ stop of the iterator, and the CLI/TUI abort on SIGINT / Esc / quit. SIGTERM, SIG
 closed terminal), SIGQUIT and SIGINT can reach cc-analyzer alone, so the default spawner listens
 while a run is going on, stops the child, and raises the signal again for whoever ends the process.
 A child that ignores SIGTERM is killed after `STOP_GRACE_MS`; `stopClaudeRuns()` waits for that
-before `process.exit()`. Take the signals to listen for from `endingSignals()` (`ending-signals.ts`),
+before `process.exit()`, and a signal meanwhile kills the child at once. A closed stdout (`| head`)
+aborts the run too, and the CLI exits 141 without a word. Take the signals to listen for from `endingSignals()` (`ending-signals.ts`),
 never a literal: it leaves out what was ignored at startup (`nohup`, a script's `&`), because
 adding a listener loses the ignore even once it is removed.
 Listen before spawning (`start()`), or a signal in between leaves an orphan. SIGQUIT exits 131

@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -221,6 +229,32 @@ describe.skipIf(process.platform === "win32")("a signal during analyze --with-cl
     expect(r.code).toBe(0);
   });
 });
+
+test.skipIf(process.platform === "win32")(
+  "a reader that stops reading ends the Claude run, without an error",
+  async () => {
+    const bin = mkdtempSync(join(tmp, "pipe-"));
+    const line = JSON.stringify({
+      type: "stream_event",
+      event: { delta: { type: "text_delta", text: "word\n" } },
+    });
+    writeFileSync(
+      join(bin, "claude"),
+      `#!/bin/sh\necho $$ > '${join(bin, "pid")}'\nfor i in $(seq 100); do printf '%s\\n' '${line}'; sleep 0.05; done\n`,
+      { mode: 0o755 },
+    );
+    const r = await run(
+      ["analyze", "sess-web", "--with-claude"],
+      { PATH: `${bin}:${process.env.PATH}` },
+      { shell: `"$@" 2> '${join(bin, "stderr")}' | head -1\nexit` },
+    );
+    expect(r.stdout).toBe("word\n");
+    const stderr = readFileSync(join(bin, "stderr"), "utf8").trim();
+    expect(stderr).toMatch(/^Analyzing with Claude Code[^\n]*$/);
+    const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow();
+  },
+);
 
 test("arguments that are not understood exit 2 instead of being ignored", async () => {
   for (const args of [

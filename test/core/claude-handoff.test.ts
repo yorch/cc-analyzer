@@ -553,4 +553,28 @@ Bun.spawn = (...args) => {
       }),
     15_000,
   );
+
+  test(
+    "a signal ends that wait, and the process still exits its own way",
+    () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir, {
+          claude: stubborn,
+          before: `void file("pid").then(async () => {
+  await Bun.sleep(200);
+  const stopped = stopClaudeRuns();
+  await Bun.write("stopping", "");
+  await stopped;
+  process.exit(7);
+});`,
+        });
+        while (proc.exitCode === null && !existsSync(join(dir, "stopping"))) await Bun.sleep(10);
+        const start = performance.now();
+        proc.kill("SIGINT");
+        expect(await proc.exited).toBe(7);
+        expect(performance.now() - start).toBeLessThan(2000);
+        expect(await ends(child)).toBe(true);
+      }),
+    15_000,
+  );
 });
