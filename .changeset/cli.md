@@ -15,4 +15,4 @@ Clearer command line, and sessions you can recognize:
 - `serve` prints the addresses other devices can open, explains a busy port or a wrong `--host`, and its 403 page names the rejected host.
 - `telemetry on` says when an environment variable still turns telemetry off.
 
-The first `cc-analyzer index` after this update rebuilds the index once.
+The index is rebuilt once after this update: `serve` and the TUI do it when they start, otherwise run `cc-analyzer index`.

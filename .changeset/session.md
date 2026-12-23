@@ -10,5 +10,3 @@ The session page explains itself better:
 - The projection of the remaining context counts down to the level where the session was compacted automatically before, not to a full window it never reaches.
 
 Failing tests that were run again without an edit are no longer called an edit-test loop, and are no longer reported a second time as retries. The cache figure at the top of a session in the terminal UI is now the cache hit rate the charts show. Tools, skills and models with names like `constructor` are counted correctly, and characters that reverse text can no longer disguise a title in the terminal or the browser.
-
-The index is rebuilt once after this update.
