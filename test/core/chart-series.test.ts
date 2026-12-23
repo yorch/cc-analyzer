@@ -320,6 +320,15 @@ describe("turnFlags", () => {
   });
 });
 
+test("a failing test run is flagged once, and other tool errors are not lost", () => {
+  const flags = (testFailures: number, toolErrors: number) =>
+    turnFlags(point({ testFailures, toolErrors }));
+  expect(flags(3, 3)).toEqual(["3 failing tests"]);
+  expect(flags(3, 5)).toEqual(["3 failing tests", "2 other tool errors"]);
+  expect(flags(1, 2)).toEqual(["1 failing test", "1 other tool error"]);
+  expect(flags(0, 2)).toEqual(["2 tool errors"]);
+});
+
 describe("projectHeadroom", () => {
   const growing = analyzeSession(
     [
