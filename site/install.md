@@ -301,7 +301,8 @@ nature:
   and exits immediately. That is the second `cc-analyzer` process you may see
   briefly in `ps` — it sends one small request and stops. When telemetry is off,
   nothing is spawned and nothing is sent.
-- **On by default, easy to opt out.** The first run prints a one-time notice.
+- **On by default, easy to opt out.** The first command you run in a terminal asks
+  once: "Disable anonymous telemetry? [y/N]". Scripts and pipes are never asked.
 
 Opt out in any of these ways — any one is enough:
 

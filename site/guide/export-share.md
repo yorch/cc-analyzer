@@ -67,6 +67,9 @@ counts, dates and public model names; it works for the terminal report, `--md` a
 markdown** in the Weekly digest card. The numbering holds within one
 document only: `Project 1` can be another project next week.
 
+`stats` and `insights` have no `--redact`: they print project names and session
+titles. To share totals, use the digest or a redacted portfolio export.
+
 ## Before sharing
 
 - Prefer `--redact` or the shareable tree.

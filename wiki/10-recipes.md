@@ -34,7 +34,7 @@ cc-analyzer analyze 01a02b3c --md --redact --out ./share/
 cat ./share/cc-analyzer-01a02b3c.md | pbcopy
 ```
 
-**Web:** Open `http://127.0.0.1:4317/#/session/01a02b3c` → check **redact** → **Copy as Markdown** (or **Download MD/HTML/JSON**). The page fetches `GET /api/sessions/:id/report?format=md&redact=1` (plus `&transcript=1` when **Include transcript** is ticked) — loopback-only, `Content-Disposition: attachment`.
+**Web:** Open `http://127.0.0.1:4317/#/session/01a02b3c` → **Export** → Content: **Redacted, safe to share** → **Copy as Markdown** (or pick a Format and **Download**). The page fetches `GET /api/sessions/:id/report?format=md&redact=1` (plus `&transcript=1` when **Include transcript** is checked) — loopback-only, `Content-Disposition: attachment`.
 
 **TUI:** `cc-analyzer` → `portfolio` → `sessions` → `↵` on the session → `e` → `f` to cycle format (`md` default) → `r` (redact on) → `w` writes `./cc-analyzer-01a02b3c.md`.
 
@@ -83,7 +83,7 @@ cc-analyzer analyze SESSION --md --include-transcript --redact --out postmortem-
 # transcript bodies → [redacted], prompts → [redacted], files → count
 ```
 
-**Web:** check **transcript** + **redact** → **Download MD** (or `&transcript=1` + `format=html|json`). **TUI:** `e` → `t` (transcript included) → `f` (format) → `r` → `w`.
+**Web:** **Export** → Format: **Markdown**, Content: **Redacted, safe to share**, check **Include transcript** → **Download** (or call the report route with `redact=1&transcript=1&format=md|html|json`). **TUI:** `e` → `t` (transcript included) → `f` (format) → `r` → `w`.
 
 The builder samples chart tables at `SAMPLE_CAP=300` and the turns table at `300`, so a 2 000-turn session still produces a readable file.
 
@@ -150,7 +150,7 @@ Sources: [src/core/session-health.ts](https://github.com/yorch/cc-analyzer/blob/
 | ------ | --------- |
 | Script it, pipe to `jq` | `cc-analyzer analyze SESSION --json` / `stats --json` / `report --json` |
 | Browse interactively, no browser | `cc-analyzer` (TUI: `portfolio`/`projects`/`sessions`/`insights`/`trends`/`tools`, session `turns`/`charts`/`transcript`/`summary`/`claude`/`export`) |
-| Share a file, no `serve` on receiver | `analyze --md/--html --out --redact` (or TUI `e` → `f` → `w`, or Web **Download MD/HTML/JSON**) |
+| Share a file, no `serve` on receiver | `analyze --md/--html --out --redact` (or TUI `e` → `f` → `w`, or Web **Export** → **Download**) |
 | Check health without index | `cc-analyzer doctor SESSION --json` (also embedded in every session export `## Health`) |
 | Cost framing | `cc-analyzer cost-basis subscription` (frames `$` as API-equivalent value, verbatim `costFramingNote` in every export) |
 
