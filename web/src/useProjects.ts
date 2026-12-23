@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { api, type IndexedProject } from "./api.ts";
+import { useEpoch } from "./live-store.ts";
 
-/** `GET /api/projects` returns the whole portfolio and doesn't change while
- *  the tab is open, but the Project and Session pages both need it just to
- *  resolve one id's display name/path — a module-level cache shared across
- *  every `useProjects()` caller means only the first mount of either page (or
- *  the first "Try Again") ever pays for the request. */
+/** `GET /api/projects` returns the whole portfolio and changes only with the
+ *  index, but the Project and Session pages both need it just to resolve one
+ *  id's display name/path — a module-level cache shared across every
+ *  `useProjects()` caller means only the first mount of either page (or the
+ *  first "Try Again") ever pays for the request, until the page notices a new
+ *  index (`live.ts`). */
 interface ProjectsCache {
   promise: Promise<IndexedProject[]> | null;
   data: IndexedProject[] | null;
@@ -13,6 +15,8 @@ interface ProjectsCache {
 }
 
 let cache: ProjectsCache = { promise: null, data: null, error: null };
+/** The `live.ts` epoch the list belongs to. */
+let loadedEpoch = 0;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -39,7 +43,8 @@ function load(): Promise<IndexedProject[]> {
         // Clear the promise (not the rest of the cache) so the next mount —
         // or an explicit retry() — gets a fresh attempt instead of a
         // permanently-rejected one.
-        cache = { promise: null, data: null, error };
+        // A failed refresh keeps the list it was meant to replace.
+        cache = { promise: null, data: cache.data, error: cache.data ? null : error };
         notify();
       }
       throw error;
@@ -56,20 +61,25 @@ export interface ProjectsState {
   retry: () => void;
 }
 
-/** The shared `/api/projects` list. Fetched once per page load (cached
- *  module-wide, not per component), refreshed only via `retry()`. */
+/** The shared `/api/projects` list. Fetched once per index (cached module-wide,
+ *  not per component), and again via `retry()`. */
 export function useProjects(): ProjectsState {
   const [, setTick] = useState(0);
+  const epoch = useEpoch();
   useEffect(() => {
     const listener = () => setTick((value) => value + 1);
     listeners.add(listener);
+    if (loadedEpoch !== epoch) {
+      loadedEpoch = epoch;
+      cache = { ...cache, promise: null };
+    }
     // Swallow here — the rejection already lands in `cache.error` via
     // `notify()`; an unhandled promise rejection would just be console noise.
     load().catch(() => {});
     return () => {
       listeners.delete(listener);
     };
-  }, []);
+  }, [epoch]);
   return {
     data: cache.data,
     error: cache.error,

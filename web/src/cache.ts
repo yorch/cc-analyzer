@@ -7,9 +7,9 @@
  *  key's in-flight result, so unrelated requests keep their cache write),
  *  `invalidateAll()` for anything keyed on the index fingerprint. `/api/prefs`
  *  is deliberately NOT cached: it carries the cost basis, which the CLI can
- *  flip while `serve` is open, so every view fetches it fresh. The SPA has no in-page index
- *  refresh (`serve --refresh` runs at startup), so the TTL is the backstop for
- *  a long-open tab. Only payloads that DON'T embed cost-basis framing text may
+ *  flip while `serve` is open, so every view fetches it fresh. An open page
+ *  drops everything here when it notices a new index (`live-store.ts`); the TTL is
+ *  the backstop between two checks. Only payloads that DON'T embed cost-basis framing text may
  *  be cached under a plain key — `/api/stats` and `/api/report` carry
  *  `costBasis`, so they stay uncached (or must put the basis in their key). */
 export const CACHE_TTL_MS = 60_000;
