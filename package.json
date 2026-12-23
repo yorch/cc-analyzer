@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "@plausible-analytics/tracker": "0.4.7",
-    "hono": "4.13.27",
+    "hono": "5.0.5",
     "ink": "7.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
