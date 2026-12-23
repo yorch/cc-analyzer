@@ -1148,6 +1148,7 @@ async function cmdAnalyzeWithClaude(
         cost = event.costUsd;
       } else if (!interrupted) {
         errored = true;
+        cost = event.costUsd;
         process.stderr.write(`\nerror: ${stripControl(event.message)}\n`);
       }
     }

@@ -125,7 +125,7 @@ export interface SessionSearchResult {
 export type AnalysisEvent =
   | { type: "text"; delta: string }
   | { type: "result"; text: string; costUsd?: number; model: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; costUsd?: number };
 
 /** The session payload: the full analysis plus the insights sibling.
  * `insights` stays optional so a cached/older server response still renders. */

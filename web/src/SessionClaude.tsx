@@ -61,6 +61,7 @@ export function useClaudeRun(id: string): ClaudeRun {
             } else {
               ended = true;
               failure = event.message;
+              setCost(event.costUsd);
             }
           },
           ctl.signal,
