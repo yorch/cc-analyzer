@@ -21,7 +21,6 @@ import {
   listAllSessions,
   listIndexedProjects,
   listIndexedSessions,
-  type SessionWithProject,
 } from "../core/queries.ts";
 import {
   cacheWasteByProject,
@@ -48,8 +47,8 @@ import { ToolsView } from "./screens/ToolsView.tsx";
 import { TrendsView } from "./screens/TrendsView.tsx";
 import { findSessions } from "./sessionLookup.ts";
 import { AppShell, type NavEntry, shellBodyRows } from "./shell/AppShell.tsx";
-import { plural, truncateLabel } from "./text.ts";
-import { role, tint } from "./theme.ts";
+import { truncateLabel } from "./text.ts";
+import { palette, role, tint } from "./theme.ts";
 import { useIndexRevision } from "./useIndexRevision.ts";
 import { useLive } from "./useLive.ts";
 import { useTermSize } from "./useTermSize.ts";
@@ -178,12 +177,9 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInput, setSearchInput, readSearchInput] = useLive("");
   const [searchError, setSearchError] = useState<string | null>(null);
-  /** Sessions matching what was typed, to pick one from. */
-  const [picks, setPicks] = useState<{
-    query: string;
-    sessions: SessionWithProject[];
-    total: number;
-  } | null>(null);
+  /** What was typed names several sessions, to pick one from. */
+  const [picking, setPicking] = useState<string | null>(null);
+  const [claudeRunning, setClaudeRunning] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
 
   const moveView = (delta: number) => {
@@ -196,7 +192,7 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
     setSearchOpen(false);
     setSearchInput("");
     setSearchError(null);
-    setPicks(null);
+    setPicking(null);
   };
 
   const openFound = (session: IndexedSession) => {
@@ -211,9 +207,8 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
     try {
       const result = await findSessions(db, raw);
       if (result.ok) openFound(result.session);
-      else if ("matches" in result) {
-        setPicks({ query: result.query, sessions: result.matches, total: result.total });
-      } else setSearchError(result.message);
+      else if ("query" in result) setPicking(result.query);
+      else setSearchError(result.message);
     } finally {
       setSearchLoading(false);
     }
@@ -242,7 +237,7 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
         setSearchInput(readSearchInput() + input);
       }
     },
-    { isActive: searchOpen && !help && !picks },
+    { isActive: searchOpen && !help && picking === null },
   );
 
   useInput(
@@ -296,6 +291,7 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
           columns={columns}
           rows={rows}
           onBack={closeSession}
+          onClaudeRunning={setClaudeRunning}
           costBasis={costBasis}
           claudeSeams={claudeSeams}
         />
@@ -491,26 +487,13 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
             borderStyle="round"
             borderColor={tint("cyan")}
             paddingX={1}
-            paddingY={picks ? 0 : 1}
+            paddingY={picking === null ? 1 : 0}
           >
-            <Text bold color="cyan" wrap="truncate-end">
-              {picks
-                ? `${picks.total > picks.sessions.length ? `${picks.sessions.length} of ` : ""}${plural(picks.total, "session")} matching "${picks.query}"`
-                : "Open or find a session"}
-            </Text>
-            {picks ? (
-              <SearchResults
-                sessions={picks.sessions}
-                width={columns - 6}
-                // The App's padding, the box's border and title, the list's own
-                // lines and the key hint.
-                pageSize={Math.max(1, rows - 10)}
-                isActive={!help}
-                onOpen={openFound}
-                onBack={() => setPicks(null)}
-              />
-            ) : (
+            {picking === null ? (
               <>
+                <Text bold color="cyan" wrap="truncate-end">
+                  Open or find a session
+                </Text>
                 <Text color={role.muted}>
                   Session id, .jsonl path, or words from a title, project or alias
                 </Text>
@@ -521,15 +504,32 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
                 </Box>
                 {searchLoading && <Text color={role.muted}>Resolving…</Text>}
                 {searchError && <Text color="red">{searchError}</Text>}
+                <Box marginTop={1}>
+                  <Text color={role.muted} wrap="truncate-end">
+                    Press Enter to open · Esc to cancel · paste supported
+                  </Text>
+                </Box>
               </>
+            ) : (
+              <SearchResults
+                key={picking}
+                db={db}
+                query={picking}
+                revision={revision}
+                width={columns - 6}
+                // The App's padding, the box's border and title, the list's own
+                // lines and the key hint.
+                pageSize={Math.max(1, rows - 10 - (claudeRunning ? 1 : 0))}
+                isActive={!help}
+                onOpen={openFound}
+                onBack={() => setPicking(null)}
+              />
             )}
-            <Box marginTop={picks ? 0 : 1}>
-              <Text color={role.muted} wrap="truncate-end">
-                {picks
-                  ? "type to narrow · ↑↓ move · ↵ open · esc back"
-                  : "Press Enter to open · Esc to cancel · paste supported"}
+            {claudeRunning && (
+              <Text color={palette.amber} wrap="truncate-end">
+                ! Claude is running: opening another session ends it
               </Text>
-            </Box>
+            )}
           </Box>
         </Box>
       )}

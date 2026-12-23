@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import {
-  countSearchSessions,
   isIndexEmpty,
   knownProjectLabels,
   listAllSessions,
@@ -80,23 +79,16 @@ describe("queries", () => {
   });
 
   test("searchSessions matches on project path and returns project-tagged rows", () => {
-    const hits = searchSessions(db, "dev/proj");
+    const hits = searchSessions(db, "dev/proj").sessions;
     expect(hits).toHaveLength(2);
     expect(hits[0]?.projectPath).toBe("/Users/dev/proj");
-    expect(searchSessions(db, "no-such-session-xyz")).toHaveLength(0);
+    expect(searchSessions(db, "no-such-session-xyz").total).toBe(0);
   });
 
   test("searchSessions honors the limit", () => {
-    expect(searchSessions(db, "dev/proj", 1)).toHaveLength(1);
-  });
-});
-
-describe("searchSessions · LIKE escaping", () => {
-  test("wildcard characters in the query match literally", () => {
-    // "%" appears in no title/id/path, so it must match nothing (not everything).
-    expect(searchSessions(db, "%")).toHaveLength(0);
-    expect(searchSessions(db, "_")).toHaveLength(0);
-    expect(searchSessions(db, "proj").length).toBeGreaterThan(0);
+    const { sessions, total } = searchSessions(db, "dev/proj", { limit: 1 });
+    expect(sessions).toHaveLength(1);
+    expect(total).toBe(2);
   });
 });
 
@@ -170,23 +162,64 @@ test("last activity is the last event, not when the file was copied", () => {
   const ids = (rows: { sessionId: string | null }[]) => rows.map((r) => r.sessionId);
   expect(ids(listIndexedSessions(copies, "p1"))).toEqual(["new", "old", "empty"]);
   expect(ids(listAllSessions(copies))).toEqual(["new", "old", "empty"]);
-  expect(ids(searchSessions(copies, "/p/one"))).toEqual(["new", "old", "empty"]);
+  expect(ids(searchSessions(copies, "/p/one").sessions)).toEqual(["new", "old", "empty"]);
   expect(listAllSessions(copies)[1]?.mtimeMs).toBe(Date.parse("2026-01-02T03:04:05.678Z"));
   expect(listAllSessions(copies)[2]?.mtimeMs).toBe(1_000);
   expect(listIndexedProjects(copies)[0]?.lastActivityMs).toBe(Date.parse("2026-05-01T00:00:00Z"));
   copies.close();
 });
 
-test("search finds the sessions of an aliased project by its alias", () => {
+describe("searchSessions: what matches", () => {
   const d = openDb(":memory:");
-  const insert = d.query(
-    "INSERT INTO sessions (path, claude_dir, project_id, project_alias, project_path, session_id, mtime_ms, size_bytes) VALUES (?, '/r', ?, ?, '/w/app', ?, 1, 1)",
-  );
-  insert.run("/a.jsonl", "alias~1", "Shop Web", "a");
-  insert.run("/b.jsonl", "p", null, "b");
-  expect(searchSessions(d, "shop web").map((s) => s.path)).toEqual(["/a.jsonl"]);
-  expect(countSearchSessions(d, "shop web")).toBe(1);
-  expect(countSearchSessions(d, "shop web", "/a.jsonl")).toBe(0);
-  expect(searchSessions(d, "app", 1)).toHaveLength(1);
-  d.close();
+  const add = (path: string, row: Record<string, string | number | null>) =>
+    insertSession(d, { path, session_id: path, project_path: "/w/app", ...row });
+  add("/a.jsonl", { title: "bulkmatch number 7 in many", project_alias: "Shop Web" });
+  add("/b.jsonl", { title: "bulkmatch number 8 in many" });
+  add("/c.jsonl", { title: 'reach 100% of "all_users"', project_path: "/w/my app/x" });
+  add("/d.jsonl", { title: "\u00dcbersicht", project_path: "/w/my/other-app" });
+  add("/e.jsonl", { title: null, session_id: "3f2a-11", project_path: null });
+  const found = (q: string, narrow?: string) =>
+    searchSessions(d, q, { narrow })
+      .sessions.map((s) => s.path)
+      .sort();
+
+  test("every word, in any order and any field", () => {
+    expect(found("number many")).toEqual(["/a.jsonl", "/b.jsonl"]);
+    expect(found("many  7 NUMBER")).toEqual(["/a.jsonl"]);
+    expect(found("7 web w/app")).toEqual(["/a.jsonl"]);
+    expect(found("number nowhere")).toEqual([]);
+    expect(found("shop web")).toEqual(["/a.jsonl"]);
+    expect(found("3f2a")).toEqual(["/e.jsonl"]);
+  });
+
+  test("wildcards, quotes and accents are what was typed", () => {
+    expect(found("%")).toEqual(["/c.jsonl"]);
+    expect(found("_")).toEqual(["/c.jsonl"]);
+    expect(found("*")).toEqual([]);
+    expect(found('"all_users"')).toEqual(["/c.jsonl"]);
+    expect(found("\u00fcbersicht")).toEqual(["/d.jsonl"]);
+    expect(found("u\u0308ber")).toEqual(["/d.jsonl"]);
+  });
+
+  test("a typed path with a space is that path", () => {
+    expect(found("/w/my app")).toEqual(["/c.jsonl"]);
+    // Not a path any project has: words again.
+    expect(found("/w/my other")).toEqual(["/d.jsonl"]);
+  });
+
+  test("narrowing looks at every match, not only at those listed", () => {
+    const narrowed = searchSessions(d, "bulkmatch", { limit: 1, narrow: "7 " });
+    expect(narrowed.sessions.map((s) => s.path)).toEqual(["/a.jsonl"]);
+    expect(narrowed.total).toBe(1);
+    expect(found("bulkmatch", "web")).toEqual(["/a.jsonl"]);
+    expect(found("bulkmatch", "  ")).toHaveLength(2);
+  });
+
+  test("nothing typed matches nothing, and a row can be left out of the total", () => {
+    expect(searchSessions(d, " ").total).toBe(0);
+    expect(searchSessions(d, "shop web", { exceptPath: "/a.jsonl" }).total).toBe(0);
+    expect(searchSessions(d, Array.from({ length: 5000 }, (_, i) => `w${i}`).join(" ")).total).toBe(
+      0,
+    );
+  });
 });

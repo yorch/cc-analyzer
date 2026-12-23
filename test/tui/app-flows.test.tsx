@@ -923,6 +923,27 @@ describe("App: a Claude run", () => {
     t.unmount();
   });
 
+  test("the search box says that opening another session ends the run", async () => {
+    const { t, claude } = await running(62, 15);
+    const warning = "opening another session ends it";
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+    expect(t.lastFrame()).toContain(warning);
+    t.stdin.write("part");
+    await waitForFrame(t.lastFrame, "❯ part");
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "matching");
+    expect(t.lastFrame()).toContain(warning);
+    expectFits(t, 62, 15);
+    expect(claude.runs[0]?.killed).toBe(false);
+    await settle();
+    t.stdin.write("\r");
+    await waitFor(() => claude.runs[0]?.killed === true);
+    await waitForFrame(t.lastFrame, "charts");
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+    expect(t.lastFrame()).not.toContain(warning);
+    t.unmount();
+  });
+
   test("it goes on behind the other tabs, and the key bar says so", async () => {
     const { t, claude } = await running(62, 15);
     t.stdin.write("c");
@@ -1074,6 +1095,44 @@ describe("App: finding a session by what it is called", () => {
       db.run("UPDATE sessions SET project_alias = NULL");
     }
   });
+});
+
+describe("App: narrowing more matches than are listed", () => {
+  let many: Database;
+  beforeAll(() => {
+    many = openDb(":memory:");
+    for (let i = 1; i <= 450; i++)
+      insertSession(many, {
+        path: `/nowhere/p/s${i}.jsonl`,
+        session_id: `s${i}`,
+        title: `bulkmatch number ${i} in many`,
+        project_path: "/home/dev/bulk",
+        project_alias: i === 3 ? "Odd Corner" : null,
+        mtime_ms: Date.UTC(2026, 0, 1) + i * 1000,
+      });
+  });
+  afterAll(() => many.close());
+
+  for (const [narrow, count, title] of [
+    ["number 7 ", "81/450", "number 447 in"],
+    ["in 3 corner", "1/450", "number 3 in many"],
+    ["nowhere", "0/450", "(no matches)"],
+  ] as const)
+    test(`"${narrow}" is looked for in all of them`, async () => {
+      const t = renderTerminal(<App db={many} pricing={pricing} />, 100, 24);
+      await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+      t.stdin.write("many bulkmatch");
+      await waitForFrame(t.lastFrame, "❯ many bulkmatch");
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "450 sessions matching");
+      expect(t.lastFrame()).toContain("first 100 listed");
+      await settle();
+      t.stdin.write(narrow);
+      await waitForFrame(t.lastFrame, count);
+      expect(t.lastFrame()).toContain(title);
+      expect(t.lastFrame()).not.toContain("listed");
+      t.unmount();
+    });
 });
 
 describe("App: the key bar names only keys that work", () => {

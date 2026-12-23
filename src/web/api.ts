@@ -45,7 +45,6 @@ import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
 import { getAnalysisModel, getCostBasis, setAnalysisModel, setCostBasis } from "../core/prefs.ts";
 import type { PricingTable } from "../core/pricing.ts";
 import {
-  countSearchSessions,
   indexedSessionById,
   indexedTotals,
   indexRevision,
@@ -616,10 +615,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const looksExact = /^[0-9a-f-]{8,}/i.test(trimmed) || /\.jsonl$/i.test(trimmed);
     const exactPath = looksExact ? resolveSession(trimmed)?.path : undefined;
     const exact = exactPath ? indexedSessionById(db, exactPath) : undefined;
-    const fuzzy = searchSessions(db, trimmed, limit).filter((r) => r.path !== exactPath);
-    const rows = (exact ? [exact, ...fuzzy] : fuzzy).slice(0, limit);
+    const found = searchSessions(db, trimmed, { limit, exceptPath: exact?.path });
+    const rows = (exact ? [exact, ...found.sessions] : found.sessions).slice(0, limit);
     // The body stays a bare array, so the uncapped match count rides in a header.
-    const total = countSearchSessions(db, trimmed, exactPath) + (exact ? 1 : 0);
+    const total = found.total + (exact ? 1 : 0);
     c.header("X-Total-Count", String(total));
     return c.json(withRefs(rows));
   });
