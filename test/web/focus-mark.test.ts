@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { markFocus } from "../../web/src/focus-mark.ts";
+
+// By variable path, so the DOM-free root typecheck does not read a browser module.
+const { markFocus } = await import(`${"../../web/src"}/focus-mark.ts`);
 
 const page = globalThis as { document?: unknown };
 afterEach(() => {
