@@ -104,7 +104,7 @@ markdown** in the Weekly digest card. The numbering holds within one
 document only: `Project 1` can be another project next week.
 
 `stats`, `insights` and `audit` have no redacted form, and neither do their `--json`
-outputs: they name projects, paths and skills. To share portfolio numbers, use
+outputs: they name projects, paths, skills and session titles. To share portfolio numbers, use
 `cc-analyzer export --redact` or the redacted digest.
 
 ## Before sharing

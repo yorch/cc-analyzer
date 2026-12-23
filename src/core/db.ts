@@ -278,7 +278,22 @@ CREATE TABLE IF NOT EXISTS reanalyze_done (
 // `test_retries` (the part of `retries` that did so, counted twice until now by the
 // retry and test findings). And counters keyed by a name every object inherits, such
 // as a tool called "constructor", were stored as text; rows hold real counts now.
+// A session Claude Code never titled is named after its first prompt
+// (`promptTitle`) in `title`, and a session that records no directory of its own
+// (an empty transcript) takes the path and alias of the project it lies in.
 export const SCHEMA_VERSION = "26";
+
+/** Set when an index written by another version was emptied; see `needsRebuild`. */
+const REPLACED_VERSION_KEY = "replaced_schema_version";
+
+/** Whether the index is empty only because an update emptied it: another
+ *  version's rows were dropped and nothing has been indexed since. */
+export function needsRebuild(db: Database): boolean {
+  return (
+    db.query("SELECT 1 FROM meta WHERE key = ?").get(REPLACED_VERSION_KEY) !== null &&
+    db.query("SELECT 1 FROM meta WHERE key = 'last_scan_at'").get() === null
+  );
+}
 
 /** How long a statement waits for another process's write before "database is locked". */
 const BUSY_TIMEOUT_MS = 5000;
@@ -354,6 +369,13 @@ function openAndMigrate(path: string): Database {
           db.exec("DROP TABLE IF EXISTS usage_keys;");
           db.exec("DROP TABLE IF EXISTS reanalyze_keys;");
           db.exec("DROP TABLE IF EXISTS reanalyze_done;");
+          const replaced = readSchemaVersion(db);
+          if (replaced !== undefined) {
+            db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+              REPLACED_VERSION_KEY,
+              replaced,
+            );
+          }
           db.query("DELETE FROM meta WHERE key = 'last_scan_at'").run();
           db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
             SCHEMA_VERSION,

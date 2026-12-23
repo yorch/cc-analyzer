@@ -25,9 +25,17 @@ cc-analyzer stats
 cc-analyzer                 # interactive terminal UI
 cc-analyzer serve --open   # local web dashboard
 
-# 5. Inspect one session when you have its id or path
+# 5. Inspect one session
+cc-analyzer projects               # find the project
+cc-analyzer sessions <project>     # its sessions and their ids, last active first
 cc-analyzer analyze <session-id>
 ```
+
+`cc-analyzer help <command>` shows the options of any command.
+
+**On a Pro or Max plan?** Dollar figures are tokens at API rates, not your bill.
+Run `cc-analyzer cost-basis subscription` once, and every report words them as the
+API value of your usage. The numbers stay the same.
 
 The index is a disposable local cache. Run `cc-analyzer index` again after
 sessions change; use `cc-analyzer index --check` to test freshness without

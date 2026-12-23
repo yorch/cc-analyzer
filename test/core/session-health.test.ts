@@ -146,3 +146,27 @@ test("bookkeeping records and a trailing /exit leave a session healthy", () => {
   expect(report.status).toBe("healthy");
   expect(report.bookkeepingEvents).toBe(6);
 });
+
+test("findings about lines say which ones, never with a full path", () => {
+  const error = (line: number, message: string, path?: string) => ({
+    line,
+    raw: "",
+    error: message,
+    path,
+  });
+  const report = inspectSessionHealth(
+    [user("u1", null), assistant("a1", "u1")],
+    [
+      error(3, "invalid JSON: x", "/home/ana/secret/s.jsonl"),
+      error(7, "invalid JSON: x", "/home/ana/secret/s/subagents/agent-a.jsonl"),
+      error(9, "schema mismatch (user): x"),
+    ],
+  );
+  const lines = (code: string) => report.findings.find((f) => f.code === code)?.lines;
+  expect(lines("unparseable-lines")).toEqual([
+    { line: 3 },
+    { line: 7, file: "subagents/agent-a.jsonl" },
+  ]);
+  expect(lines("schema-drift")).toEqual([{ line: 9 }]);
+  expect(JSON.stringify(report)).not.toContain("secret");
+});

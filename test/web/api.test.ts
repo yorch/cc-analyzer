@@ -703,9 +703,12 @@ describe("createApp · Host-header guard", () => {
     const app = createApp(db, pricing, { loopbackOnly: false, bindHost: "0.0.0.0" });
     const res = await app.request("/api/stats", { headers: { host: "evil.example" } });
     expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: string }).error).toContain("--allow-host");
+    expect(((await res.json()) as { error: string }).error).toContain("--allow-host=evil.example");
     const page = await app.request("/", { headers: { host: "evil.example" } });
     expect(page.status).toBe(403);
+    // A name that no URL can hold is never repeated.
+    const hostile = await app.request("/", { headers: { host: "<script>x" } });
+    expect(await hostile.text()).not.toContain("<script>");
     expect(
       (await app.request("/api/stats", { headers: { host: "192.168.1.9:4317" } })).status,
     ).toBe(200);

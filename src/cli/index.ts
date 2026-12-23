@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
@@ -37,7 +38,13 @@ import {
   setClaudeRootsOverride,
   splitRootList,
 } from "../core/claude-roots.ts";
-import { indexErrorMessage, isDamaged, openDb, replaceIfDamaged } from "../core/db.ts";
+import {
+  indexErrorMessage,
+  isDamaged,
+  needsRebuild,
+  openDb,
+  replaceIfDamaged,
+} from "../core/db.ts";
 import { buildDigestMarkdown, isDayString, withoutRenderAids } from "../core/digest.ts";
 import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import {
@@ -47,6 +54,7 @@ import {
   listSessions,
   listSessionsIn,
   type ProjectInfo,
+  type ProjectLookup,
   type SessionSource,
   scanSessions,
   sessionSourceAt,
@@ -86,6 +94,7 @@ import {
 } from "../core/prefs.ts";
 import type { PricingTable } from "../core/pricing.ts";
 import { loadPricing } from "../core/pricing-source.ts";
+import { normalizeAliasPath, projectAliasId } from "../core/project-aliases.ts";
 import { isPathRef, labelProjects } from "../core/project-labels.ts";
 import {
   indexedProjectForPath,
@@ -101,7 +110,11 @@ import {
   sessionExporter,
   sessionExportFilename,
 } from "../core/session-export.ts";
-import { inspectSessionHealth, type SessionHealthReport } from "../core/session-health.ts";
+import {
+  inspectSessionHealth,
+  type SessionHealthFinding,
+  type SessionHealthReport,
+} from "../core/session-health.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
 import { withTopSessions } from "../core/session-signal-query.ts";
 import { buildSetupAudit } from "../core/setup-audit.ts";
@@ -138,6 +151,13 @@ import { type DownloadProgress, performUpdate } from "../core/update.ts";
 import { maybeNotifyUpdate } from "../core/update-check.ts";
 import { VERSION } from "../core/version.ts";
 import {
+  argumentError,
+  COMMANDS,
+  commandHelp,
+  commandOverview,
+  suggestCommand,
+} from "./commands.ts";
+import {
   colorEnabled,
   formatBytes,
   formatCount,
@@ -147,7 +167,15 @@ import {
   truncate,
 } from "./format.ts";
 import { knownLabelPairs } from "./known-labels.ts";
-import { nameProject, readListingIndex, typeableIds } from "./listing.ts";
+import {
+  groupByAlias,
+  indexedName,
+  lastActivity,
+  nameProject,
+  readListingIndex,
+  typeableAlias,
+  typeableIds,
+} from "./listing.ts";
 import {
   renderParseCoverageLine,
   renderPortfolioInsights,
@@ -157,88 +185,25 @@ import {
   renderWeeklyDigest,
 } from "./render.ts";
 
+const LIST_SEPARATOR = process.platform === "win32" ? ";" : ":";
+
 const HELP = `cc-analyzer ${VERSION} — analyze Claude Code sessions
 
 Usage:
   cc-analyzer                          Launch the interactive TUI
-  cc-analyzer projects [--json]        List all projects, with their ids
-  cc-analyzer sessions <project> [--json]
-                                       List sessions in a project (<project> is an
-                                       id from \`projects\`, or its path)
-  cc-analyzer analyze <id|path> [--json|--md|--html] [--out <file>] [--force]
-                                       [--include-transcript] [--redact]
-                                       [--with-claude] [--model <id>]
-                                       Analyze a single session (--with-claude runs a
-                                       Claude Code retrospective; --model overrides the default).
-                                       --md/--html export full markdown/HTML; --out writes to a file
-                                       (directory auto-names cc-analyzer-<id>[-redacted].<ext>);
-                                       an existing file is refused, --force replaces an
-                                       earlier report;
-                                       --include-transcript appends transcript (off by default);
-                                       --redact hides text for sharing: costs, counts, dates,
-                                       times, session ids, cost ranks, public model and
-                                       built-in tool names stay; other names are numbered
-  cc-analyzer doctor <id|path> [--json]
-                                       Check session health and recoverability
-                                       (exit 0 healthy; 1 warning or damaged; 2 usage error)
-  cc-analyzer index [--rebuild|--check]
-                                       Build, refresh, or check the session index
-  cc-analyzer archive [show|set <path>|unset|run [--new]|index on|off]
-                                       Archive raw session trees in a local Git repo
-  cc-analyzer archive machine [set <label>|adopt <id> [--force]|keep]
-                                       Show or name this computer in the archive
-  cc-analyzer archive alias <list|set <path> <name>|current <name>|remove <path>>
-                                       Group project paths under a shared alias
-  cc-analyzer stats [--current] [--json]
-                                       Portfolio or current-project analytics (needs an index)
-  cc-analyzer audit [--json]           Cross-reference your installed setup with observed usage
-  cc-analyzer insights [--json]        Ranked, actionable findings across the whole portfolio
-  cc-analyzer report [--week YYYY-MM-DD] [--md|--json] [--redact]
-                                       Weekly digest: last complete week vs the week before.
-                                       It names projects, paths and skills; --redact replaces
-                                       them, keeping spend, counts, dates and the names of
-                                       public models and built-in tools
-  cc-analyzer export [--project <id|path>] [--session <id|path>]
-                                     [--format json,csv,md,html|all] [--out <dir>]
-                                     [--redact|--split] [--include-transcript] [--zip]
-                                     [--force]
-                                       Export portfolio / project / session data.
-                                       Formats are mixable (default json). Folder output;
-                                       --zip writes a .zip, --split emits private/ + shareable/.
-                                       --redact keeps the same things as in analyze.
-                                       A non-empty --out or an existing .zip is refused;
-                                       --force replaces an earlier export there, and
-                                       stops if other files are in the way.
-  cc-analyzer serve [--port=4317] [--host=127.0.0.1] [--allow-host=<name>]
-                    [--read-only] [--refresh] [--open]
-                                       Launch the local web app. --allow-host (repeatable)
-                                       accepts one more host name, e.g. a reverse proxy's.
-                                       --read-only turns off saving settings, Claude runs
-                                       and ZIP export; transcripts and single-session
-                                       reports stay readable. Use it behind any proxy
-  cc-analyzer pricing update           Refresh the pricing cache
-  cc-analyzer update [--check]         Update to the latest release (or just check)
-  cc-analyzer version                  Print the version
-  cc-analyzer telemetry <on|off|status>
-                                       View or change anonymous usage telemetry
-  cc-analyzer cost-basis [api|subscription]
-                                       View or change how dollar figures are framed
-  cc-analyzer claude-dir [show|set <path>|add <path>|remove <path>|reset]
-                                       View or change which Claude data dirs are read
-  cc-analyzer help                     Show this help (also: <command> --help)
+${commandOverview()}
+  cc-analyzer help [<command>]         Show this, or a command's options
+                                       (also: cc-analyzer <command> --help)
 
 Global options:
   --claude-dir=<path>                  Read this Claude data dir for one invocation
-                                       (repeatable, or a ${
-                                         process.platform === "win32" ? ";" : ":"
-}-separated list).
+                                       (repeatable, or a ${LIST_SEPARATOR}-separated list).
                                        Only for the commands that read session
-                                       files directly: projects, sessions,
-                                       analyze, doctor. Use \`claude-dir set\` for
-                                       anything index-backed.
-
-Notes:
-  <id> is a session uuid (searched across all projects) or a path to a .jsonl file.
+                                       files directly: ${Object.entries(COMMANDS)
+                                         .filter(([, spec]) => spec.claudeDirFlag)
+                                         .map(([name]) => name)
+                                         .join(", ")}.
+                                       Use \`claude-dir set\` for the others.
 
 Claude data directories:
   By default cc-analyzer reads ~/.claude, and honours CLAUDE_CONFIG_DIR when
@@ -263,12 +228,29 @@ Cost basis:
   \`cc-analyzer cost-basis subscription\`.
 `;
 
+/** The unknown-command error, with the likely one: short, so it is not pushed off the screen. */
+function unknownCommand(command: string): number {
+  const likely = suggestCommand(command);
+  console.error(
+    `error: unknown command '${singleLine(command)}'.` +
+      `${likely ? ` Did you mean \`${likely}\`?` : ""} \`cc-analyzer help\` lists the commands.`,
+  );
+  return 2;
+}
+
 function cmdTelemetry(action: string | undefined): number {
   switch (action) {
-    case "on":
+    case "on": {
       setTelemetryEnabled(true);
-      console.log("Telemetry enabled. Thank you — this helps improve cc-analyzer.");
+      // The environment outranks the setting: say what is in effect.
+      const { enabled, reason } = telemetryStatus();
+      console.log(
+        enabled
+          ? "Telemetry enabled. Thank you — this helps improve cc-analyzer."
+          : `Setting saved, but telemetry is still OFF — ${reason}.`,
+      );
       return 0;
+    }
     case "off":
       setTelemetryEnabled(false);
       console.log("Telemetry disabled.");
@@ -333,14 +315,22 @@ const noReadableRoot = (): boolean => !claudeRoots().some((r) => existsSync(proj
  * `index`" would send the user in a circle: the data directory is wrong or
  * empty, so say where cc-analyzer looked and how to point it elsewhere.
  */
-function emptyIndexMessage(scanned: boolean): string {
-  if (!scanned) return "Index is empty. Run `cc-analyzer index` first.";
-  return (
-    `The index is empty: no sessions were found under:\n${rootLines().join("\n")}\n\n` +
-    "Point cc-analyzer at another directory with `cc-analyzer claude-dir set <path>`, " +
-    "then run `cc-analyzer index`."
-  );
+function emptyIndexMessage(db: Database): string {
+  if (needsRebuild(db)) {
+    return (
+      "This version of cc-analyzer needs to rebuild the index: the update changed what it " +
+      "stores. Run `cc-analyzer index` once."
+    );
+  }
+  if (lastIndexScanAt(db) === null) return "Index is empty. Run `cc-analyzer index` first.";
+  return `The index is empty: ${noSessionsFound()}`;
 }
+
+/** Where no session was found, and how to look somewhere else. */
+const noSessionsFound = (): string =>
+  `no sessions were found under:\n${rootLines().join("\n")}\n\n` +
+  "Point cc-analyzer at another directory with `cc-analyzer claude-dir set <path>`, " +
+  "then run `cc-analyzer index`.";
 
 const ROOT_SOURCE_LABEL: Record<ClaudeRootSource, string> = {
   archive: "session archive",
@@ -477,11 +467,19 @@ async function cmdArchive(
       console.error(`warning: ${unavailableArchiveWarning(path)}`);
       return 0;
     }
+    // It holds something already: from here on its absence is not "never created".
+    if (!missing) recordArchivePathUsed(path);
+    const machine = await resolveArchiveMachine(path);
+    if (machine.source === "unidentified" && (await archiveHasHistory(path))) {
+      // `archive run` would refuse: this computer has to be named first.
+      const [first, ...rest] = describeUnresolvedMachine(machine);
+      console.log(`Archive repository set to ${path}.`);
+      console.log([`Before \`cc-analyzer archive run\`: ${first}`, ...rest].join("\n"));
+      return 0;
+    }
     console.log(
       `Archive repository set to ${path}. Run \`cc-analyzer archive run\` to archive sessions.`,
     );
-    // It holds something already: from here on its absence is not "never created".
-    if (!missing) recordArchivePathUsed(path);
     return 0;
   }
   if (action === "unset") {
@@ -511,13 +509,20 @@ async function cmdArchive(
     const operation = operands[0];
     if (operation === "list") {
       let aliases: [string, string][];
+      const away = await unavailableArchive();
       try {
-        aliases = await listProjectAliases();
+        if (away) {
+          console.error(
+            `warning: ${unavailableArchiveWarning(away)}\nThese are the aliases the index was last built with:`,
+          );
+          aliases = [...readListingIndex().aliases].sort(([a], [b]) => a.localeCompare(b));
+        } else aliases = await listProjectAliases();
       } catch (error) {
         console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
         return 1;
       }
-      if (aliases.length === 0) console.log("No project aliases configured.");
+      if (aliases.length === 0)
+        console.log(away ? "No indexed session has an alias." : "No project aliases configured.");
       else console.log(table(["working directory", "shared name"], aliases));
       return 0;
     }
@@ -546,6 +551,13 @@ async function cmdArchive(
             ? `Alias set. Commit created locally; run \`cc-analyzer index\`.`
             : "Alias unchanged.",
         );
+        const { paths } = readListingIndex();
+        if (paths.size > 0 && !paths.has(normalizeAliasPath(path))) {
+          console.error(
+            `note: no indexed session ran in ${singleLine(path)}, so this changes nothing yet. ` +
+              "`cc-analyzer projects` shows the paths in use.",
+          );
+        }
         return 0;
       } catch (error) {
         console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
@@ -639,16 +651,12 @@ async function cmdProjects(json: boolean): Promise<number> {
     return 0;
   }
   const index = readListingIndex();
-  const ids = typeableIds(projects);
   const rows = await Promise.all(
     projects.map(async (p) => ({
       ...p,
       ...(await nameProject(p, index, async () => {
-        for (const dir of p.dirs) {
-          const [newest] = await listSessionsIn({ ...p, dir });
-          if (newest) return newest;
-        }
-        return undefined;
+        const found = await Promise.all(p.dirs.map((dir) => listSessionsIn({ ...p, dir })));
+        return found.flat();
       })),
     })),
   );
@@ -669,6 +677,8 @@ async function cmdProjects(json: boolean): Promise<number> {
     );
     return 0;
   }
+  const listed = groupByAlias(rows);
+  const ids = typeableIds(listed.filter((p) => p.alias === null));
   // Shared decision, table-shaped rendering: a terminal table has room for the
   // full root path in its own column, so it disambiguates there rather than
   // with the suffix the space-constrained surfaces use.
@@ -676,26 +686,26 @@ async function cmdProjects(json: boolean): Promise<number> {
   // renders roots that share a long prefix identically — the synced-machines
   // case the docs recommend — so the column would disambiguate nothing.
   const { multiRoot, rootLabel } = labelProjects(
-    rows,
+    listed,
     (p) => p.name,
     (p) => p.root,
-    rows.map((p) => ({ label: p.name, root: p.root, rootName: p.rootName })),
+    listed.map((p) => ({ label: p.name, root: p.root, rootName: p.rootName })),
   );
   console.log(
     table(
       ["sessions", "project", ...(multiRoot ? ["claude dir"] : []), "id"],
       // The id is what the user copies, so it is never cut and comes last.
-      rows.map((p) => [
+      listed.map((p) => [
         String(p.sessionCount),
         truncate(p.name, multiRoot ? 60 : 80),
         ...(multiRoot ? [truncate(rootLabel(p.root), 40)] : []),
-        ids.get(p.id) ?? p.id,
+        p.alias === null ? (ids.get(p.id) ?? p.id) : typeableAlias(p.alias),
       ]),
       { align: ["right"] },
     ),
   );
   console.log(
-    `\n${projects.length} project${projects.length === 1 ? "" : "s"} · ` +
+    `\n${listed.length} project${listed.length === 1 ? "" : "s"} · ` +
       "list one with `cc-analyzer sessions <id>` (its path works too)",
   );
   return 0;
@@ -824,34 +834,60 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   const roots = await allSessionRoots();
   // A typed path may be relative or start with `~`; ids never look like one.
   const projectId = isPathRef(ref) ? expandPath(ref) : ref;
-  let found = await findProject(projectId, roots);
   const index = readListingIndex();
-  if (found.status === "unknown") {
-    // Not a directory name: maybe the alias, or a recorded path that does not
-    // encode to its directory's name.
-    const dirs = new Set(
-      [...index.projects]
-        .filter(([, n]) => n.alias === ref || n.path === projectId)
-        .map(([d]) => d),
+  const projects = await listProjects(roots);
+  const aliasOf = (p: ProjectInfo) => indexedName(p, index).alias;
+  const sharing = (alias: string) => projects.filter((p) => aliasOf(p) === alias);
+  const exact = projects.find((p) => p.id === projectId);
+  // An alias names every project under it, as it does in `stats`; an id or a
+  // directory name only its own.
+  let members = exact
+    ? [exact]
+    : projects.filter((p) => {
+        const alias = aliasOf(p);
+        return alias !== null && (alias === ref || projectAliasId(alias) === ref);
+      });
+  const found: ProjectLookup =
+    members.length > 0 ? { status: "unknown" } : await findProject(projectId, roots);
+  let candidates = found.status === "ambiguous" ? found.candidates : [];
+  if (found.status === "found") members = [found.project];
+  else if (members.length === 0 && candidates.length === 0) {
+    // Not a directory name: maybe a recorded path that does not encode to it.
+    candidates = projects.filter((p) =>
+      p.dirs.some((dir) => index.projects.get(dir)?.path === projectId),
     );
-    const candidates = (await listProjects(roots)).filter((p) => p.dirs.some((d) => dirs.has(d)));
-    if (candidates.length === 1) found = { status: "found", project: candidates[0] as ProjectInfo };
-    else if (candidates.length > 1) found = { status: "ambiguous", candidates };
   }
-  if (found.status === "ambiguous") {
+  if (members.length === 0 && candidates.length > 0) {
+    const aliases = new Set(candidates.map(aliasOf));
+    const [alias] = aliases;
+    if (candidates.length === 1) members = candidates;
+    else if (aliases.size === 1 && alias) members = sharing(alias);
+  }
+  const alias = members.length === 1 ? aliasOf(members[0] as ProjectInfo) : null;
+  if (alias !== null && alias !== ref && sharing(alias).length > 1) {
     console.error(
-      `error: '${projectId}' matches ${found.candidates.length} projects across your Claude ` +
+      `note: this project is one of ${sharing(alias).length} grouped as '${singleLine(alias)}'. ` +
+        `List them all with: cc-analyzer sessions ${typeableAlias(alias)}`,
+    );
+  }
+  if (members.length === 0 && candidates.length > 0) {
+    console.error(
+      `error: '${projectId}' matches ${candidates.length} projects across your Claude ` +
         `directories. Use the full id:\n` +
-        found.candidates.map((p) => `  ${p.id}  (${p.rootName ?? p.root})`).join("\n"),
+        candidates.map((p) => `  ${p.id}  (${p.rootName ?? p.root})`).join("\n"),
     );
     return 2;
   }
-  if (found.status === "unknown") {
+  if (members.length === 0) {
     console.error(`No project '${projectId}'. Run \`cc-analyzer projects\` to list ids.`);
     return 1;
   }
   // The deduped listing, so this agrees with `projects` and with what the index holds.
-  const sessions = await listSessions(found.project.id, roots);
+  const memberIds = new Set(members.map((p) => p.id));
+  const sessions =
+    members.length === 1
+      ? await listSessions((members[0] as ProjectInfo).id, roots)
+      : (await scanSessions(roots)).sessions.filter((s) => memberIds.has(s.projectId));
   if (sessions.length === 0) {
     // Redirect only when sessions really are here and were dropped as redundant
     // to another copy of the same session (typically the archive: the live files
@@ -860,13 +896,15 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
     // a same-named project in another root is not related to this one.
     const shadowed = (await scanSessions(roots)).shadowed;
     const winners = new Set<string>();
-    for (const dir of found.project.dirs) {
-      for (const s of await listSessionsIn({ ...found.project, dir })) {
-        for (const path of shadowed.get(s.path) ?? []) winners.add(path);
+    for (const project of members) {
+      for (const dir of project.dirs) {
+        for (const s of await listSessionsIn({ ...project, dir })) {
+          for (const path of shadowed.get(s.path) ?? []) winners.add(path);
+        }
       }
     }
-    const holders = (await listProjects(roots)).filter(
-      (p) => p.id !== found.project.id && [...winners].some((w) => p.dirs.includes(dirname(w))),
+    const holders = projects.filter(
+      (p) => !memberIds.has(p.id) && [...winners].some((w) => p.dirs.includes(dirname(w))),
     );
     if (holders.length > 0) {
       console.error(
@@ -882,7 +920,14 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
     console.error(`No sessions found for project '${projectId}'.`);
     return 1;
   }
-  const rows = sessions.map((s) => ({ ...s, indexed: index.sessions.get(s.path) }));
+  const activeAt = await lastActivity(sessions, index);
+  const rows = sessions
+    .map((s) => ({
+      ...s,
+      indexed: index.sessions.get(s.path),
+      activeMs: activeAt.get(s.path) ?? s.mtimeMs,
+    }))
+    .sort((a, b) => b.activeMs - a.activeMs || (a.path < b.path ? -1 : 1));
   if (json) {
     console.log(
       terminalJson(
@@ -893,6 +938,7 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
           cost: s.indexed?.cost ?? null,
           costEstimated: s.indexed?.costEstimated ?? null,
           startTime: s.indexed?.startTime ?? null,
+          lastActivity: new Date(s.activeMs).toISOString(),
           modified: new Date(s.mtimeMs).toISOString(),
           sizeBytes: s.sizeBytes,
           indexed: s.indexed !== undefined,
@@ -906,10 +952,10 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   const missing = rows.filter((s) => !s.indexed).length;
   console.log(
     table(
-      ["session id", "modified", "size", "cost", "title"],
+      ["session id", "last active", "size", "cost", "title"],
       rows.map((s) => [
         s.id,
-        formatRelativeTime(s.mtimeMs),
+        formatRelativeTime(s.activeMs),
         formatBytes(s.sizeBytes),
         s.indexed?.cost != null ? formatUSD(s.indexed.cost) : "-",
         s.indexed ? truncate(s.indexed.title ?? "(untitled)", 60) : "-",
@@ -928,6 +974,9 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   return 0;
 }
 
+const ORPHAN_NOTE =
+  "note: the main transcript of this session is gone; this covers what its subagents left.";
+
 /**
  * Resolve a session reference to its whole tree — the parent transcript plus
  * the subagent transcripts Claude Code keeps beside it — so `analyze` and
@@ -935,7 +984,11 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
  */
 async function resolveSessionSource(ref: string): Promise<SessionSource | undefined> {
   if (ref.endsWith(".jsonl") || ref.includes("/")) {
-    return (await Bun.file(ref).exists()) ? await sessionSourceAt(ref) : undefined;
+    const source = await sessionSourceAt(ref);
+    if (source.parentExists) return source;
+    if (!ref.endsWith(".jsonl") || source.subagentPaths.length === 0) return undefined;
+    console.error(ORPHAN_NOTE);
+    return source;
   }
   const [found, ...copies] = await findSessionsById(ref, await allSessionRoots());
   if (found) {
@@ -946,6 +999,7 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
       );
       for (const copy of copies) console.error(`  ${singleLine(copy.path)}`);
     }
+    if (!found.parentExists) console.error(ORPHAN_NOTE);
     return {
       path: found.path,
       subagentPaths: found.subagentPaths,
@@ -953,10 +1007,9 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
       parentExists: found.parentExists,
     };
   }
-  // Two references only the index can resolve, and both are printed by our own
-  // lists: `<id>~<tag>`, written when copies of a session share a file name, and
-  // a session whose main transcript is gone while its subagents' are left.
-  // Without an index neither can exist, and asking must not create one.
+  // A reference only the index can resolve, printed by our own lists: `<id>~<tag>`,
+  // written when copies of a session share a file name. Without an index there is
+  // none, and asking must not create one.
   if (!existsSync(indexDbPath())) return undefined;
   const db = openDb();
   try {
@@ -964,9 +1017,7 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
     const source = path === undefined ? undefined : await sessionSourceAt(path);
     if (!source || (!source.parentExists && source.subagentPaths.length === 0)) return undefined;
     if (!source.parentExists) {
-      console.error(
-        "note: the main transcript of this session is gone; this covers what its subagents left.",
-      );
+      console.error(ORPHAN_NOTE);
     }
     return source;
   } finally {
@@ -1040,113 +1091,6 @@ function takeFlagValues(rest: string[], name: string): string[] | null {
 function needsValue(name: string): number {
   console.error(`error: ${name} needs a value.`);
   return 2;
-}
-
-/** Flags each command understands (value flags included). `--claude-dir=` is
- *  stripped before dispatch and `--help`/`-h` is handled earlier. */
-const KNOWN_FLAGS: Record<string, readonly string[]> = {
-  projects: ["--json"],
-  sessions: ["--json"],
-  analyze: [
-    "--json",
-    "--md",
-    "--html",
-    "--out",
-    "--force",
-    "--redact",
-    "--include-transcript",
-    "--with-claude",
-    "--model",
-  ],
-  doctor: ["--json"],
-  index: ["--rebuild", "--check"],
-  stats: ["--current", "--json"],
-  audit: ["--json"],
-  insights: ["--json"],
-  report: ["--week", "--md", "--json", "--redact"],
-  export: [
-    "--project",
-    "--session",
-    "--format",
-    "--out",
-    "--redact",
-    "--split",
-    "--include-transcript",
-    "--zip",
-    "--force",
-  ],
-  serve: ["--port", "--host", "--allow-host", "--read-only", "--refresh", "--open"],
-  pricing: [],
-  update: ["--check"],
-  archive: ["--force", "--new"],
-  telemetry: [],
-  "cost-basis": [],
-  "claude-dir": [],
-  version: [],
-};
-
-/** The flags above that take a value, as `--flag value` or `--flag=value`. */
-const VALUE_FLAGS: ReadonlySet<string> = new Set([
-  "--out",
-  "--model",
-  "--week",
-  "--project",
-  "--session",
-  "--format",
-  "--port",
-  "--host",
-  "--allow-host",
-]);
-
-/** How many positional arguments a command takes. A command left out checks its
- *  own operands (`archive`, `claude-dir`, `export`). */
-const MAX_POSITIONALS: Record<string, number> = {
-  projects: 0,
-  sessions: 1,
-  analyze: 1,
-  doctor: 1,
-  index: 0,
-  stats: 0,
-  audit: 0,
-  insights: 0,
-  report: 0,
-  serve: 0,
-  pricing: 1,
-  update: 0,
-  telemetry: 1,
-  "cost-basis": 1,
-  version: 0,
-};
-
-/**
- * What is wrong with a command's arguments, or undefined. An argument that is
- * not understood is refused rather than ignored: dropping it runs something
- * other than what was asked for, with a success exit code.
- */
-function argumentError(command: string | undefined, rest: string[]): string | undefined {
-  const known = command ? KNOWN_FLAGS[command] : undefined;
-  if (!command || !known) return undefined;
-  const max = MAX_POSITIONALS[command];
-  let positionals = 0;
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i] as string;
-    if (arg.startsWith("--")) {
-      const name = arg.split("=")[0] as string;
-      if (!known.includes(name)) return `unknown flag '${arg}' for ${command}`;
-      if (VALUE_FLAGS.has(name)) {
-        // The value may start with one "-": an encoded project id does.
-        const next = rest[i + 1];
-        if (arg === name && next !== undefined && !next.startsWith("--")) i++;
-      } else if (arg !== name) return `${name} does not take a value`;
-      continue;
-    }
-    if (max === undefined) continue;
-    // Only `sessions` takes a value that can start with "-" (a project id).
-    if (arg.startsWith("-") && command !== "sessions")
-      return `unknown flag '${arg}' for ${command}`;
-    if (++positionals > max) return `unexpected argument '${arg}' for ${command}`;
-  }
-  return undefined;
 }
 
 /** Stream a Claude Code retrospective for a session to stdout. Text streams as
@@ -1268,17 +1212,19 @@ async function cmdAnalyze(
   }
   if (wantsExport) {
     let rank: ReturnType<typeof sessionCostRank> | null = null;
-    try {
-      const db = openDb();
+    // Without an index there is no rank, and asking must not create one.
+    if (existsSync(indexDbPath()))
       try {
-        // By path, since a session id can name several rows; null when unindexed.
-        rank = sessionCostRank(db, resolve(path)) ?? null;
-      } finally {
-        db.close();
+        const db = openDb();
+        try {
+          // By path, since a session id can name several rows; null when unindexed.
+          rank = sessionCostRank(db, resolve(path)) ?? null;
+        } finally {
+          db.close();
+        }
+      } catch {
+        // index unavailable — export without rank
       }
-    } catch {
-      // index unavailable — export without rank
-    }
     const includeTranscript = opts.includeTranscript === true;
     const format: SessionExportFormat = opts.html ? "html" : opts.md ? "md" : "json";
     const content = sessionExporter({
@@ -1368,6 +1314,25 @@ async function resolveOutPath(out: string, autoName: string, ext: string): Promi
   return out;
 }
 
+/** `Line 12`, or `Lines 3, 9; Line 4 of subagents/agent-a.jsonl; and 12 more`. */
+function lineList(
+  found: NonNullable<SessionHealthFinding["lines"]>,
+  /** How many records the finding is about; not all of them have a known line. */
+  total: number,
+): string {
+  const shown = found.slice(0, 10);
+  const byFile = new Map<string, number[]>();
+  for (const { file = "", line } of shown) {
+    byFile.set(file, [...(byFile.get(file) ?? []), line]);
+  }
+  const parts = [...byFile].map(
+    ([file, lines]) =>
+      `${lines.length === 1 ? "Line" : "Lines"} ${lines.join(", ")}${file ? ` of ${file}` : ""}`,
+  );
+  const more = total - shown.length;
+  return [...parts, ...(more > 0 ? [`and ${more} more`] : [])].join("; ");
+}
+
 function renderHealthReport(ref: string, report: SessionHealthReport): string {
   const symbol = report.status === "healthy" ? "✓" : report.status === "damaged" ? "✗" : "!";
   const lines = [
@@ -1382,6 +1347,10 @@ function renderHealthReport(ref: string, report: SessionHealthReport): string {
     for (const finding of report.findings) {
       lines.push(`${finding.severity === "error" ? "✗" : "!"} ${finding.title}`);
       lines.push(`  ${finding.evidence}`);
+      if (finding.lines) {
+        const total = finding.code === "schema-drift" ? report.unknownEvents : report.parseErrors;
+        lines.push(`  ${lineList(finding.lines, total)}`);
+      }
       lines.push(`  Next: ${finding.action}`);
     }
   }
@@ -1427,10 +1396,22 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
         `warning: ${unavailableArchiveWarning(status.archiveUnavailable, status.archiveRowsKept)}`,
       );
     }
-    if (status.lastRefreshedAt && !status.stale && isIndexEmpty(db)) {
+    if (isIndexEmpty(db) && (!status.lastRefreshedAt || !status.stale)) {
+      const built = status.lastRefreshedAt !== null;
+      const outdated = needsRebuild(db);
       db.close();
-      console.log("Index is current, but empty.");
-      console.error(`\n${emptyIndexMessage(true)}`);
+      if (status.added > 0) {
+        const waiting = `${status.added} session${status.added === 1 ? "" : "s"} to index`;
+        console.log(
+          outdated
+            ? `The index needs a rebuild after the update of cc-analyzer: ${waiting}.`
+            : `There is no index yet: ${waiting}.`,
+        );
+        console.log("Run `cc-analyzer index` to build it.");
+        return 1;
+      }
+      console.log(built ? "Index is current, but empty." : "There is no index yet.");
+      console.error(`\nNothing to index: ${noSessionsFound()}`);
       return 0;
     }
     // Coverage comes from the indexed rows (schema v11), so `--check` keeps its
@@ -1483,7 +1464,7 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
     console.error(`error: ${indexErrorMessage(error)}`);
     return 1;
   }
-  const empty = isIndexEmpty(db);
+  const nothing = result.total === 0 && isIndexEmpty(db) ? emptyIndexMessage(db) : undefined;
   db.close();
   if (process.stderr.isTTY && result.total > result.skipped) process.stderr.write("\n");
   for (const line of reindexWarnings(result)) console.error(line);
@@ -1492,13 +1473,25 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
     `Indexed ${result.indexed}, skipped ${result.skipped}, deleted ${result.deleted} ` +
       `(${result.total} sessions) in ${secs}s.`,
   );
+  if (result.kept) {
+    console.log(
+      `${result.kept} more session${result.kept === 1 ? " was" : "s were"} kept from an earlier ` +
+        "run: their files cannot be read right now.",
+    );
+  }
+  if (result.archived) {
+    console.log(
+      `Archived ${result.archived} changed session${result.archived === 1 ? "" : "s"} first and ` +
+        "committed them locally; push is manual.",
+    );
+  }
   if (result.regrouped > 0) {
     console.log(
       `Updated the project of ${result.regrouped} more session${result.regrouped === 1 ? "" : "s"} ` +
         "without reading them again (the archive or the Claude directories changed).",
     );
   }
-  if (result.total === 0 && empty) console.error(`\n${emptyIndexMessage(true)}`);
+  if (nothing) console.error(`\n${nothing}`);
   return 0;
 }
 
@@ -1528,9 +1521,8 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
   // the CLI adds its terminal-only extras on top.
   const portfolio = buildPortfolioStats(db, localDayOfMs(Date.now()), { projectId });
   if (portfolio.summary.sessions === 0) {
-    const scanned = lastIndexScanAt(db) !== null;
+    console.error(emptyIndexMessage(db));
     db.close();
-    console.error(emptyIndexMessage(scanned));
     return 1;
   }
   const analytics = analyticsRollup(db, projectId);
@@ -1607,7 +1599,7 @@ function cmdAudit(json: boolean): number {
   try {
     if (isIndexEmpty(db)) {
       console.error(
-        `Without sessions, every installed skill and server would look unused. ${emptyIndexMessage(lastIndexScanAt(db) !== null)}`,
+        `Without sessions, every installed skill and server would look unused. ${emptyIndexMessage(db)}`,
       );
       return 1;
     }
@@ -1638,7 +1630,7 @@ async function cmdInsights(json: boolean): Promise<number> {
   let known: ReturnType<typeof knownLabelPairs>;
   try {
     if (isIndexEmpty(db)) {
-      console.error(emptyIndexMessage(lastIndexScanAt(db) !== null));
+      console.error(emptyIndexMessage(db));
       return 1;
     }
     // The whole index, so a finding's `Project:` line tags against projects
@@ -1690,7 +1682,7 @@ async function cmdReport(
   let digest: ReturnType<typeof buildWeeklyDigest>;
   try {
     if (isIndexEmpty(db)) {
-      console.error(emptyIndexMessage(lastIndexScanAt(db) !== null));
+      console.error(emptyIndexMessage(db));
       return 1;
     }
     // The insight snapshot needs live rates for what-if repricing; `loadPricing`
@@ -1849,7 +1841,7 @@ async function cmdExport(rest: string[]): Promise<number> {
     }
     // For portfolio/project scope the index must not be empty (otherwise empty zip).
     if ((scope.kind === "portfolio" || scope.kind === "project") && isIndexEmpty(db)) {
-      console.error(emptyIndexMessage(lastIndexScanAt(db) !== null));
+      console.error(emptyIndexMessage(db));
       return 1;
     }
     // The default name is ours to pick, so a second export of the day gets its own;
@@ -1917,7 +1909,7 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
   // `--help`/`-h` after any subcommand prints help and never performs the
   // action (`update --help` must not update, `serve --help` must not serve).
   if (command !== POSTER_COMMAND && (rest.includes("--help") || rest.includes("-h"))) {
-    console.log(HELP);
+    console.log(commandHelp(command ?? "") ?? HELP);
     return 0;
   }
   const json = rest.includes("--json");
@@ -1925,7 +1917,7 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
 
   const invalid = argumentError(command, rest);
   if (invalid !== undefined) {
-    console.error(`error: ${invalid}. See \`cc-analyzer help\`.`);
+    console.error(`error: ${invalid}. See \`cc-analyzer help ${command}\`.`);
     return 2;
   }
 
@@ -2129,13 +2121,15 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
     }
     case "help":
     case "--help":
-    case "-h":
-      console.log(HELP);
+    case "-h": {
+      const [topic] = positional;
+      const help = topic === undefined || topic === "help" ? HELP : commandHelp(topic);
+      if (help === undefined) return unknownCommand(topic as string);
+      console.log(help);
       return 0;
+    }
     default:
-      console.error(`error: unknown command '${command}'. Run \`cc-analyzer help\` for usage.\n`);
-      console.error(HELP);
-      return 2;
+      return unknownCommand(command);
   }
 }
 

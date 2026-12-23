@@ -18,6 +18,7 @@ import {
   isUsableUser,
   nameOf,
   type ParseCoverage,
+  promptTitle,
   type SessionEvent,
   slashCommandName,
   type ToolUseBlock,
@@ -228,6 +229,8 @@ export interface HourUsage {
 
 export interface SessionAnalysis {
   sessionId?: string;
+  /** The user's name for the session, else Claude Code's, else the start of the
+   * first prompt (`promptTitle`): always private text. */
   title?: string;
   projectPath?: string;
   gitBranches: string[];
@@ -850,6 +853,7 @@ class SessionAnalyzer {
   private pendingBoundarySidechain: boolean | undefined;
   private title?: string;
   private customTitle?: string;
+  private promptTitle?: string;
   private sessionId?: string;
   private projectPath?: string;
   private startTime?: string;
@@ -1211,6 +1215,7 @@ class SessionAnalyzer {
         }
       }
       if (isRealPrompt(event)) {
+        this.promptTitle ??= promptTitle(event);
         const command = slashCommandName(event);
         if (command) this.slashCommands[command] = (this.slashCommands[command] ?? 0) + 1;
         const prompt = promptPreview(content);
@@ -1867,7 +1872,7 @@ class SessionAnalyzer {
     };
     return {
       sessionId: this.sessionId,
-      title: this.customTitle ?? this.title,
+      title: this.customTitle ?? this.title ?? this.promptTitle,
       projectPath: this.projectPath,
       gitBranches: [...this.gitBranches],
       versions: [...this.versions],

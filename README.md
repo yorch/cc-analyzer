@@ -115,7 +115,7 @@ curl -fL -o cc-analyzer \
   https://github.com/yorch/cc-analyzer/releases/latest/download/cc-analyzer-darwin-arm64
 chmod +x cc-analyzer
 sudo mv cc-analyzer /usr/local/bin/     # or anywhere on your PATH
-cc-analyzer --help
+cc-analyzer --help                    # or: cc-analyzer help <command>
 ```
 
 On macOS the binary is unsigned, so Gatekeeper quarantines the download. Clear it once:
@@ -176,7 +176,7 @@ bun run build                        # compile a single binary -> dist/cc-analyz
 ```bash
 cc-analyzer                          # launch the interactive TUI (builds an empty index)
 cc-analyzer projects                 # list all projects, by session count
-cc-analyzer sessions <project>       # list sessions in a project (its id or its path)
+cc-analyzer sessions <project>       # list sessions in a project (its id, path, or alias), last active first
 cc-analyzer analyze <id|path>        # analyze one session (human-readable)
 cc-analyzer analyze <id|path> --json # analyze one session (machine-readable)
 cc-analyzer analyze <id|path> --md --out share.md --redact  # shareable Markdown/HTML/JSON (also --html/--json, --include-transcript)
@@ -522,7 +522,8 @@ are used. It is designed to respect the tool's read-only, privacy-first nature:
   and exits immediately. That is the second `cc-analyzer` process you may see
   briefly in `ps` — it sends one small request and stops. When telemetry is off,
   nothing is spawned and nothing is sent.
-- **On by default, easy to opt out.** The first run prints a one-time notice.
+- **On by default, easy to opt out.** The first command you run in a terminal asks
+  once: "Disable anonymous telemetry? [y/N]". Scripts and pipes are never asked.
 
 Opt out in any of these ways (any one is enough):
 
@@ -787,7 +788,8 @@ ssh -L 4317:localhost:4317 <computer>
 
 Every request's host name is checked, so a website you visit cannot reach the
 server through its own domain name. On a network bind, open the UI by IP address,
-by this machine's hostname (or `<hostname>.local`), or by the `--host` value. For
+by this machine's hostname (or `<hostname>.local`), or by the `--host` value; with
+`--host=0.0.0.0`, `serve` prints the addresses other devices can open. For
 any other name, such as a reverse proxy's, add `--allow-host=<name>` (repeatable).
 
 **Behind a reverse proxy, start it with `--read-only`** and keep the original

@@ -40,6 +40,24 @@ export interface SessionHealthFinding {
   title: string;
   evidence: string;
   action: string;
+  /**
+   * Where the records are: line numbers, with the file for one of the session's
+   * subagents. Never a full path, since exports carry findings as they are.
+   */
+  lines?: { line: number; file?: string }[];
+}
+
+/** Above this a list of lines says no more than "most of the file". */
+const MAX_FINDING_LINES = 100;
+
+function linesOf(errors: ParseError[]): Pick<SessionHealthFinding, "lines"> {
+  if (errors.length === 0) return {};
+  return {
+    lines: errors.slice(0, MAX_FINDING_LINES).map(({ line, path }) => {
+      const file = path?.match(/[\\/]subagents[\\/]([^\\/]+)$/)?.[1];
+      return file ? { line, file: `subagents/${file}` } : { line };
+    }),
+  };
 }
 
 export interface SessionHealthReport {
@@ -79,8 +97,10 @@ export function inspectSessionHealth(
   coverage?: ParseCoverage,
 ): SessionHealthReport {
   const findings: SessionHealthFinding[] = [];
-  const schemaErrors = parseErrors.filter((error) => error.error.startsWith("schema mismatch"));
-  const skippedErrors = parseErrors.length - schemaErrors.length;
+  const isDrift = (error: ParseError) => error.error.startsWith("schema mismatch");
+  const schemaErrors = parseErrors.filter(isDrift);
+  const skipped = parseErrors.filter((error) => !isDrift(error));
+  const skippedErrors = skipped.length;
   const unknownEvents = coverage?.unknownEvents ?? schemaErrors.length;
   const bookkeepingEvents = coverage?.bookkeepingEvents ?? 0;
 
@@ -92,6 +112,7 @@ export function inspectSessionHealth(
       evidence: `${plural(skippedErrors, "line")} could not be represented as session events and were skipped.`,
       action:
         "Preserve the source file and inspect the reported JSONL lines before relying on this history.",
+      ...linesOf(skipped),
     });
   }
   if (unknownEvents > 0) {
@@ -102,6 +123,7 @@ export function inspectSessionHealth(
       evidence: `${plural(unknownEvents, "line")} used an unfamiliar schema, or an unfamiliar type that carries a message or usage, and remained available through tolerant parsing.`,
       action:
         "Update cc-analyzer if possible; the installed Claude Code version may write newer fields.",
+      ...linesOf(schemaErrors),
     });
   }
 
