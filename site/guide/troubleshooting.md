@@ -55,8 +55,10 @@ or terminals without a TTY, use `cc-analyzer stats`, `insights`, or `report`
 
 ## A report is missing newer sessions
 
-Index-backed views read the cache. Run `cc-analyzer index`; for the web app use
-`cc-analyzer serve --refresh`.
+Index-backed views read the cache. Run `cc-analyzer index`, on the computer that
+runs `serve` if you use the web app. An open page updates by itself within half a
+minute, or as soon as you return to it. `cc-analyzer serve --refresh` indexes
+before it starts.
 
 ## Analyze-with-Claude is unavailable
 
