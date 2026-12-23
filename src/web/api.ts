@@ -700,7 +700,10 @@ export function createApi(db: Database, prices: PricingTable, deps: ApiDeps = {}
   const sessionNotFound = {
     error: "session not found in the index; if it is new, run `cc-analyzer index`",
   };
-  const staleIndex = { error: "session file is missing; re-run `cc-analyzer index`" };
+  const staleIndex = {
+    error: "session file is missing; re-run `cc-analyzer index`",
+    fileMissing: true,
+  };
 
   // The analysis payload plus a server-computed `insights` sibling: the
   // session-scoped what-if needs the pricing table and the cost rank needs the

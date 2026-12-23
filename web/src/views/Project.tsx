@@ -2,6 +2,7 @@ import { labelProjects, projectDisplayName } from "../../../src/core/project-lab
 import {
   EmptyNotice,
   ErrorNotice,
+  GoneNotice,
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
@@ -70,7 +71,7 @@ export function Project({ id }: { id: string }) {
   const projects = useProjects();
   // Three independent fetches: the sessions list gates the page, while the
   // (slower) trends and hot-file queries fill their own panels when they land.
-  const { data, error, errorCause, loading, retry } = useAsync(
+  const { data, error, errorCause, staleCause, loading, retry } = useAsync(
     (signal) => api.sessions(id, signal),
     [id],
   );
@@ -151,6 +152,7 @@ export function Project({ id }: { id: string }) {
         </span>
         <ExportMenu projectId={id} />
       </header>
+      <GoneNotice what="project" cause={staleCause} />
 
       <ViewTabs
         id="project"
