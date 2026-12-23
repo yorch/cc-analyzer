@@ -49,7 +49,7 @@ session charts, transcript views, and export actions.
 
 Only expose a non-loopback host when you understand the trust boundary:
 there is no authentication, and the server serves transcripts. Writes
-(preferences, bulk export, Claude handoff) are refused with `403` off loopback.
+(preferences, ZIP export, Claude handoff) are refused with `403` off loopback.
 Behind a reverse proxy, add `--read-only`; see
 [Privacy and security](/guide/privacy#behind-a-reverse-proxy).
 

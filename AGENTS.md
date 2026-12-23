@@ -1116,7 +1116,13 @@ record key; a new record on `SessionAnalysis` does not compile there until liste
 × 2000 chars) feed the CLI, TUI, web export, and the Markdown/HTML builders
 identically, through one composition: `sessionExporter()` in `session-export.ts`.
 What a redacted export keeps is one sentence, `REDACTED_EXPORT_NOTE` (stats-types), printed in the
-export and wherever one is chosen.
+export and wherever one is chosen; `FULL_EXPORT_NOTE` and `SPLIT_EXPORT_NOTE` are its counterparts.
+File names have one source, `sessionExportFilename()` and `exportName()` (the web keeps the server's
+`Content-Disposition`): they say scope and full/redacted/both, and a redacted one never holds a
+project's or file's private name. `analyze --out` refuses an existing file, and its `--force`
+replaces only what `isSessionReport()` recognizes. CSV columns are only ever added, at the end and in
+`ADDED_COLUMNS`, so files of older releases stay recognizable. The HTML report's per-call tables are
+closed `<details>`, which browsers do not print; its cache hit rate is `buildCacheSeries().hitPct`.
 The weekly digest has its own allowlist in the same module: `redactDigest()` replaces
 names with numbered ones that hold within one document and **re-runs the portfolio rules
 over redacted signals** instead of editing finding text, so a rule may word its finding
@@ -1162,7 +1168,7 @@ through a proxy. So is one with a proxy's header or a non-loopback `Origin`/`Ref
 (`isRemoteRequest()`), because a proxy may rewrite `Host`; one that also adds no header
 cannot be detected, which is what `--read-only` is for. A loopback page on another port
 stays local (SSH forwarding, dev proxy). `GET /api/prefs` carries the reason as `readOnly`,
-and `readOnlyText()` (`read-only.ts`), which names the port `Bun.serve` really listens on, is the one wording for the `403` and the disabled controls. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
+and `READ_ONLY_SCOPE` (what is off, and that everything else stays readable) and `readOnlyText()` (`read-only.ts`), which names the port `Bun.serve` really listens on, is the one wording for the `403` and the disabled controls. `/api/*` refuses `Sec-Fetch-Site: cross-site`/`same-site`, so
 another page cannot trigger an export. Hono answers `HEAD` with the `GET` handler and drops
 the body, so `/api/export` answers it before exporting: its cleanup runs in the body stream. The SPA document's CSP (`spaCsp()` in
 `server.ts`) allows inline scripts **by hash of the served HTML**, computed after
