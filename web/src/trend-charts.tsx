@@ -9,12 +9,15 @@ import {
   type CSSProperties,
   memo,
   type ReactNode,
+  type RefObject,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { EmptyNotice } from "./AsyncNotice.tsx";
+import { announce } from "./announce.tsx";
 import type { DayRow, ModelDayRow, ScatterSession } from "./api.ts";
 import {
   type BurnMetric,
@@ -48,6 +51,8 @@ import { count, duration, usd } from "./format.ts";
 import { link, useHashParam } from "./router.ts";
 import { Seg } from "./Seg.tsx";
 import { SessionLink } from "./SessionLink.tsx";
+import { useWindowed } from "./useWindowed.tsx";
+import { pan, type ZoomWindow, zoomIn } from "./zoom-window.ts";
 
 export type { BurnMetric, Granularity };
 export { areaPath, linePath };
@@ -200,65 +205,94 @@ export function useChartFrame(baseHeight: number, width = CHART_W) {
   return { ref, scale, H: Math.round(baseHeight * clamp(scale, 1, MAX_CHART_STRETCH)) };
 }
 
-/** A collapsed data table whose rows exist only while it is open. `<details>`
+/** A collapsed data table for the chart called `name`, whose rows exist only while it is open. `<details>`
  *  hides its content but React still builds it, and a 30,000-call session
  *  carries five of these. */
-export function DataDetails({ summary, children }: { summary: string; children: () => ReactNode }) {
+export function DataDetails({ name, children }: { name: string; children: () => ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <details className="chart-data" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{summary}</summary>
+      <summary>View data: {name}</summary>
       {open ? children() : null}
     </details>
   );
 }
 
-/** The tabular fallback every chart carries: exact values for keyboard, touch,
- *  and assistive-technology users, and the app's copy/export escape hatch.
- *  Memoized: pass stable `labels` / `values` / `format` from a chart that
- *  re-renders on hover, or an open table is rebuilt on every pointer move.
- *  A null value is a period with nothing to measure. */
-export const ChartData = memo(function ChartData({
-  labels,
-  values,
-  format = String,
-  labelHeading = "Period",
-  valueHeading = "Value",
+export interface DataColumn<R> {
+  heading: string;
+  /** Null, undefined or "" is a value the row does not have. */
+  cell: (row: R, index: number) => ReactNode;
+  /** Words rather than a number: left-aligned. */
+  text?: boolean;
+}
+
+/** Rows a data table shows at first: a session can hold tens of thousands of calls. */
+const DATA_ROWS = 1000;
+
+function DataTable<R>({
+  name,
+  rows,
+  columns,
 }: {
-  labels: string[];
-  values: (number | null)[];
-  format?: (value: number) => string;
-  labelHeading?: string;
-  valueHeading?: string;
+  name: string;
+  rows: readonly R[];
+  columns: readonly DataColumn<R>[];
 }) {
+  const { limit, more } = useWindowed(`data:${name}`, rows.length, DATA_ROWS);
+  const cls = (column: DataColumn<R>) => (column.text ? undefined : "num");
   return (
-    <DataDetails summary="View Chart Data">
-      {() => (
-        <div className="tablewrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{labelHeading}</th>
-                <th className="num">{valueHeading}</th>
+    <>
+      <div className="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              {columns.map((c) => (
+                <th key={c.heading} className={cls(c)}>
+                  {c.heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice(0, limit).map((row, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: point order is fixed
+              <tr key={i}>
+                {columns.map((c) => {
+                  const value = c.cell(row, i);
+                  return (
+                    <td key={c.heading} className={cls(c)}>
+                      {value === null || value === undefined || value === "" ? "—" : value}
+                    </td>
+                  );
+                })}
               </tr>
-            </thead>
-            <tbody>
-              {labels.map((label, index) => {
-                const value = values[index] ?? null;
-                return (
-                  <tr key={label}>
-                    <td>{label}</td>
-                    <td className="num">{value === null ? "—" : format(value)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </DataDetails>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {more}
+    </>
   );
-});
+}
+
+/** The tabular fallback every chart carries: exact values for keyboard, touch,
+ *  and assistive-technology users, and the app's copy/export escape hatch. It
+ *  holds everything the chart and its tooltip show, one column each, not just
+ *  the plotted value.
+ *  Memoized: pass stable `rows` and `columns` from a chart that re-renders on
+ *  hover, or an open table is rebuilt on every pointer move. */
+export const ChartData = memo(function ChartData<R>(props: {
+  name: string;
+  rows: readonly R[];
+  columns: readonly DataColumn<R>[];
+}) {
+  return <DataDetails name={props.name}>{() => <DataTable {...props} />}</DataDetails>;
+}) as <R>(props: {
+  /** What the chart is called; a page carries several of these. */
+  name: string;
+  rows: readonly R[];
+  columns: readonly DataColumn<R>[];
+}) => ReactNode;
 
 /** x position of point i out of n across a `width` viewport. */
 export const xScale =
@@ -331,10 +365,10 @@ export function LineChart({
   const { ref, scale, H } = useChartFrame(height);
   const tick = format;
   const full = values.length;
-  // Brush-to-zoom keeps a window [lo, hi] into the full series; drag across the
-  // chart to set it, and everything below (hover, dots, axis) reads the window
+  // Zoom keeps a window [lo, hi] into the full series; drag across the chart or
+  // use the buttons under it to set it, and everything below (hover, dots, axis) reads the window
   // while the tabular fallback still shows every point.
-  const [zoom, setZoom] = useState<[number, number] | null>(null);
+  const [zoom, setZoom] = useState<ZoomWindow | null>(null);
   const lo = zoom ? clamp(zoom[0], 0, Math.max(full - 1, 0)) : 0;
   const hi = zoom ? clamp(zoom[1], lo, Math.max(full - 1, 0)) : Math.max(full - 1, 0);
   const zoomed = zoom !== null && hi - lo >= 1 && (lo > 0 || hi < full - 1);
@@ -345,8 +379,8 @@ export function LineChart({
   const vLabels = zoomed ? labels.slice(lo, hi + 1) : labels;
   const n = vValues.length;
   const max = maxOf(present(vValues), 1e-9);
-  // aria-label describes the whole series, not the mouse-only zoom window — an
-  // AT user can't brush, so the summary must not silently narrow.
+  // aria-label describes the whole series, zoomed or not: the summary must not
+  // silently narrow.
   const fullMax = maxOf(present(values), 1e-9);
   const x = xScale(n);
   const y = valueScale(max, H);
@@ -431,6 +465,19 @@ export function LineChart({
     setBrush(null);
     bind.onPointerLeave();
   };
+  const columns = useMemo<DataColumn<string>[]>(
+    () => [
+      { heading: "Period", text: true, cell: (label) => label },
+      {
+        heading: title,
+        cell: (_, i) => {
+          const v = values[i] ?? null;
+          return v === null ? null : format(v);
+        },
+      },
+    ],
+    [title, values, format],
+  );
   const brushRect = brush
     ? { x: Math.min(brush.a, brush.b), w: Math.abs(brush.a - brush.b) }
     : null;
@@ -488,17 +535,96 @@ export function LineChart({
       </div>
       <div className="axis">
         <span>{vLabels[0]}</span>
-        {zoomed ? (
-          <button type="button" className="chart-reset" onClick={() => setZoom(null)}>
-            reset zoom ({n} of {full})
-          </button>
-        ) : (
-          <span className="muted">drag to zoom · click to pin</span>
-        )}
         <span>{vLabels[n - 1]}</span>
       </div>
-      <ChartData labels={labels} values={values} format={format} valueHeading={title} />
+      {full > 2 && (
+        <ZoomControls
+          title={title}
+          labels={labels}
+          window={[lo, hi]}
+          zoomed={zoomed}
+          center={pinned && active ? lo + active.i : undefined}
+          onChange={(next) => {
+            setZoom(next);
+            unpin();
+          }}
+        />
+      )}
+      <ChartData name={title.toLowerCase()} rows={labels} columns={columns} />
     </>
+  );
+}
+
+/** The way to zoom without dragging: halve the window (around a pinned point),
+ *  then move it. */
+function ZoomControls({
+  title,
+  labels,
+  window: view,
+  zoomed,
+  center,
+  onChange,
+}: {
+  title: string;
+  labels: string[];
+  window: ZoomWindow;
+  zoomed: boolean;
+  center?: number;
+  onChange: (next: ZoomWindow | null) => void;
+}) {
+  const full = labels.length;
+  const [lo, hi] = view;
+  const enlarge = useRef<HTMLButtonElement>(null);
+  // The other buttons leave with the zoom; the keyboard stays on this one.
+  const reset = useRef(false);
+  useEffect(() => {
+    if (reset.current && !zoomed) enlarge.current?.focus({ preventScroll: true });
+    reset.current = false;
+  }, [zoomed]);
+  const go = (next: ZoomWindow) => {
+    if (next[0] === lo && next[1] === hi) return;
+    onChange(next);
+    announce(
+      `${title}: ${labels[next[0]]} to ${labels[next[1]]}, ${next[1] - next[0] + 1} of ${full} points`,
+    );
+  };
+  // Never `disabled` at an end: that would drop the focus of whoever just
+  // pressed it.
+  const step = (label: string, next: ZoomWindow, ref?: RefObject<HTMLButtonElement | null>) => (
+    <button
+      ref={ref}
+      type="button"
+      className="chart-button"
+      aria-disabled={next[0] === lo && next[1] === hi}
+      onClick={() => go(next)}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <fieldset className="chart-zoom">
+      <legend className="sr-only">Zoom: {title}</legend>
+      {step("Zoom in", zoomIn(view, center), enlarge)}
+      {zoomed ? (
+        <>
+          {step("← Earlier", pan(view, -1, full))}
+          {step("Later →", pan(view, 1, full))}
+          <button
+            type="button"
+            className="chart-button"
+            onClick={() => {
+              reset.current = true;
+              onChange(null);
+              announce(`${title}: all ${full} points`);
+            }}
+          >
+            Reset zoom ({hi - lo + 1} of {full})
+          </button>
+        </>
+      ) : (
+        <span className="muted">or drag across the chart · click to pin</span>
+      )}
+    </fieldset>
   );
 }
 
@@ -781,7 +907,7 @@ function ModelMixTable({
   }
   const entries = [...periods.entries()].filter(([, m]) => [...m.values()].some((v) => v > 0));
   return (
-    <DataDetails summary="View Chart Data">
+    <DataDetails name="model mix">
       {() => (
         <>
           <p className="muted spark-cap">
@@ -981,7 +1107,7 @@ export const Scatter = memo(function Scatter({
           {dropped === 1 ? "is" : "are"} not plotted.
         </p>
       )}
-      <DataDetails summary="View Session Data">
+      <DataDetails name="cost × duration">
         {() => (
           <div className="tablewrap">
             <table>
@@ -991,6 +1117,7 @@ export const Scatter = memo(function Scatter({
                   <th className="num">Cost</th>
                   <th className="num">Wall</th>
                   <th className="num">Active</th>
+                  <th className="num">Turns</th>
                 </tr>
               </thead>
               <tbody>
@@ -1002,6 +1129,7 @@ export const Scatter = memo(function Scatter({
                     <td className="num">{usd(point.cost)}</td>
                     <td className="num">{duration(point.durationMs)}</td>
                     <td className="num">{duration(point.activeMs)}</td>
+                    <td className="num">{count(point.turns)}</td>
                   </tr>
                 ))}
               </tbody>
