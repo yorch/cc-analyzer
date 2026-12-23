@@ -63,7 +63,7 @@ export function useOutsideClick(open: boolean, setter: unknown, close: () => voi
 }
 
 /** Clamp `v` into [lo, hi]. */
-export const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+export const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : Math.min(v, hi));
 
 /** Run `close` on Escape while `open`: a tooltip under the pointer (or pinned)
  *  covers the marks beneath it, and moving the pointer away is not an option

@@ -180,12 +180,7 @@ export const schemaByType: Record<string, z.ZodType> = {
 };
 
 export type SessionEvent =
-  | AssistantEvent
-  | UserEvent
-  | SystemEvent
-  | AiTitleEvent
-  | UnknownEvent
-  | Record<string, unknown>;
+  AssistantEvent | UserEvent | SystemEvent | AiTitleEvent | UnknownEvent | Record<string, unknown>;
 
 /**
  * How much of a session file this parser actually understood — the honesty
