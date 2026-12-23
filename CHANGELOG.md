@@ -1,5 +1,17 @@
 # cc-analyzer
 
+## 0.30.1
+
+### Patch Changes
+
+- [#161](https://github.com/yorch/cc-analyzer/pull/161) [`56dc95e`](https://github.com/yorch/cc-analyzer/commit/56dc95e4cdcf14dc58888d43e8e68e5a53381596) Thanks [@yorch](https://github.com/yorch)! - Updated dependencies: React 19.3, the Plausible tracker, the bundled fonts and the build tools.
+
+- [#166](https://github.com/yorch/cc-analyzer/pull/166) [`d00b809`](https://github.com/yorch/cc-analyzer/commit/d00b8099d76295d990f4e0612ac19b298a5c4cd4) Thanks [@yorch](https://github.com/yorch)! - The diagrams on the docs site are large enough to read, and the one on the docs-site page shows again. They are now drawn with Mermaid 13.
+
+- [#164](https://github.com/yorch/cc-analyzer/pull/164) [`b877a2c`](https://github.com/yorch/cc-analyzer/commit/b877a2c1db59f385a06f1854c8d6ac6cd004c604) Thanks [@yorch](https://github.com/yorch)! - Updated the web server framework to Hono 5.
+
+- [#165](https://github.com/yorch/cc-analyzer/pull/165) [`cd192ef`](https://github.com/yorch/cc-analyzer/commit/cd192efac5a1792ddc97bdbd183d11f420d17dd9) Thanks [@yorch](https://github.com/yorch)! - The terminal UI no longer erases what was in your terminal's scroll-back before you opened it. It now uses Ink 8.
+
 ## 0.30.0
 
 ### Minor Changes
