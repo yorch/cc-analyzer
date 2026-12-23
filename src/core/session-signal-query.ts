@@ -15,6 +15,7 @@ import type { PricingGap } from "./pricing.ts";
 import { knownProjectLabels, LAST_ACTIVITY_MS, ROW_CLAUDE_DIR, sessionRefs } from "./queries.ts";
 import {
   type EvidenceSession,
+  isDatedList,
   type SessionSignal,
   type SessionsEvidence,
   SIGNAL_INFO,
@@ -89,6 +90,21 @@ const COLUMNS: Record<SessionSignal, { v?: string; o?: string; a?: string; b?: s
   unparsed: { v: "COALESCE(parse_errors, 0) + COALESCE(unknown_events, 0)", o: "parse_lines" },
 };
 
+/** The same for a signal measured within a range of call days (`DATED_JOIN`). */
+const DATED_COLUMNS: Partial<Record<SessionSignal, { v: string; o: string }>> = {
+  cost: { v: "u_cost", o: "cost_total" },
+  "cache-waste": { v: "u_waste", o: "u_write_cost" },
+  subagents: { v: "u_subagents", o: "u_cost" },
+};
+
+/** Each session's usage on the days in range, from the rows every dated figure
+ *  in `stats.ts` sums, so a list adds up to the bar or week it was opened from. */
+const datedJoin = (days: string): string =>
+  `JOIN (SELECT path AS u_path, SUM(cost_total) AS u_cost, SUM(cache_waste) AS u_waste,
+      SUM(cost_cache_write) AS u_write_cost, SUM(sidechain_cost) AS u_subagents,
+      SUM(${CACHE_WRITE}) AS u_written, SUM(cache_read) AS u_read
+    FROM session_usage WHERE ${days} GROUP BY path) ON u_path = path`;
+
 const sum = (counts: Counts): number => Object.values(counts).reduce((s, c) => s + c, 0);
 /** One tool's count. `Object.hasOwn`: a tool may be called "constructor". */
 const countOf = (counts: Counts, name: string): number =>
@@ -145,10 +161,14 @@ export function sessionsBySignal(
   // and do nothing.
   const perTool = signal === "retries" || signal === "tool-errors";
   const scope: SignalScope = perTool ? requested : { ...requested, tool: undefined };
-  const { projectId, tool, version, idle, from, to } = scope;
-  const col = COLUMNS[signal];
+  const { projectId, tool, version, idle, from, to, activeFrom, activeTo } = scope;
+  const dated = isDatedList(signal, scope);
+  const col = { ...COLUMNS[signal], ...(dated ? DATED_COLUMNS[signal] : {}) };
   const where: string[] = [];
   const binds: string[] = [];
+  // The join comes before the WHERE clause, so its days are bound first.
+  const days = [...(activeFrom ? ["day >= ?"] : []), ...(activeTo ? ["day <= ?"] : [])];
+  for (const day of [activeFrom, activeTo]) if (day) binds.push(day);
   const add = (clause: string, value: string | undefined) => {
     if (!value) return;
     where.push(clause);
@@ -172,10 +192,12 @@ export function sessionsBySignal(
         turns, api_calls AS apiCalls, tool_calls AS toolCalls,
         ${LAST_ACTIVITY_MS} AS mtimeMs,
         duration_ms AS durationMs, COALESCE(active_ms, 0) AS activeMs,
-        versions_json AS versions, (${CACHE_WRITE}) AS written, cache_read AS read,
+        versions_json AS versions, ${dated ? "u_written" : `(${CACHE_WRITE})`} AS written,
+        ${dated ? "u_read" : "cache_read"} AS read,
         ${col.v ?? "NULL"} AS v, ${col.o ?? "NULL"} AS o,
         ${col.a ?? "NULL"} AS a, ${col.b ?? "NULL"} AS b
-      FROM sessions ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}`,
+      FROM sessions ${days.length > 0 ? datedJoin(days.join(" AND ")) : ""}
+      ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}`,
     )
     .all(...binds) as Row[];
 
@@ -199,13 +221,16 @@ export function sessionsBySignal(
     written += row.written ?? 0;
     read += row.read ?? 0;
     const m = compacted ? { value: compacted.get(row.path) ?? 0 } : measure(signal, row, tool);
+    // A session's whole cost is worth a mention only when these days are part of it.
+    if (dated && signal === "cost" && (m.of ?? 0) - m.value < 0.005) m.of = undefined;
     total += m.value;
     if (signal === "test-streak") {
       // Out of the sessions that ran tests at all, as the rule judges it.
       if (Object.keys(parseJson<Counts>(row.a, {})).some(isTestCommand)) of += 1;
     } else of += m.of ?? 0;
     for (const g of m.gaps ?? []) unpriced.set(g.model, (unpriced.get(g.model) ?? 0) + g.tokens);
-    if (m.value <= 0 || m.value < min) continue;
+    // A dated cost list is also the list of who was active, free calls included.
+    if ((m.value <= 0 && !(dated && signal === "cost")) || m.value < min) continue;
     values.push(m.value);
     listed.push({
       sessionId: row.sessionId,
@@ -248,7 +273,7 @@ export function sessionsBySignal(
     ...(signal === "context-tax"
       ? { median: percentile(values, 0.5), p90: percentile(values, 0.9) }
       : {}),
-    ...(signal === "cost" && !from && !to && !version && !idle
+    ...(signal === "cost" && !from && !to && days.length === 0 && !version && !idle
       ? { topDecileShare: costDistribution(db, projectId).topDecileShare }
       : {}),
     ...(signal === "cache-waste" ? { ratio: written > 0 ? read / written : 0 } : {}),

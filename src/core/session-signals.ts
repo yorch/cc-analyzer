@@ -167,7 +167,28 @@ export interface SignalScope {
   /** Inclusive start-day range, YYYY-MM-DD. */
   from?: string;
   to?: string;
+  /** Inclusive range of days API calls were made on, the days spend counts on.
+   *  A session that ran over several days is in each of them. */
+  activeFrom?: string;
+  activeTo?: string;
 }
+
+/** Signals stored per day, so a call-day range measures them within the range. */
+const DATED_SIGNALS: ReadonlySet<SessionSignal> = new Set(["cost", "cache-waste", "subagents"]);
+
+const hasCallDays = (scope: SignalScope): boolean => Boolean(scope.activeFrom || scope.activeTo);
+
+/** True when the list's values cover the range's API calls, not whole sessions. */
+export const isDatedList = (signal: SessionSignal, scope: SignalScope): boolean =>
+  hasCallDays(scope) && DATED_SIGNALS.has(signal);
+
+/** What a call-day range does to the figures of a list; nothing without one. */
+export const callDayNote = (signal: SessionSignal, scope: SignalScope): string | undefined =>
+  !hasCallDays(scope)
+    ? undefined
+    : isDatedList(signal, scope)
+      ? `${SIGNAL_INFO[signal].name} counts only the API calls of these days. The other columns cover each whole session.`
+      : "Listed are the sessions with API calls on these days. The figures cover each whole session.";
 
 /** Parts of the app a finding can point at when no session list shows its number. */
 export type EvidenceSection =
@@ -290,6 +311,7 @@ export function signalDetail(signal: SessionSignal, row: SignalSession): string 
     } else if (signal === "unparsed") {
       parts.push(`${((row.value / row.of) * 100).toFixed(1)}% of ${plural(row.of, "line")}`);
     } else if (signal === "cache-waste") parts.push(`${share} of ${formatUSD(row.of)} written`);
+    else if (signal === "cost") parts.push(`${share} of the session's ${formatUSD(row.of)}`);
     else parts.push(`${share} of ${formatUSD(row.of)}`);
   }
   if (row.names && row.names.length > 0) parts.push(row.names.join(", "));
@@ -300,6 +322,13 @@ export function signalDetail(signal: SessionSignal, row: SignalSession): string 
 export const signalEmptyText = (signal: SessionSignal, scanned: number): string =>
   `None of the ${plural(scanned, "session")} here has any ${SIGNAL_INFO[signal].name.toLowerCase()}.` +
   (SIGNAL_INFO[signal].neutral ? "" : " That is good news.");
+
+/** A call-day range in words. */
+export function callDayLabel({ activeFrom: from, activeTo: to }: SignalScope): string {
+  if (from && to) return `API calls ${from === to ? `on ${from}` : `${from} to ${to}`}`;
+  if (from) return `API calls ${from} or later`;
+  return to ? `API calls ${to} or earlier` : "";
+}
 
 /** Which slice of the portfolio a list covers, read beside the finding (which
  *  names the project) or the project's own heading. */
@@ -312,6 +341,8 @@ export function scopeLabel(scope: SignalScope): string {
   if (scope.from && scope.to) parts.push(`started ${scope.from} to ${scope.to}`);
   else if (scope.from) parts.push(`started ${scope.from} or later`);
   else if (scope.to) parts.push(`started ${scope.to} or earlier`);
+  const calls = callDayLabel(scope);
+  if (calls) parts.push(calls);
   return parts.join(" · ");
 }
 

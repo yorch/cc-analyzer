@@ -636,6 +636,19 @@ describe("web API", () => {
     expect(otherBody.period.start).toBe("2026-06-22");
   });
 
+  test("GET /api/session-signals takes a range of call days and checks it", async () => {
+    const get = (q: string) => api.request(`/api/session-signals?signal=cost&${q}`);
+    const report = (await (
+      await api.request("/api/report?week=2026-07-03")
+    ).json()) as WeeklyDigest;
+    const list = (await (
+      await get(`active-from=${report.period.start}&active-to=${report.period.end}`)
+    ).json()) as { total: number; sessions: number; scope: unknown };
+    expect(list.total).toBeCloseTo(report.headline.cost.current, 9);
+    expect(list.sessions).toBe(report.headline.sessions.current);
+    expect((await get("active-from=soon")).status).toBe(400);
+  });
+
   test("GET /api/report rejects a malformed week", async () => {
     const res = await api.request("/api/report?week=nope");
     expect(res.status).toBe(400);

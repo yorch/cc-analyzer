@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   memo,
   type ReactNode,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -18,6 +19,7 @@ import { EmptyNotice } from "./AsyncNotice.tsx";
 import type { DayRow, ModelDayRow, ScatterSession } from "./api.ts";
 import {
   type BurnMetric,
+  bucketRange,
   bucketSeries,
   calendarDays,
   fillDailyGaps,
@@ -43,6 +45,7 @@ import {
   viewBoxX,
 } from "./chart-hover.tsx";
 import { areaPath, linePath } from "./chart-path.ts";
+import { callDaysHref } from "./evidence-link.ts";
 import { maxOf } from "./extent.ts";
 import { count, duration, usd } from "./format.ts";
 import { link, useHashParam } from "./router.ts";
@@ -224,12 +227,15 @@ export const ChartData = memo(function ChartData({
   format = String,
   labelHeading = "Period",
   valueHeading = "Value",
+  hrefOf,
 }: {
   labels: string[];
   values: (number | null)[];
   format?: (value: number) => string;
   labelHeading?: string;
   valueHeading?: string;
+  /** Where a label leads, when it leads somewhere. */
+  hrefOf?: (label: string) => string | undefined;
 }) {
   return (
     <DataDetails summary="View Chart Data">
@@ -245,9 +251,10 @@ export const ChartData = memo(function ChartData({
             <tbody>
               {labels.map((label, index) => {
                 const value = values[index] ?? null;
+                const href = hrefOf?.(label);
                 return (
                   <tr key={label}>
-                    <td>{label}</td>
+                    <td>{href ? <a href={href}>{label}</a> : label}</td>
                     <td className="num">{value === null ? "—" : format(value)}</td>
                   </tr>
                 );
@@ -317,6 +324,7 @@ export function LineChart({
   area = false,
   title,
   color = "var(--signal)",
+  hrefOf,
 }: {
   /** One per label; null is a period with nothing to measure, drawn as a gap. */
   values: (number | null)[];
@@ -327,6 +335,8 @@ export function LineChart({
   /** What the line measures: the tooltip row, svg title and aria-label. */
   title: string;
   color?: string;
+  /** The sessions behind a point, linked from its pinned tooltip and the table. */
+  hrefOf?: (label: string) => string | undefined;
 }) {
   const { ref, scale, H } = useChartFrame(height);
   const tick = format;
@@ -483,6 +493,7 @@ export function LineChart({
               value={active.p === null ? "no data" : tick(active.p)}
               color={color}
             />
+            {pinned && <SessionsLink href={hrefOf?.(vLabels[active.i] ?? "")} />}
           </ChartTip>
         )}
       </div>
@@ -497,10 +508,19 @@ export function LineChart({
         )}
         <span>{vLabels[n - 1]}</span>
       </div>
-      <ChartData labels={labels} values={values} format={format} valueHeading={title} />
+      <ChartData
+        labels={labels}
+        values={values}
+        format={format}
+        valueHeading={title}
+        hrefOf={hrefOf}
+      />
     </>
   );
 }
+
+const SessionsLink = ({ href }: { href: string | undefined }) =>
+  href ? <a href={href}>show sessions →</a> : null;
 
 /* ——— Burn panel (owns its metric/granularity controls) ———————————————— */
 
@@ -510,7 +530,13 @@ const BURN_TITLES: Record<BurnMetric, string> = {
   sessions: "Sessions",
 };
 
-export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] }) {
+export const BurnPanel = memo(function BurnPanel({
+  daily,
+  projectId,
+}: {
+  daily: DayRow[];
+  projectId?: string;
+}) {
   const metrics = ["cost", "tokens", "sessions"] as const;
   const granularities = ["day", "week", "month"] as const;
   const [metric, setMetric] = useHashParam<BurnMetric>("burn", "cost", metrics);
@@ -543,6 +569,13 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
   const series = useMemo(() => bucketSeries(filled, granularity), [filled, granularity]);
   const values = useMemo(() => series.map((p) => metricValue(p, metric)), [series, metric]);
   const labels = useMemo(() => series.map((p) => p.label), [series]);
+  const hrefOf = useCallback(
+    (label: string) =>
+      series.some((p) => p.label === label && p.sessions > 0)
+        ? callDaysHref(bucketRange(label, granularity), projectId)
+        : undefined,
+    [series, granularity, projectId],
+  );
   const total = seriesTotal(daily, metric);
   const peakIdx = values.reduce((b, v, i) => (v > (values[b] ?? -1) ? i : b), 0);
   const avg = seriesAverage(values, metric);
@@ -586,6 +619,7 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
             height={220}
             area
             title={BURN_TITLES[metric]}
+            hrefOf={hrefOf}
           />
         </>
       )}
@@ -613,13 +647,19 @@ const MIX_COLORS = [
  *  daily table is data, not a reading. */
 const MIX_TABLE_MAX_DAYS = 92;
 
-export const ModelMix = memo(function ModelMix({ rows }: { rows: ModelDayRow[] }) {
+export const ModelMix = memo(function ModelMix({
+  rows,
+  projectId,
+}: {
+  rows: ModelDayRow[];
+  projectId?: string;
+}) {
   // Guard here so the chart body's hooks stay unconditional (rules of hooks).
   if (rows.length === 0) return <EmptyNotice>No dated model spend in the index.</EmptyNotice>;
-  return <ModelMixChart rows={rows} />;
+  return <ModelMixChart rows={rows} projectId={projectId} />;
 });
 
-function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
+function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: string }) {
   const firstDay = rows[0]?.day ?? "";
   const lastDay = rows[rows.length - 1]?.day ?? "";
   const modelTotals = new Map<string, number>();
@@ -724,6 +764,13 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
               ) : null;
             })}
             <TipRow label="total" value={usd(dayTotal(hd.p))} />
+            {pinned && (
+              <SessionsLink
+                href={
+                  byDay.has(hd.p) ? callDaysHref({ start: hd.p, end: hd.p }, projectId) : undefined
+                }
+              />
+            )}
           </ChartTip>
         )}
       </div>

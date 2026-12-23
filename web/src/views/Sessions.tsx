@@ -2,6 +2,7 @@ import { projectDisplayName } from "../../../src/core/project-labels.ts";
 import { EmptyNotice, LoadingNotice, ProjectFetchErrorNotice } from "../AsyncNotice.tsx";
 import {
   api,
+  callDayNote,
   costFramingNote,
   formatSignalNumber,
   isSessionSignal,
@@ -53,11 +54,13 @@ export function Sessions() {
   const [idle, setIdle] = useHashParam<string>(SCOPE_PARAMS.idle, "");
   const [from, setFrom] = useHashParam<string>(SCOPE_PARAMS.from, "");
   const [to, setTo] = useHashParam<string>(SCOPE_PARAMS.to, "");
+  const [activeFrom, setActiveFrom] = useHashParam<string>(SCOPE_PARAMS.activeFrom, "");
+  const [activeTo, setActiveTo] = useHashParam<string>(SCOPE_PARAMS.activeTo, "");
   const projects = useProjects();
-  const asked = { projectId, tool, version, idle, from, to };
+  const asked = { projectId, tool, version, idle, from, to, activeFrom, activeTo };
   const { data, error, errorCause, loading, refreshing, retry } = useAsync(
     (signal) => api.sessionSignals(by, asked, signal),
-    [by, projectId, tool, version, idle, from, to],
+    [by, projectId, tool, version, idle, from, to, activeFrom, activeTo],
   );
 
   const project = error ? projects.data?.find((p) => p.projectId === projectId) : data?.project;
@@ -65,6 +68,10 @@ export function Sessions() {
     ? rootLabeller([project], projects.data)(project)
     : projectDisplayName(null, projectId);
   const filters = scopeFilters(error ? asked : data?.scope, projectName);
+  const clearCallDays = () => {
+    setActiveFrom("");
+    setActiveTo("");
+  };
   const clear = {
     projectId: setProject,
     tool: setTool,
@@ -72,6 +79,8 @@ export function Sessions() {
     idle: setIdle,
     from: setFrom,
     to: setTo,
+    activeFrom: clearCallDays,
+    activeTo: clearCallDays,
   };
 
   return (
@@ -174,6 +183,7 @@ function SignalTable({
   const { limit, more } = useWindowed("signals", sort.sorted.length, ROWS_STEP);
   const info = SIGNAL_INFO[data.signal];
   const caveat = signalCaveat(data.signal);
+  const dayNote = callDayNote(data.signal, data.scope);
   const framing = info.money ? costFramingNote(data.costBasis) : undefined;
   const showDetail = data.rows.some((s) => signalDetail(data.signal, s) !== "");
   // The cost column would only repeat the ranked value.
@@ -191,6 +201,7 @@ function SignalTable({
       <p>
         <strong>{signalSummary(data, data.costBasis)}</strong>
       </p>
+      {dayNote && <p className="muted">{dayNote}</p>}
       {framing && <p className="muted">{framing}</p>}
       {caveat && <p className="muted">{caveat}</p>}
       <SearchField

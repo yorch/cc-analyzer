@@ -115,6 +115,15 @@ export function fillMonthGaps(rows: MonthRow[]): MonthRow[] {
   return out;
 }
 
+/** The days a `bucketSeries` label stands for. */
+export function bucketRange(label: string, granularity: Granularity): DayRange {
+  if (granularity === "day") return { start: label, end: label };
+  if (granularity === "week") return { start: label, end: shiftDay(label, 6) };
+  const start = `${label}-01`;
+  // 31 days on is always the next month, whose first day minus one ends this one.
+  return { start, end: shiftDay(`${shiftDay(start, 31).slice(0, 7)}-01`, -1) };
+}
+
 /**
  * Regroup the daily series into day / week / month buckets, summing each metric.
  * Quiet periods are kept as zero buckets (`fillDailyGaps`), so the points are

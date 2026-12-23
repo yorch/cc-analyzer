@@ -395,10 +395,13 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   api.get("/api/session-signals", (c) => {
     const signal = c.req.query("signal");
     if (!isSessionSignal(signal)) return c.json({ error: "unknown signal" }, 400);
-    const from = c.req.query("from") || undefined;
-    const to = c.req.query("to") || undefined;
-    if ((from && !isDayString(from)) || (to && !isDayString(to))) {
-      return c.json({ error: "from and to must be YYYY-MM-DD days" }, 400);
+    // `from`/`to` pick sessions by start day, `active-from`/`active-to` by the
+    // days their API calls were made on.
+    const [from, to, activeFrom, activeTo] = ["from", "to", "active-from", "active-to"].map(
+      (name) => c.req.query(name) || undefined,
+    );
+    if ([from, to, activeFrom, activeTo].some((day) => day && !isDayString(day))) {
+      return c.json({ error: "from, to, active-from and active-to must be YYYY-MM-DD days" }, 400);
     }
     const project = c.req.query("project") || undefined;
     const p = project ? projectParam(c, project) : undefined;
@@ -410,6 +413,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       idle: c.req.query("idle") || undefined,
       from,
       to,
+      activeFrom,
+      activeTo,
     });
     return c.json({
       ...report,

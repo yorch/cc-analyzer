@@ -1,4 +1,4 @@
-import { memo, type SyntheticEvent, useMemo, useState } from "react";
+import { memo, type ReactNode, type SyntheticEvent, useMemo, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
 import {
   ATTRIBUTION_NOTE,
@@ -18,7 +18,7 @@ import {
   weekOf,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
-import { sectionId } from "../evidence-link.ts";
+import { callDaysHref, sectionId } from "../evidence-link.ts";
 import { maxOf } from "../extent.ts";
 import { count, usd } from "../format.ts";
 import { useHashParam } from "../router.ts";
@@ -43,12 +43,14 @@ const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // strftime %w, Monday first
 /** Hover tooltips (`<title>`) never fire on touch or from the keyboard, so a
  *  heat/calendar chart pairs with its data table and says so: the hint button
  *  opens the `<details>` the chart already ships. */
-function useDataTable() {
+function useDataTable(clickable = false) {
   const [open, setOpen] = useState(false);
   return {
     hint: (
       <p className="muted chart-hint">
-        Hover a cell for its value.{" "}
+        {clickable
+          ? "Hover a cell for its value, click it for that day’s sessions."
+          : "Hover a cell for its value."}{" "}
         <button type="button" className="linklike" onClick={() => setOpen(true)}>
           Show data table
         </button>{" "}
@@ -162,6 +164,15 @@ const MONTH_LABELS = [
 /** The four filled steps of the calendar's intensity ramp, least to most. */
 const CAL_LEGEND_STEPS = [0.4, 0.6, 0.8, 1];
 
+const CellLink = ({ day, children }: { day: string | undefined; children: ReactNode }) =>
+  day ? (
+    <a href={callDaysHref({ start: day, end: day })} tabIndex={-1}>
+      {children}
+    </a>
+  ) : (
+    children
+  );
+
 const Calendar = memo(function Calendar({
   daily,
   metric,
@@ -169,7 +180,7 @@ const Calendar = memo(function Calendar({
   daily: DayRow[];
   metric: HeatMetric;
 }) {
-  const table = useDataTable();
+  const table = useDataTable(true);
   const grid = calendarWeeks(
     daily.map((d) => ({ day: d.day, v: metric === "cost" ? d.cost : d.sessions })),
     CAL_WEEKS,
@@ -229,20 +240,23 @@ const Calendar = memo(function Calendar({
         ))}
         {grid.weeks.map((col, wi) =>
           col.map((c, ri) => (
-            <rect
-              key={c.day}
-              x={wi * (cell + gap)}
-              y={ri * (cell + gap) + top}
-              width={cell}
-              height={cell}
-              rx={2}
-              className={c.v > 0 ? "cal-cell on" : "cal-cell"}
-              style={
-                c.v > 0 ? { opacity: 0.25 + 0.75 * Math.sqrt(c.v / (grid.max || 1)) } : undefined
-              }
-            >
-              <title>{`${c.day} — ${fmt(metric, c.v)}`}</title>
-            </rect>
+            // Out of the tab order: the table below holds the same links, and
+            // 371 stops would be no help.
+            <CellLink key={c.day} day={c.v > 0 ? c.day : undefined}>
+              <rect
+                x={wi * (cell + gap)}
+                y={ri * (cell + gap) + top}
+                width={cell}
+                height={cell}
+                rx={2}
+                className={c.v > 0 ? "cal-cell on" : "cal-cell"}
+                style={
+                  c.v > 0 ? { opacity: 0.25 + 0.75 * Math.sqrt(c.v / (grid.max || 1)) } : undefined
+                }
+              >
+                <title>{`${c.day} — ${fmt(metric, c.v)}`}</title>
+              </rect>
+            </CellLink>
           )),
         )}
       </svg>
@@ -276,7 +290,9 @@ const Calendar = memo(function Calendar({
                 .filter((cell) => cell.v > 0)
                 .map((cell) => (
                   <tr key={cell.day}>
-                    <td>{cell.day}</td>
+                    <td>
+                      <a href={callDaysHref({ start: cell.day, end: cell.day })}>{cell.day}</a>
+                    </td>
                     <td className="num">{fmt(metric, cell.v)}</td>
                   </tr>
                 ))}
@@ -499,7 +515,15 @@ export function Trends() {
           <Card
             label="Peak Spend Day"
             value={peakDay ? usd(peakDay.cost) : "—"}
-            sub={peakDay?.day ?? "No dated sessions"}
+            sub={
+              peakDay ? (
+                <a href={callDaysHref({ start: peakDay.day, end: peakDay.day })}>
+                  {peakDay.day} sessions →
+                </a>
+              ) : (
+                "No dated sessions"
+              )
+            }
           />
           <Card
             label="Latest Tool Error Rate"
