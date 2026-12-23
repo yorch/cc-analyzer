@@ -7,6 +7,8 @@
  * cache-read. Getting cache accounting right is where most of the money hides.
  */
 
+import { ownValue } from "./records.ts";
+
 /** The five per-token rates, without the tier/window metadata. */
 export interface TokenRates {
   inputCostPerToken: number;
@@ -116,7 +118,7 @@ export function correctPricing(
 ): PricingTable {
   let corrected: PricingTable | undefined;
   for (const c of corrections) {
-    const entry = table[c.model];
+    const entry = ownValue(table, c.model);
     if (!entry || !matches(entry, c.when)) continue;
     corrected ??= { ...table };
     corrected[c.model] = { ...entry, ...c.use };

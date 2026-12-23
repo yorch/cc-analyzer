@@ -137,8 +137,11 @@ preceding one on the same chain — chain identity resolves through `parentUuid`
 so parallel subagents get independent cursors, and every cursor resets at each
 new turn); and the two **thrash** signals (schema v12) — *test-fail streak*
 (`testFailStreak`: the longest run of consecutive failing test runs on one
-chain; a pass resets it, non-test calls in between don't, new turn resets — the
-edit→test→fail loop; unlike command heads this bakes `isTestCommand()` into the
+chain; a pass resets it, non-test calls in between don't, new turn resets.
+`testStreakEdits` counts the file edits between those runs, and only with one is
+it called an edit-test loop; `testRetries` is the part of `retries` that ran the
+same test again, so `retry-churn` and `turnFlags()` do not report it a second time
+(both schema v26); unlike command heads this bakes `isTestCommand()` into the
 index and needs a reindex to evolve, the trade-off `testRuns` already makes)
 and *redundant reads* (`redundantReads`/`rereadFiles`: per chain, `Read`s of
 the same `file_path` beyond the second — the third read is the first redundant
@@ -239,8 +242,9 @@ charts describe the same calls), **idle-gap markers** on the burn series
 chart's "idle" total is `durationMs − activeMs` and a long-running tool whose
 result lands mid-gap is active, never phantom idle), the **headroom
 projection** (`projectHeadroom`: linear context growth over the calls since the
-last compaction, ≥ 3 points and a known window required, flat/shrinking →
-undefined — a projection, not a promise), a per-marker `reclaimed` token count
+last compaction, up to the median level this session's own automatic compactions
+happened at, else up to the window (`headroomTarget()` words it); ≥ 3 points and a
+known window required, flat/shrinking → undefined — a projection, not a promise), a per-marker `reclaimed` token count
 (`preTokens` minus the first post-compaction call's context, clamped at 0,
 absent when either side is unknown), the in-session **model mix**
 (`modelMixRows`), and the widened `TurnPoint` (the four cost categories which
@@ -267,10 +271,12 @@ remaining calls × cache-read rate` looks like the obvious next step and is not,
 because cache TTL expiry and later compactions both break the multiplication. A
 token delta is an observation; a carried-cost dollar would be a fragile model.
 Non-positive deltas produce no entry at all (nothing entered is not an
-observation), and `CONTEXT_GROWTH_FLAG_SHARE` (0.1) is the one threshold render
-sites use to mark a large contributor. `CONTEXT_GROWTH_CAVEAT` (stats-types)
+observation), and `isLargeGrowth()` (a tenth of the growth, or 20K tokens) is the
+one predicate render sites use to mark a large contributor. A call stamped in a
+compaction's own millisecond came before it. `CONTEXT_GROWTH_CAVEAT` (stats-types)
 prints **verbatim** at every render site: the web expanded Turns view (a
-`+47.0k ctx` tag per call, flagged when big), the CLI `analyze` **Context
+`+47.0k ctx` tag per call, flagged when big) and its Summary list of the largest
+additions (`largestGrowth()`), the CLI `analyze` **Context
 growth** table (top 10 by delta, with the attributed total and the
 skipped-pair count), and the TUI turns detail line. In the TUI those lines come
 out of the step list's own page size — the screen is a pinned-height frame with
@@ -399,7 +405,9 @@ less** (NULL costs read as $0), so a tied-cheapest session is p0, never p100;
 portfolio + same-project cohorts fold in ONE table scan; ids resolve through
 `sessionRowById` in `queries.ts` — the same rule the web routes use, so
 the session route and its rank can never resolve different rows — and
-un-indexed sessions return undefined. Cohort sizes ride along and render
+un-indexed sessions return undefined. `insights.indexed` carries what lists count for
+the session, and `indexedCostNote()` says on the page why that differs from its own
+cost. Cohort sizes ride along and render
 sites hide the rank below `MIN_RANK_COHORT` (stats-types) sessions — "p50 of
 2 sessions" is noise. Surfaces: `cc-analyzer analyze`
 appends "Cost per outcome", "What-if repricing" (the what-if is computed in
@@ -1139,7 +1147,10 @@ path in it can direct a deletion. An existing `.zip` passes the same check on it
 entries (`zip-read.ts`). Export files are created 0600. Text from a transcript
 reaches a terminal only through `terminal-text.ts` (bun-free: `stripControl`,
 `singleLine`, `terminalSafe`, `terminalJson`); never print a title, path, tool name, or
-command raw. The TUI prints through its own `components/Text.tsx`, which strips every string
+command raw. `stripControl` also drops the characters that reverse the text around them
+(`stripBidi`), and the SPA applies that to every API response. Records keyed by a
+transcript's names are built with `emptyRecord()` and read with `ownValue()`
+(`records.ts`), or a tool called `constructor` finds what `Object` inherits. The TUI prints through its own `components/Text.tsx`, which strips every string
 child (a test keeps Ink's `Text` out of `src/tui`), and the CLI and TUI share one
 `truncate` (`cli/format.ts`) that measures terminal columns. The HTML report carries no `<script>` and a
 `Content-Security-Policy` meta (`default-src 'none'`), and the web report route

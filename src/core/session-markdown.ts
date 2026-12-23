@@ -15,7 +15,9 @@ import {
   buildContextSeries,
   buildTurnSeries,
   burstAttributionNote,
+  cacheHitPct,
   groupSidechainBursts,
+  headroomTarget,
   modelMixRows,
   projectHeadroom,
   turnFlags,
@@ -31,6 +33,7 @@ import {
   pctFloor,
 } from "./format-shared.ts";
 import { escHtml, mdCode, mdFence, mdProse, mdTable, mdText, mdToHtml } from "./markdown.ts";
+import { ownValue } from "./records.ts";
 import {
   type ModelNames,
   REDACTED,
@@ -41,7 +44,7 @@ import {
 } from "./redact.ts";
 import { buildSessionDiagnostics } from "./session-diagnostics.ts";
 import type { SessionHealthReport } from "./session-health.ts";
-import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "./session-insights.ts";
+import { OUTCOME_CAVEAT, outcomeRows, retriesText, sessionOutcomes } from "./session-insights.ts";
 import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
 import {
   CORRECTION_CAVEAT,
@@ -360,7 +363,7 @@ export function buildSessionMarkdown(
         ["Tool", "Count", "Errors", "Err %"],
         ["left", "right", "right", "right"],
         toolRows.map(([k, v]) => {
-          const errs = a.toolErrors[k] ?? 0;
+          const errs = ownValue(a.toolErrors, k) ?? 0;
           return [mdText(k), String(v), String(errs), errorRate(errs, v)];
         }),
       ),
@@ -378,8 +381,8 @@ export function buildSessionMarkdown(
         ["Skill", "Uses", "Turns", "Turn $", "Errors", "Err %"],
         ["left", "right", "right", "right", "right", "right"],
         skillEntries.map(([s, n]) => {
-          const attr = a.skillTurnCosts[s];
-          const errs = a.skillErrors[s] ?? 0;
+          const attr = ownValue(a.skillTurnCosts, s);
+          const errs = ownValue(a.skillErrors, s) ?? 0;
           return [
             mdText(s),
             String(n),
@@ -469,7 +472,7 @@ export function buildSessionMarkdown(
     );
   if (!redact && a.testRuns > 0)
     factLines.push(`**Test runs:** ${a.testRuns} (${a.testFailures} failed)`);
-  if (a.retries > 0) factLines.push(`**Retries:** ${a.retries} repeated identical tool calls`);
+  if (a.retries > 0) factLines.push(`**Retries:** ${retriesText(a)}`);
   if (a.testFailStreak > 0) factLines.push(`**Test fail streak:** ${a.testFailStreak}`);
   if (a.redundantReads > 0)
     factLines.push(
@@ -580,7 +583,7 @@ export function buildSessionMarkdown(
     const headroom = projectHeadroom(ctx);
     if (headroom) {
       out.push(
-        `Headroom: ~${headroom.callsToLimit} calls until full at +${formatCount(Math.round(headroom.perCallTokens))} / call since last compaction.`,
+        `Headroom: ~${headroom.callsToLimit} calls to ${headroomTarget(headroom)} at +${formatCount(Math.round(headroom.perCallTokens))} / call since last compaction.`,
       );
     }
     out.push("");
@@ -797,16 +800,7 @@ function buildAiSummary(a: SessionAnalysis, opts: SessionMarkdownOptions): strin
   const c = a.totals.cost.total;
   const turns = a.totals.turns;
   const dur = formatDuration(a.durationMs);
-  const cachePct = (() => {
-    const t = a.totals.tokens;
-    const total =
-      t.cacheReadTokens +
-      t.cacheWrite5mTokens +
-      t.cacheWrite1hTokens +
-      t.inputTokens +
-      t.outputTokens;
-    return total > 0 ? Math.round((t.cacheReadTokens / total) * 100) : 0;
-  })();
+  const cachePct = cacheHitPct(a) ?? 0;
   const topTool = Object.entries(a.tools).sort((x, y) => y[1] - x[1])[0]?.[0] ?? "—";
   const diag = sessionDiagnosticsFor(a, opts.redact === true);
   const warn = diag.filter((d) => d.severity === "warning").length;

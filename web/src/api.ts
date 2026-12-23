@@ -28,6 +28,7 @@ import type {
   ProjectTrends,
   SessionCacheRow,
 } from "../../src/core/stats-types.ts";
+import { stripBidi } from "../../src/core/terminal-text.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { ApiError } from "./api-error.ts";
 import { signalUrl } from "./evidence-link.ts";
@@ -72,14 +73,18 @@ export * from "../../src/core/format-shared.ts";
 // renders the same rule vocabulary the server computes findings with.
 export * from "../../src/core/portfolio-diagnostics.ts";
 export type { CostBreakdown, TokenCounts } from "../../src/core/pricing.ts";
+export { ownValue } from "../../src/core/records.ts";
 export * from "../../src/core/session-diagnostics.ts";
 // Session-scoped cost insights: the outcome ratios are bun-free and computed
 // client-side off the session payload; the what-if shapes ride on the same
 // module so a session's repricing renders with the portfolio's vocabulary.
 export {
+  indexedCostNote,
   OUTCOME_CAVEAT,
   type OutcomeRow,
   outcomeRows,
+  parseCoverageNote,
+  retriesText,
   type SessionOutcomes,
   sessionOutcomes,
 } from "../../src/core/session-insights.ts";
@@ -141,7 +146,13 @@ async function errorBody(res: Response): Promise<unknown> {
 async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { signal });
   if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
-  return (await res.json()) as T;
+  return readJson<T>(res);
+}
+
+/** The body without characters that reverse the text around them: a title or a
+ *  tool name must not be able to rewrite the words this app puts beside it. */
+async function readJson<T>(res: Response): Promise<T> {
+  return JSON.parse(stripBidi(await res.text())) as T;
 }
 
 async function putJson<T>(url: string, body: unknown): Promise<T> {
@@ -177,7 +188,7 @@ async function streamAnalyze(
     if (!trimmed) return;
     let event: AnalysisEvent;
     try {
-      event = JSON.parse(trimmed) as AnalysisEvent;
+      event = JSON.parse(stripBidi(trimmed)) as AnalysisEvent;
     } catch {
       return; // ignore malformed NDJSON line (heartbeat / partial)
     }
@@ -252,7 +263,7 @@ export const api = {
     const url = `/api/sessions/search?q=${encodeURIComponent(q)}&limit=${SEARCH_LIMIT}`;
     const res = await fetch(url);
     if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
-    const rows = (await res.json()) as SessionWithProject[];
+    const rows = await readJson<SessionWithProject[]>(res);
     const header = res.headers.get("x-total-count");
     const total = header === null ? undefined : Number(header);
     if (total !== undefined && Number.isInteger(total)) return { rows, total };

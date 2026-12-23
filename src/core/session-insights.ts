@@ -8,6 +8,9 @@
  */
 
 import type { ModelUsage, SessionAnalysis } from "./analyze.ts";
+import type { ParseCoverage } from "./events.ts";
+import { formatUSD } from "./format-shared.ts";
+import { PARSE_COVERAGE_MAX_UNPARSED_SHARE } from "./portfolio-diagnostics.ts";
 import {
   computeCost,
   effectivePricing,
@@ -143,7 +146,7 @@ export function sessionWhatIf(
 
 /** Every render site of the outcome ratios prints this verbatim. */
 export const OUTCOME_CAVEAT =
-  "Outcome ratios pair spend with observable work products (turns, files, test runs); " +
+  "Outcome ratios pair cost with observable work products (turns, files, test runs); " +
   "they measure activity, not value delivered.";
 
 /** Cost-per-outcome ratios: what the session's spend bought, in observable
@@ -205,4 +208,59 @@ export function sessionOutcomes(a: SessionAnalysis): SessionOutcomes {
     filesTouched: a.filesTouched.length,
     testRuns: a.testRuns,
   };
+}
+
+/** The retries of one session in words. A rerun test is named as one, since the
+ * failing test streak beside it describes the same calls. */
+export function retriesText(a: Pick<SessionAnalysis, "retries" | "testRetries">): string {
+  if (a.retries === 0) return "none";
+  const calls = `${a.retries} repeated identical call${a.retries === 1 ? "" : "s"}`;
+  if (a.testRetries === 0) return calls;
+  return `${calls} (${a.testRetries === a.retries ? "all" : a.testRetries} test runs)`;
+}
+
+/**
+ * What a session's reader must know about lines cc-analyzer could not use, or
+ * undefined when nothing is worth saying. Lost lines always are; lines kept
+ * without their meaning only from the share the parse-coverage rule warns at.
+ */
+export function parseCoverageNote(c: ParseCoverage | undefined): string | undefined {
+  if (!c) return undefined;
+  const lines = (n: number) => `${n.toLocaleString("en-US")} line${n === 1 ? "" : "s"}`;
+  const drifted = c.unknownEvents > c.lines * PARSE_COVERAGE_MAX_UNPARSED_SHARE;
+  if (c.parseErrors > 0) {
+    const also = drifted ? `, and ${lines(c.unknownEvents)} had an unknown format` : "";
+    return `${lines(c.parseErrors)} of this session could not be read${also}. The totals may be too low.`;
+  }
+  return drifted
+    ? `${lines(c.unknownEvents)} of this session had an unknown format. The totals may be too low.`
+    : undefined;
+}
+
+/** What the index holds for a session whose own page prices the full transcript. */
+export interface IndexedCost {
+  cost: number;
+  apiCalls: number;
+  /** Are the files still the ones that were indexed? */
+  current: boolean;
+}
+
+/**
+ * Why lists show another cost for this session than its own page, or undefined
+ * when they show the same. The page prices every call in the transcript; the
+ * index counts a call two transcripts hold only once.
+ */
+export function indexedCostNote(
+  indexed: IndexedCost | undefined,
+  totals: Pick<SessionAnalysis["totals"], "apiCalls" | "cost">,
+): string | undefined {
+  if (!indexed || Math.abs(indexed.cost - totals.cost.total) < 0.005) return undefined;
+  const lead = `Lists, totals and the cost rank count ${formatUSD(indexed.cost)} for this session, not ${formatUSD(totals.cost.total)}.`;
+  if (!indexed.current)
+    return `${lead} It changed after it was last indexed; \`cc-analyzer index\` updates them.`;
+  if (indexed.apiCalls < totals.apiCalls) {
+    const n = totals.apiCalls - indexed.apiCalls;
+    return `${lead} ${n.toLocaleString("en-US")} of its API calls ${n === 1 ? "is" : "are"} also in another transcript (a copy, or a session it shares history with), and every call counts once there.`;
+  }
+  return `${lead} They use the prices from when it was indexed; \`cc-analyzer index --rebuild\` applies the current ones.`;
 }

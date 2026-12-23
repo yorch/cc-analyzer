@@ -1434,8 +1434,10 @@ export function analyticsRollup(
     month: string | null;
     cost: number | null;
     retriesN: number;
+    testRetriesN: number;
     turnsN: number;
     testFailStreakN: number;
+    testStreakEditsN: number;
     redundantReadsN: number;
     correctionTurnsN: number;
     interruptionTurnsN: number;
@@ -1460,8 +1462,10 @@ export function analyticsRollup(
     db,
     `SELECT project_id, day, month, cost_total AS cost,
         COALESCE(retries, 0) AS retriesN,
+        COALESCE(test_retries, 0) AS testRetriesN,
         COALESCE(turns, 0) AS turnsN,
         COALESCE(test_fail_streak, 0) AS testFailStreakN,
+        COALESCE(test_streak_edits, 0) AS testStreakEditsN,
         COALESCE(redundant_reads, 0) AS redundantReadsN,
         COALESCE(correction_turns, 0) AS correctionTurnsN,
         COALESCE(interruption_turns, 0) AS interruptionTurnsN,
@@ -1529,12 +1533,14 @@ export function analyticsRollup(
   let testSessions = 0;
 
   let retryTotal = 0;
+  let testReruns = 0;
   let retrySessions = 0;
   const retryAcc = new Map<string, { retries: number; sessions: number }>();
 
   // Thrash (schema v12 columns): cheap column folds plus one JSON fold for the
   // portfolio-wide top re-read files (per-session deduped, like hotFiles).
   let testThrashSessions = 0;
+  let editTestSessions = 0;
   let worstTestFailStreak = 0;
   let redundantReadsTotal = 0;
   let rereadSessions = 0;
@@ -1631,9 +1637,13 @@ export function analyticsRollup(
     if (ranTests) testSessions += 1;
 
     retryTotal += r.retriesN;
+    testReruns += r.testRetriesN;
     if (r.retriesN > 0) retrySessions += 1;
 
-    if (r.testFailStreakN >= THRASH_STREAK_MIN) testThrashSessions += 1;
+    if (r.testFailStreakN >= THRASH_STREAK_MIN) {
+      testThrashSessions += 1;
+      if (r.testStreakEditsN > 0) editTestSessions += 1;
+    }
     if (r.testFailStreakN > worstTestFailStreak) worstTestFailStreak = r.testFailStreakN;
     redundantReadsTotal += r.redundantReadsN;
     if (r.redundantReadsN >= THRASH_REREAD_MIN) rereadSessions += 1;
@@ -1744,6 +1754,7 @@ export function analyticsRollup(
     },
     retries: {
       total: retryTotal,
+      testReruns,
       sessions: retrySessions,
       byTool: [...retryAcc.entries()]
         .map(([tool, a]) => ({ tool, ...a }))
@@ -1751,6 +1762,7 @@ export function analyticsRollup(
     },
     thrash: {
       testThrashSessions,
+      editTestSessions,
       worstTestFailStreak,
       redundantReads: redundantReadsTotal,
       rereadSessions,

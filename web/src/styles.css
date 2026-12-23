@@ -1368,6 +1368,10 @@ p.muted {
   color: var(--signal-text);
   font-weight: 600;
 }
+/* What went wrong in a turn or a call, in words (`turnFlags`). */
+.turnflags {
+  color: var(--signal-text);
+}
 /* Cost-shape badge on a turn header: why the turn cost what it did. Dotted
    underline because the full evidence sentence lives in its title tooltip. */
 .turnshape {

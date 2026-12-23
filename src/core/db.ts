@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   sidechain_cost REAL,
   prompt_chars INTEGER,
   retries INTEGER,
+  test_retries INTEGER,
   compactions INTEGER,
   cache_rewrites INTEGER,
   cache_rewrite_cost REAL,
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   parse_errors INTEGER,
   unknown_events INTEGER,
   test_fail_streak INTEGER,
+  test_streak_edits INTEGER,
   redundant_reads INTEGER,
   correction_turns INTEGER,
   interruption_turns INTEGER,
@@ -271,7 +273,12 @@ CREATE TABLE IF NOT EXISTS reanalyze_done (
 // is the readable name of an archived root. Rows of this computer's archive are
 // re-keyed to the live root's project id, so a project no longer splits in two
 // once Claude Code cleans up old live sessions.
-export const SCHEMA_VERSION = "25";
+// v26: adds `test_streak_edits` (file edits between the runs of the longest failing
+// test streak, which tells an edit-test loop from the same tests run again) and
+// `test_retries` (the part of `retries` that did so, counted twice until now by the
+// retry and test findings). And counters keyed by a name every object inherits, such
+// as a tool called "constructor", were stored as text; rows hold real counts now.
+export const SCHEMA_VERSION = "26";
 
 /** How long a statement waits for another process's write before "database is locked". */
 const BUSY_TIMEOUT_MS = 5000;

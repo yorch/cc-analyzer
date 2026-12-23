@@ -148,7 +148,7 @@ describe("ToolsView", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("6 repeated identical calls");
     expect(frame).toContain("worst Bash (6)");
-    expect(frame).toContain("edit→test→fail loops");
+    expect(frame).toContain("3+ failing test runs in a row");
     expect(frame).toContain("worst streak 4");
     expect(frame).toContain("7 redundant reads");
     expect(frame).toContain("src/hot.ts");

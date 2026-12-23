@@ -32,6 +32,7 @@ import type { CostBasis } from "./cost-framing.ts";
 import type { WeeklyDigest } from "./digest.ts";
 import { buildPortfolioDiagnostics, type PortfolioSignals } from "./portfolio-diagnostics.ts";
 import type { PricingTable } from "./pricing.ts";
+import { emptyRecord, ownValue } from "./records.ts";
 import type { SessionHealthReport } from "./session-health.ts";
 import type { SessionCostRank, WhatIfRepricing } from "./stats-types.ts";
 import type { TranscriptItem } from "./transcript.ts";
@@ -270,7 +271,7 @@ const RECORD_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
 
 /** Several unknown enum values share the key `REDACTED`: their counts add up. */
 function addTo(out: Record<string, unknown>, k: string, v: unknown): void {
-  const prev = out[k];
+  const prev = ownValue(out, k);
   out[k] = typeof prev === "number" && typeof v === "number" ? prev + v : v;
 }
 
@@ -279,7 +280,7 @@ function scrub(value: unknown, key: string, names: Names, rules = SESSION_RULES)
   if (Array.isArray(value)) return value.map((v) => scrub(v, key, names, rules));
   if (!isPlainObject(value)) return value; // number | boolean | null | undefined
   if (REDACT_DROPPED_KEYS.has(key)) return {};
-  const out: Record<string, unknown> = {};
+  const out = emptyRecord<unknown>();
   const keyRule = RECORD_RULES.get(key);
   for (const [k, v] of Object.entries(value)) {
     // The key of an entry in such a record is a name, never a field: a skill

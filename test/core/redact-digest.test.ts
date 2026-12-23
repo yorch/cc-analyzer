@@ -88,6 +88,7 @@ function everyRule(db: ReturnType<typeof openDb>): PortfolioSignals {
   ] as PortfolioSignals["whatIf"]["rows"];
   s.rollup.retries = {
     total: 90,
+    testReruns: 0,
     sessions: 9,
     byTool: [{ tool: "mcp__PRIV-server__PRIV-lookup", retries: 90, sessions: 9 }],
   };
@@ -112,6 +113,7 @@ function everyRule(db: ReturnType<typeof openDb>): PortfolioSignals {
   };
   s.rollup.tests = { runs: 50, failures: 40, sessions: 10, failureRate: 0.8 };
   s.rollup.thrash = {
+    editTestSessions: 0,
     testThrashSessions: 9,
     worstTestFailStreak: 9,
     redundantReads: 900,

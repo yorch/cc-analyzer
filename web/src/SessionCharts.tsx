@@ -13,6 +13,7 @@ import {
   type Compaction,
   type ContextSeries,
   cumulativeShares,
+  headroomTarget,
   modelMixRows,
   pct,
   pctOfLimit,
@@ -245,7 +246,7 @@ function ContextChart({
         {b.inherited > 0 && " · started post-compaction (inherited boundary, not marked)"}
         {b.sidechain > 0 && ` · ${b.sidechain} in subagents (own context windows, not marked)`}
         {headroom &&
-          ` · ~${count(headroom.callsToLimit)} calls to window at +${count(
+          ` · ~${count(headroom.callsToLimit)} calls to ${headroomTarget(headroom, count)} at +${count(
             Math.round(headroom.perCallTokens),
           )} tokens/call`}
       </p>
@@ -484,8 +485,8 @@ function BurnChart({ points, gaps }: { points: BurnPoint[]; gaps: BurnGap[] }) {
         <span>{offset(points.reduce((m, p) => Math.max(m, p.ms ?? 0), 0) || undefined)}</span>
       </div>
       <div className="legend">
-        <LegendLine cls="burn-line" label="total spend" />
-        {side && <LegendLine cls="burn-line side" label="subagent (sidechain) spend" />}
+        <LegendLine cls="burn-line" label="total cost" />
+        {side && <LegendLine cls="burn-line side" label="subagent (sidechain) cost" />}
         {gaps.length > 0 && <LegendLine cls="gap-marker" label="idle gap" />}
       </div>
       <ChartData

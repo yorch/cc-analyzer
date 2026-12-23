@@ -23,6 +23,12 @@ describe("stripControl", () => {
     expect(stripControl(`${ESC}]0;x\nkept\u0007`)).toBe("0;x\nkept");
     expect(stripControl(`x${ESC}`)).toBe("x");
   });
+  test("characters that reverse the text around them go; right-to-left text stays", () => {
+    expect(stripControl("a\u202egpj.exe\u202c \u2066b\u2069")).toBe("agpj.exe b");
+    expect(stripControl("שלום \u200f(1)")).toBe("שלום \u200f(1)");
+    expect(terminalJson({ t: "a\u202eb" })).toContain("a\\u202eb");
+    expect(JSON.parse(terminalJson({ t: "a\u202eb" }))).toEqual({ t: "a\u202eb" });
+  });
   test("ordinary and wide text is untouched", () => {
     expect(stripControl("héllo 日本 🎉\n")).toBe("héllo 日本 🎉\n");
   });

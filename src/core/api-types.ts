@@ -6,6 +6,7 @@
 import type { CostBasis } from "./cost-framing.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
 import type { ReadOnlyReason } from "./read-only.ts";
+import type { IndexedCost } from "./session-insights.ts";
 import type { SignalReport, SignalSession } from "./session-signals.ts";
 import type {
   AnalyticsRollup,
@@ -146,4 +147,7 @@ export interface SessionInsightsPayload {
   whatIf: WhatIfRepricing;
   /** Null when the session isn't in the index (analyzed by bare path). */
   rank: SessionCostRank | null;
+  /** What lists and totals count for this session (see `indexedCostNote`). */
+  indexed?: IndexedCost;
+  costBasis?: CostBasis;
 }

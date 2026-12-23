@@ -372,7 +372,7 @@ describe("SessionDetailScreen charts mode", () => {
     await waitForFrame(lastFrame, "Cost per outcome");
     const frame = lastFrame() ?? "";
     expect(frame).toMatch(/per turn\s+\$/);
-    expect(frame).toContain("Outcome ratios pair spend with observable work products");
+    expect(frame).toContain("Outcome ratios pair cost with observable work products");
     expect(frame).toContain("what-if: cheapest single model");
     expect(frame).toContain("What-if repricing replays the actual token mix");
     unmount();

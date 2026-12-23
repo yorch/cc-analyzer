@@ -7,9 +7,13 @@ import {
   buildContextSeries,
   buildGapMarkers,
   buildTurnSeries,
+  cacheHitPct,
   cumulativeShares,
   dedupeCompactions,
+  headroomTarget,
+  isLargeGrowth,
   isOwnCompaction,
+  largestGrowth,
   modelMixRows,
   pctOfLimit,
   projectHeadroom,
@@ -17,6 +21,7 @@ import {
   summarizeCompactions,
   type TurnPoint,
   turnCostShape,
+  turnFlags,
 } from "../../src/core/chart-series.ts";
 import type { SessionEvent } from "../../src/core/events.ts";
 import { assistantEvent, clock, promptEvent } from "../helpers/events.ts";
@@ -295,6 +300,26 @@ describe("buildCacheSeries", () => {
   });
 });
 
+describe("cacheHitPct", () => {
+  test("is the cache chart's number, and absent without a main-chain call", () => {
+    const a = analyzeSession(events, pricing);
+    expect(cacheHitPct(a)).toBe(buildCacheSeries(buildContextSeries(a)).hitPct);
+    // 200 read of 420 prompt tokens; cached over all tokens would read higher.
+    expect(cacheHitPct(a)).toBe(48);
+    expect(cacheHitPct(analyzeSession([], pricing))).toBeUndefined();
+  });
+});
+
+describe("turnFlags", () => {
+  test("a failing test that was run again is named once", () => {
+    const flags = (retries: number, testRetries: number, testFailures: number) =>
+      turnFlags(point({ retries, testRetries, testFailures }));
+    expect(flags(2, 2, 3)).toEqual(["3 failing tests"]);
+    expect(flags(3, 2, 3)).toEqual(["1 retry", "3 failing tests"]);
+    expect(flags(2, 2, 0)).toEqual(["2 retries"]);
+  });
+});
+
 describe("projectHeadroom", () => {
   const growing = analyzeSession(
     [
@@ -311,6 +336,42 @@ describe("projectHeadroom", () => {
     expect(h?.perCallTokens).toBe(10_000);
     // (200k − 30k) / 10k per call.
     expect(h?.callsToLimit).toBe(17);
+  });
+
+  /** One automatic compaction at `level`, then a context growing by 100 a call. */
+  const compactedAt = (level: number, trigger = "auto") =>
+    analyzeSession(
+      [
+        prompt("h0", 0, "go"),
+        assistant("h1", 1, { input_tokens: 900, output_tokens: 1 }),
+        {
+          type: "system",
+          subtype: "compact_boundary",
+          timestamp: ts(2),
+          compactMetadata: { trigger, preTokens: level },
+        } as unknown as SessionEvent,
+        ...[100, 200, 300].map((n, i) =>
+          assistant(`h${i + 2}`, 3 + i, { input_tokens: n, output_tokens: 1 }),
+        ),
+      ],
+      pricing,
+    );
+  const project = (level: number, trigger?: string) => {
+    const ctx = buildContextSeries(compactedAt(level, trigger));
+    return projectHeadroom({ ...ctx, contextLimit: 2000 });
+  };
+
+  test("counts down to the level this session was compacted at automatically", () => {
+    const h = project(900);
+    expect(h).toMatchObject({ callsToLimit: 6, limit: 900, toCompaction: true });
+    expect(h && headroomTarget(h)).toBe("automatic compaction at ~900");
+  });
+
+  test("a manual compaction or a level already passed says nothing about the next one", () => {
+    for (const h of [project(900, "manual"), project(250)]) {
+      expect(h).toMatchObject({ callsToLimit: 17, limit: 2000, toCompaction: false });
+      expect(h && headroomTarget(h)).toBe("window");
+    }
   });
 
   test("undefined for flat context, short segments, or an unknown limit", () => {
@@ -527,6 +588,7 @@ const point = (over: Partial<TurnPoint>): TurnPoint => ({
   interrupted: false,
   correction: false,
   retries: 0,
+  testRetries: 0,
   testFailures: 0,
   redundantReads: 0,
   prompt: "",
@@ -662,6 +724,44 @@ describe("buildContextGrowth", () => {
     expect(growth.entries).toHaveLength(0);
     expect(growth.skippedAcrossCompactions).toBe(1);
     expect(growth.totalTokens).toBe(0);
+  });
+
+  test("a call in the compaction's own millisecond came before it", () => {
+    const a = analyzeSession(
+      [
+        prompt("u1", 0, "go"),
+        assistant("a", 1, { input_tokens: 1000, output_tokens: 10 }),
+        assistant("b", 2, { input_tokens: 5000, output_tokens: 10 }),
+        {
+          type: "system",
+          subtype: "compact_boundary",
+          timestamp: ts(2),
+          compactMetadata: { trigger: "auto", preTokens: 5000 },
+        } as unknown as SessionEvent,
+        assistant("c", 3, { input_tokens: 800, output_tokens: 10 }),
+      ],
+      pricing,
+    );
+    expect(buildContextSeries(a).markers[0]).toMatchObject({ pos: 2, reclaimed: 4200 });
+    const growth = buildContextGrowth(a);
+    expect(growth.skippedAcrossCompactions).toBe(1);
+    expect(growth.entries.map((e) => e.deltaTokens)).toEqual([3990]);
+  });
+
+  test("the largest additions are picked by size, and flagged by size or share", () => {
+    const entry = (deltaTokens: number, share: number) => ({
+      turnIndex: 0,
+      callIndex: 0,
+      deltaTokens,
+      share,
+      steps: [],
+    });
+    const entries = [entry(500, 0.5), entry(25_000, 0.02), entry(90_000, 0.08)];
+    const growth = { entries, totalTokens: 1, skippedAcrossCompactions: 0 };
+    expect(largestGrowth(growth, 5).map((e) => e.deltaTokens)).toEqual([90_000, 25_000]);
+    expect(largestGrowth(growth, 1)).toHaveLength(1);
+    expect(entries.map(isLargeGrowth)).toEqual([true, true, true]);
+    expect(isLargeGrowth(entry(19_999, 0.09))).toBe(false);
   });
 
   test("ignores sidechain calls — subagents run in their own context window", () => {

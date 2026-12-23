@@ -60,7 +60,7 @@ cc-analyzer analyze ./projects/my-proj/SESSION.jsonl --md --out triage.md
 # Highlights: test-fail streak 5, 12 redundant reads, 4 correction turns (33% — CORRECTION_CAVEAT)
 ```
 
-Or in the **TUI**: `insights` → `→` for the findings → `↵` on the edit-test finding → `↵` on the session → `s` (summary) shows the same `Actionable diagnostics` the CLI printed. `e` → `f` → `w` exports it.
+Or in the **TUI**: `insights` → `→` for the findings → `↵` on the "Tests keep failing" finding → `↵` on the session → `s` (summary) shows the same `Actionable diagnostics` the CLI printed. `e` → `f` → `w` exports it.
 
 **Share as HTML for Slack:** `cc-analyzer analyze SESSION --html --redact --out triage.html` — single file with inline dark theme, print stylesheet, no server needed.
 

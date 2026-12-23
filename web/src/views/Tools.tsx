@@ -706,13 +706,14 @@ function Reliability({ data, query }: { data: AnalyticsResponse; query: string }
       ) : (
         r.byTool.length > 0 && <EmptyNotice>No retried tools match this filter.</EmptyNotice>
       )}
-      <h2 className="section-h">Thrash · edit-test loops &amp; redundant re-reads</h2>
+      <h2 className="section-h">Thrash · failing test streaks &amp; redundant re-reads</h2>
       <p className="muted">
-        Edit-test loops:{" "}
+        Failing test streaks:{" "}
         {th.testThrashSessions > 0 ? (
           <>
             <a href={signalHref("test-streak")}>{plural(th.testThrashSessions, "session")}</a> hit
-            3+ consecutive failing test runs (worst streak: {count(th.worstTestFailStreak)})
+            3+ consecutive failing test runs (worst streak: {count(th.worstTestFailStreak)}), with a
+            file edit between the runs in {count(th.editTestSessions)}
           </>
         ) : (
           "none detected"

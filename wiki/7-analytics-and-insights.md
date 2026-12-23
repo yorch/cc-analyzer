@@ -157,7 +157,8 @@ the same per-call figures the index counts as waste and subagents included, a fi
 75% of recorded pre-compaction context, one turn carrying at least half the
 cost of a session with three or more turns, `edit-test-thrash` (at least three
 consecutive failing test runs without a pass on one chain — info at 3, warning
-at 4; edits between the failures do not break the streak), and
+at 4; edits between the failures do not break the streak, and it is called an edit-test loop
+only when there was one, else "Failing tests were run again without an edit"), and
 `repeated-file-reads` (at least four redundant reads — the 3rd+ read of a file
 on one chain — or any single file read four times, triggered only by files with per-chain redundant reads; warning at eight redundant
 reads, naming the most re-read file), and `correction-loop` (at least three
@@ -303,7 +304,7 @@ The rules, with thresholds (each documented beside its code with a rationale):
 | `compaction-pressure` | warning | A project with ≥ 5 sessions where ≥ 50% of them compacted. |
 | `context-tax-heavy` | info / warning | A project with ≥ 5 sessions (half of the ranked list is reserved for such projects, so one-off sessions cannot crowd them out) whose median first-call baseline is ≥ 30k tokens (warning at ≥ 50k). Cross-references the setup audit's unused MCP servers when present. |
 | `model-downshift-opportunity` | info | The what-if best single-model delta saves ≥ 20% of actual cost AND ≥ $5. The quality-not-priced caveat is part of the action text. |
-| `retry-churn` | info | One tool retried ≥ 20 times across ≥ 3 sessions, or ≥ 1 retry per session on average over ≥ 10 sessions; names the top tool. |
+| `retry-churn` | info | One tool retried ≥ 20 times across ≥ 3 sessions, or ≥ 1 retry per session on average over ≥ 10 sessions; names the top tool. When `test-thrash-pattern` fires, repeated test runs do not count toward these thresholds, and the evidence says how many there were. |
 | `error-rate-rising` | warning | Gap weeks zero-filled and the newest week dropped only when it is the current (in-progress) one (`PortfolioSignals.today`), with ≥ 8 full weeks left: the last 4 weeks' pooled tool-error rate ≥ 1.5× the prior 4 weeks', both windows ≥ 200 calls, recent rate ≥ 2%. |
 | `spend-concentration` | info | Top decile of sessions carries ≥ 60% of spend, over ≥ 20 sessions. |
 | `estimated-pricing-share` | info | ≥ 25% of computed spend was priced at a related model's rate or without a known fast-mode multiplier. |
@@ -311,7 +312,7 @@ The rules, with thresholds (each documented beside its code with a rationale):
 | `setup-debt` | info | The setup audit (when supplied) contains ≥ 1 warning; names the top one and points at `cc-analyzer audit` / the Setup tab. |
 | `parse-coverage-drop` | warning | The newest Claude Code version's sessions have an unparsed share ≥ 1% over ≥ 10k lines. Judged per version rather than over a rolling window, because a format change ships with a release; the action is `cc-analyzer update`. |
 | `sidechain-imbalance` | info | Subagent spend share ≥ 50% (verify the delegation earns its keep), or exactly $0 of subagent spend over ≥ 50 sessions (worth trying). Only one side can fire. |
-| `test-thrash-pattern` | warning | ≥ 3 sessions hit a streak of ≥ 3 consecutive failing test runs, AND those sessions are ≥ 10% of the sessions that ran tests (volume guard). Evidence carries the session count and worst streak; the action mirrors the `edit-test-thrash` session diagnostic. |
+| `test-thrash-pattern` | warning | ≥ 3 sessions hit a streak of ≥ 3 consecutive failing test runs, AND those sessions are ≥ 10% of the sessions that ran tests (volume guard). Evidence carries the session count, the worst streak, and in how many of the sessions files were edited between the runs; the action mirrors the `edit-test-thrash` session diagnostic. |
 | `reread-heavy` | info | ≥ 200 redundant reads portfolio-wide across ≥ 10 sessions with 4+ each; names the top re-read file. Action: put hot reference files in CLAUDE.md summaries or delegate bulk reading to subagents. |
 | `correction-heavy` | info | Portfolio correction share ≥ 15% over ≥ 200 real-prompt turns. Evidence carries the correction share, session count, interruption share, and the English-only-heuristic caveat; the action mirrors the `correction-loop` session diagnostic (invest in first prompts; `/clear` + a fresh, fuller prompt beats iterating on a misfire). |
 

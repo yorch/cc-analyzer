@@ -114,3 +114,24 @@ test("picking one of several same-named projects stays on the page that asked", 
     'href="#/sessions?by=retries&amp;project=aaaaaaaa%7E-w-app&amp;tool=Bash"',
   );
 });
+
+test("a response cannot carry characters that reverse the text beside it", async () => {
+  const { api } = await import(`${WEB}/api.ts`);
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ title: "a\u202egpj.exe" }))) as unknown as typeof fetch;
+  try {
+    expect((await api.session("x")).title).toBe("agpj.exe");
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
+
+test("a call's cache reads and writes are told apart", async () => {
+  const { callTokens } = await import(`${WEB}/format.ts`);
+  const tokens = { inputTokens: 1, outputTokens: 2, cacheWrite5mTokens: 0, cacheWrite1hTokens: 0 };
+  expect(callTokens({ ...tokens, cacheReadTokens: 0 })).toBe("3");
+  expect(callTokens({ ...tokens, cacheReadTokens: 40, cacheWrite5mTokens: 5 })).toBe(
+    "3 · 40 cache read · 5 cache written",
+  );
+});

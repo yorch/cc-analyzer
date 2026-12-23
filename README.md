@@ -878,7 +878,8 @@ The per-session view offers:
   cache churn, long generation, or a long context read many times over. Each
   expanded API call shows the **tokens its steps added to the context**
   (`+47.0k ctx`), so "this `Read` filled the window" is readable rather than
-  inferred. It is an attribution heuristic over token counts, never a derived
+  inferred, and tells tokens **read from the cache** from tokens written to it.
+  Turns with corrections, retries or failing tests say so. It is an attribution heuristic over token counts, never a derived
   dollar figure. The color-coded **transcript** reader shows a page at
   a time (a jump lands on the turn's first words, with "show earlier" and "show
   more" around it) and carries a **priced turn divider** at each boundary
@@ -886,7 +887,8 @@ The per-session view offers:
   words are one trail rather than three separate views.
 - **Charts** — context-window fill per API call (compaction markers annotated
   with the tokens each reclaimed, a dashed window-limit line, and a headroom
-  projection when the context is growing), a **cache-efficiency** chart (per-call
+  projection when the context is growing, up to the level this session was
+  compacted at automatically before), a **cache-efficiency** chart (per-call
   hit rate against a fixed 0–100% y-axis, cold calls), cumulative cost with
   **idle-gap** markers, per-turn bars toggling cost/tokens/calls/depth/time (the
   cost metric stacks the four token categories; interrupted/correction/thrash
@@ -896,12 +898,16 @@ The per-session view offers:
   **model mix**, and a **subagent bursts** table attributing sidechain spend to
   the specific agents that ran (typed best-effort from their spawn prompts when
   metadata is unavailable).
-- **Summary** — groups spend/tokens, execution, and environment details, then
+- **Summary** — groups cost/tokens, execution (test runs, retries, corrections,
+  redundant reads), and environment details, then
   explainable context and cost diagnostics with suggested next actions,
   **cost-per-outcome** ratios, a **costliest turns** block with share and
-  cumulative-share columns that jumps straight into the Turns tab, a session-scoped **what-if repricing** summary, and
+  cumulative-share columns that jumps straight into the Turns tab, the **largest context additions**, a session-scoped **what-if repricing** summary, and
   a **cost rank** card placing the session's spend among its project's (and the
   portfolio's) sessions.
+
+The page also says when lines of the session could not be read, and why the lists
+count a different cost for it (for example a copy whose calls count once).
 
 The SPA is built by Vite into a single self-contained HTML file
 (`bun run build:web`) and baked into the binary, so the release build serves the

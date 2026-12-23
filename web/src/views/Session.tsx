@@ -15,18 +15,25 @@ import {
   buildTurnSeries,
   burstAttributionNote,
   CONTEXT_GROWTH_CAVEAT,
-  CONTEXT_GROWTH_FLAG_SHARE,
+  CORRECTION_CAVEAT,
   type ContextGrowthEntry,
   type CostRankCohort,
+  costFramingNote,
   cumulativeShares,
   errorRate,
   errorText,
   formatSignedUSD,
   groupSidechainBursts,
+  indexedCostNote,
+  isLargeGrowth,
+  largestGrowth,
   MIN_RANK_COHORT,
   OUTCOME_CAVEAT,
   outcomeRows,
+  ownValue,
+  parseCoverageNote,
   pct,
+  retriesText,
   type SessionAnalysis,
   type SessionResponse,
   type SidechainBurst,
@@ -38,13 +45,14 @@ import {
   type TurnStep,
   topEntries,
   turnCostShape,
+  turnFlags,
   unpricedNote,
   WHATIF_CAVEAT,
 } from "../api.ts";
 import { Card } from "../Card.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { ExportMenu } from "../ExportMenu.tsx";
-import { cacheOf, count, duration, ioOf, plural, tokensOf, usd } from "../format.ts";
+import { cacheOf, callTokens, count, duration, ioOf, plural, tokensOf, usd } from "../format.ts";
 import { link, scrollHistory, useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import { SessionCharts } from "../SessionCharts.tsx";
@@ -163,6 +171,9 @@ export function Session({ id }: { id: string }) {
   const project = projects.data?.find((row) => row.projectId === a.projectId);
   const c = a.totals.cost;
   const unpriced = unpricedNote(a.pricingGaps.filter((g) => g.quality === "unpriced"));
+  const indexedNote = indexedCostNote(a.insights?.indexed, a.totals);
+  const framing = costFramingNote(a.insights?.costBasis ?? "api");
+  const unread = parseCoverageNote(a.parseCoverage);
   const rankCard = pickRankCohort(a.insights?.rank ?? null);
 
   return (
@@ -205,6 +216,16 @@ export function Session({ id }: { id: string }) {
           <SessionCopies rows={a.copies} />
         </div>
       )}
+      {unread && (
+        <div className="notice empty-notice" role="note">
+          <strong>{unread}</strong>{" "}
+          {a.sessionId && (
+            <>
+              For details, run <code>cc-analyzer doctor {a.sessionId}</code>.
+            </>
+          )}
+        </div>
+      )}
       {unpriced && <p className="est">{unpriced}</p>}
 
       <div className="cards">
@@ -228,6 +249,8 @@ export function Session({ id }: { id: string }) {
           <Card label="Cost rank" value={`p${rankCard.cohort.pct}`} sub={rankCard.sub} />
         )}
       </div>
+      {indexedNote && <p className="muted">{indexedNote}</p>}
+      {framing && <p className="muted">{framing}</p>}
 
       <ViewTabs
         items={SESSION_TABS}
@@ -380,6 +403,88 @@ function CostliestTurns({
   );
 }
 
+/** Rows in the Summary tab's "Largest context additions" block. */
+const LARGEST_ADDITIONS = 5;
+
+/** The calls that put the most into the context, each leading to its turn. Only
+ *  for a session that has a large one. */
+function LargestAdditions({
+  a,
+  onGoToTurn,
+  onGoToTranscript,
+}: {
+  a: SessionAnalysis;
+  onGoToTurn: (turnIndex: number) => void;
+  onGoToTranscript: (turnIndex: number) => void;
+}) {
+  const rows = useMemo(() => largestGrowth(buildContextGrowth(a), LARGEST_ADDITIONS), [a]);
+  if (rows.length === 0) return null;
+  return (
+    <section className="summary-group mt-3">
+      <h2>Largest context additions</h2>
+      <div className="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th className="num">Turn</th>
+              <th className="num">Call</th>
+              <th className="num">Tokens added</th>
+              <th className="num">Share of growth</th>
+              <th>After</th>
+              <th>Read</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((e) => (
+              <tr key={`${e.turnIndex}.${e.callIndex}`}>
+                <td className="num">
+                  <button
+                    type="button"
+                    className="row-button"
+                    title={`Open turn #${e.turnIndex + 1} in the Turns tab`}
+                    onClick={() => onGoToTurn(e.turnIndex)}
+                  >
+                    #{e.turnIndex + 1}
+                  </button>
+                </td>
+                <td className="num">{e.callIndex + 1}</td>
+                <td className="num">{count(e.deltaTokens)}</td>
+                <td className="num">{pct(e.share)}</td>
+                <td>{e.steps.join(", ") || "no tool call"}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="row-button"
+                    title={`Read turn #${e.turnIndex + 1} in the transcript`}
+                    onClick={() => onGoToTranscript(e.turnIndex)}
+                  >
+                    transcript
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted">{CONTEXT_GROWTH_CAVEAT}</p>
+    </section>
+  );
+}
+
+function testRunsText(a: SessionAnalysis): string {
+  if (a.testRuns === 0) return "none detected";
+  const streak = a.testFailStreak > 1 ? `, up to ${a.testFailStreak} in a row` : "";
+  return `${a.testRuns} (${a.testFailures} failed${streak})`;
+}
+
+function correctionsText(a: SessionAnalysis): string {
+  const share = pct(shareOf(a.correctionTurns, a.totals.turns));
+  return [
+    ...(a.correctionTurns > 0 ? [`${plural(a.correctionTurns, "turn")} (${share})`] : []),
+    ...(a.interruptionTurns > 0 ? [`${a.interruptionTurns} interrupted`] : []),
+  ].join(" · ");
+}
+
 function Summary({
   a,
   onGoToTurn,
@@ -397,6 +502,7 @@ function Summary({
   const outcomes = useMemo(() => outcomeRows(sessionOutcomes(a)), [a]);
   const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   const whatIf = a.insights?.whatIf;
+  const corrected = a.correctionTurns > 0 || a.interruptionTurns > 0;
   return (
     <section>
       <section className="session-diagnostics" aria-labelledby="session-diagnostics-title">
@@ -410,7 +516,7 @@ function Summary({
         )}
       </section>
       <div className="summary-grid">
-        <SummaryGroup title="Spend & Tokens">
+        <SummaryGroup title="Cost & Tokens">
           <Row k="Cost (input/output)" v={`${usd(c.input)} / ${usd(c.output)}`} />
           <Row k="Cost (cache write/read)" v={`${usd(c.cacheWrite)} / ${usd(c.cacheRead)}`} />
           <Row k="Tokens (input/output)" v={`${count(t.inputTokens)} / ${count(t.outputTokens)}`} />
@@ -428,14 +534,12 @@ function Summary({
           <Row k="Web search / fetch" v={`${a.totals.webSearches} / ${a.totals.webFetches}`} />
           <Row k="Stop reasons" v={topEntries(a.stopReasons) || "-"} />
           <Row k="Permission modes" v={topEntries(a.permissionModes) || "-"} />
-          <Row
-            k="Test runs"
-            v={a.testRuns > 0 ? `${a.testRuns} (${a.testFailures} failed)` : "none detected"}
-          />
-          <Row
-            k="Tool-call churn"
-            v={a.retries > 0 ? `${a.retries} repeated identical calls` : "none"}
-          />
+          <Row k="Test runs" v={testRunsText(a)} />
+          <Row k="Tool-call churn" v={retriesText(a)} />
+          {a.redundantReads > 0 && (
+            <Row k="Redundant file reads" v={`${a.redundantReads} (3rd or later read of a file)`} />
+          )}
+          {corrected && <Row k="Corrections" v={correctionsText(a)} />}
           <Row
             k="Compactions"
             v={
@@ -465,7 +569,9 @@ function Summary({
         )}
       </div>
       {outcomes.length > 0 && <p className="muted">{OUTCOME_CAVEAT}</p>}
+      {corrected && <p className="muted">{CORRECTION_CAVEAT}</p>}
       <CostliestTurns a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />
+      <LargestAdditions a={a} onGoToTurn={onGoToTurn} onGoToTranscript={onGoToTranscript} />
       <Subagents bursts={a.sidechainBursts} onGoToTurn={onGoToTurn} />
       {whatIf?.summary.bestModel && (
         <section className="summary-group mt-3">
@@ -495,7 +601,7 @@ function Summary({
                 {Object.entries(a.tools)
                   .sort((x, y) => y[1] - x[1])
                   .map(([tool, n]) => {
-                    const errs = a.toolErrors[tool] ?? 0;
+                    const errs = ownValue(a.toolErrors, tool) ?? 0;
                     return (
                       <tr key={tool}>
                         <td>{tool}</td>
@@ -529,8 +635,8 @@ function Summary({
                 {Object.entries(a.skills)
                   .sort((x, y) => y[1] - x[1])
                   .map(([skill, uses]) => {
-                    const attr = a.skillTurnCosts[skill];
-                    const errs = a.skillErrors[skill] ?? 0;
+                    const attr = ownValue(a.skillTurnCosts, skill);
+                    const errs = ownValue(a.skillErrors, skill) ?? 0;
                     return (
                       <tr key={skill}>
                         <td>{skill}</td>
@@ -722,10 +828,9 @@ function Turns({
   const sessionCost = a.totals.cost.total;
   // `turnCostShape` is a pure function of the shared `TurnPoint`, so it is
   // derived from the same series the charts use and joined by turn index.
-  const shapes = useMemo(
-    () => new Map(buildTurnSeries(a).map((p) => [p.index, turnCostShape(p)])),
-    [a],
-  );
+  const series = useMemo(() => buildTurnSeries(a), [a]);
+  const shapes = useMemo(() => new Map(series.map((p) => [p.index, turnCostShape(p)])), [series]);
+  const flags = useMemo(() => new Map(series.map((p) => [p.index, turnFlags(p)])), [series]);
   // Per-call context growth, keyed by the (turn, call-position) pair this view
   // already iterates — so the expanded call blocks below can say what each
   // call's steps put into the context.
@@ -804,6 +909,9 @@ function Turns({
                   .map(([n, c]) => `${n}:${c}`)
                   .join(" ") || "no tools"}
               </span>
+              {flags.get(t.index)?.length ? (
+                <span className="turnflags"> · {flags.get(t.index)?.join(" · ")}</span>
+              ) : null}
               <div className="turnprompt">{t.prompt.slice(0, 140) || "(no text)"}</div>
             </button>
             {onGoToTranscript && (
@@ -824,6 +932,9 @@ function Turns({
       })}
       {more}
       {growth.entries.length > 0 && <p className="muted">{CONTEXT_GROWTH_CAVEAT}</p>}
+      {(a.correctionTurns > 0 || a.interruptionTurns > 0) && (
+        <p className="muted">{CORRECTION_CAVEAT}</p>
+      )}
     </div>
   );
 }
@@ -845,7 +956,16 @@ function TurnCalls({
           <div className="calldivider">
             <span className="muted">{call.model ?? "?"}</span>
             <span className="muted">
-              {usd(call.cost.total)} · {tokensOf(call.tokens)}
+              {usd(call.cost.total)} · {callTokens(call.tokens)}
+              {call.cacheRewrite && (
+                <span
+                  className="turnflags"
+                  title={`${count(call.cacheRewrite.tokens)} of the tokens written were already cached and had to be written again`}
+                >
+                  {" "}
+                  (rewritten)
+                </span>
+              )}
               <ContextGrowthTag entry={growthByCall.get(`${turn.index}.${ci}`)} />
             </span>
           </div>
@@ -867,7 +987,7 @@ function TurnCalls({
  */
 function ContextGrowthTag({ entry }: { entry?: ContextGrowthEntry }) {
   if (!entry) return null;
-  const big = entry.share >= CONTEXT_GROWTH_FLAG_SHARE;
+  const big = isLargeGrowth(entry);
   return (
     <>
       {" · "}

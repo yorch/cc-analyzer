@@ -78,6 +78,7 @@ export interface SessionRow {
   sidechain_cost: number;
   prompt_chars: number;
   retries: number;
+  test_retries: number;
   compactions: number;
   /** Calls that paid again for an already cached prefix, and what that cost. */
   cache_rewrites: number;
@@ -89,6 +90,7 @@ export interface SessionRow {
   parse_errors: number;
   unknown_events: number;
   test_fail_streak: number;
+  test_streak_edits: number;
   redundant_reads: number;
   correction_turns: number;
   interruption_turns: number;
@@ -198,6 +200,7 @@ export function toSessionRow(
     sidechain_cost: analysis.totals.sidechainCost,
     prompt_chars: analysis.promptChars,
     retries: analysis.retries,
+    test_retries: analysis.testRetries,
     // Own main-chain compactions only — the countable rollup signal.
     compactions: analysis.compactions.filter((c) => !c.isSidechain && !c.inherited).length,
     cache_rewrites: analysis.cacheWaste.rewrites,
@@ -212,6 +215,7 @@ export function toSessionRow(
     parse_errors: analysis.parseCoverage?.parseErrors ?? 0,
     unknown_events: analysis.parseCoverage?.unknownEvents ?? 0,
     test_fail_streak: analysis.testFailStreak,
+    test_streak_edits: analysis.testStreakEdits,
     redundant_reads: analysis.redundantReads,
     correction_turns: analysis.correctionTurns,
     interruption_turns: analysis.interruptionTurns,
@@ -340,6 +344,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "sidechain_cost",
   "prompt_chars",
   "retries",
+  "test_retries",
   "compactions",
   "cache_rewrites",
   "cache_rewrite_cost",
@@ -349,6 +354,7 @@ const COLUMNS: (keyof SessionRow)[] = [
   "parse_errors",
   "unknown_events",
   "test_fail_streak",
+  "test_streak_edits",
   "redundant_reads",
   "correction_turns",
   "interruption_turns",
