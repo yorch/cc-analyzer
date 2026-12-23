@@ -64,7 +64,8 @@ The plain digest includes project names and paths, skill names, and file and
 server names. `--redact` replaces them (`Project 1`, `skill-1`) and keeps spend,
 counts, dates and public model names; it works for the terminal report, `--md` and
 `--json`. In the web app, choose **Full** or **Redacted** beside **Copy as
-markdown** in the Weekly digest card. The numbering holds within one
+markdown** in the Weekly digest card; it copies the week shown, and the buttons
+above it step to another. The numbering holds within one
 document only: `Project 1` can be another project next week.
 
 ## Before sharing

@@ -370,12 +370,15 @@ at other models' rates. The fold itself — alternative selection, all four
 categories, both cache-write TTLs — is `repriceModelMixes()` in the **bun-free**
 `session-insights.ts`; `whatIfRepricing()` only feeds it `modelTotals()` (the
 same accumulator `spendByModel()` uses, so the two can't disagree), and prices
-through the existing `computeCost`. Alternatives are the *other models in the
-mix*, capped to ids `resolveModel()` can price (an unresolvable id would cost
-$0 and read as a huge saving), falling back to `FALLBACK_WHATIF_MODELS` (one
-model per family, newest in the bundled snapshot; now exported from
-`session-insights.ts`, re-exported by `stats.ts`) when fewer than two of theirs
-resolve. It is a **rate comparison only**: a different model would produce
+through the existing `computeCost`. The alternatives are always `WHATIF_MODELS`
+(the current model of each family), on every surface: the user's own models once
+made a session and the portfolio name different "cheapest" models. Both callers
+also pass the mix per session and hour (`ModelMix.groups`), because a group's
+average prompt is a lower bound of its largest: it decides the long-prompt tier,
+and a model whose context window it exceeds is left out (`excluded`). The bound is
+not the maximum, so say "at least", and a model with no known window is kept and
+named (`unknownWindow`). `whatIfNotes()` words both and prints beside the caveat.
+It is a **rate comparison only**: a different model would produce
 different tokens, and quality is not priced in — that caveat is the exported
 `WHATIF_CAVEAT` in `stats-types.ts`, mandatory wherever it renders. Both ride
 on `/api/analytics` (memoized on the same fingerprint), both are sections of
@@ -568,12 +571,16 @@ token sums reuse the exported `IO_TOKENS` / `CACHE_TOKENS` expressions. So a
 digest number and an analytics number for the same span cannot disagree. Each
 takes two calls per period (current + prior) by choice: a CASE-bucketed
 single-pass query would save one scan and cost the reader the plain reading.
-Deltas are null-safe (`share: null` against an empty prior period → render
-"new"). The embedded `insights` are deliberately **not** period-scoped: they are
+Deltas are null-safe (`share: null` against an empty prior period → render "none
+the week before", never "new": the project may be old). The embedded `insights` are deliberately **not** period-scoped: they are
 `buildPortfolioDiagnostics` over the whole portfolio (current state), because one
 week rarely fires those conservative thresholds honestly — every render site says
 so. A zero-session period is **not** an error; an empty index is (exit 1, like
-`stats`/`insights`). The model table is the **union** of both periods' models
+`stats`/`insights`), and an empty period names the newest week with usage
+(`newestDay`). `isPeriodInProgress()` puts a note on a week that is not over, and
+`futureWeekError()` refuses one that has not begun (CLI exit 2, API 400). The project
+table is the top five of **both** periods plus an `otherProjects` row, so its costs
+and changes add up to the headline. The model table is the **union** of both periods' models
 (ranked by the larger of the two costs), so a model the user stopped running —
 the whole point of a weekly read — still shows, with 0 calls against its prior
 cost. Surfaces: `cc-analyzer report [--week] [--md|--json] [--redact]`
@@ -595,7 +602,8 @@ that render none of it, on its own slot; otherwise the snapshot is injected via
 them; the CLI keeps assembling its own), and the web Dashboard's Weekly digest card, whose
 "copy as markdown" button imports the same bun-free `buildDigestMarkdown`
 instead of adding an endpoint (the card itself fetches `insights=0` and pays
-for the full report only on the first copy per form (Full/Redacted) and cost basis; it refetches when
+for the full report only on the first copy per week, form (Full/Redacted) and cost basis; the
+`week` hash param picks the week, and the copy is always of the week on screen; it refetches when
 the cost basis flips, and prints `CORRECTION_CAVEAT` beside its correction
 share).
 No TUI screen — the CLI and web cover it, and TUI Trends already charts burn.
@@ -786,7 +794,10 @@ the first three sessions at the frontend boundary, never inside a rule. The CLI 
 a mark: `↵` opens it as a scrolling page when the pane cannot hold it), and the web
 links to `#/sessions?by=<signal>` (`/api/session-signals`) through `web/src/evidence-link.ts`. A new
 rule needs a target, and a new signal a comparison in that test. A `from`/`to` scope selects by
-start day, like the weekly error rate it comes from, and its label says "started". `redactDigest()`
+start day, like the weekly error rate it comes from, and its label says "started". An
+`activeFrom`/`activeTo` scope selects by **call day** ("API calls …"): it is what a day, week or
+month of spend links to (`callDaysHref()`), and there cost, cache waste and subagent cost count only
+the calls in range, so the list total equals the figure clicked. `redactDigest()`
 drops the targets. Session findings (`session-diagnostics.ts`) take no cost basis, so their wording
 must fit both (never "paid" or "spend").
 
@@ -1366,7 +1377,8 @@ interrupted.
   reads the same in the terminal report, the copied markdown, and the browser.
   `web/src/format.ts` keeps the SPA's locale-aware `Intl` helpers for everything
   else — but its `duration()` is now literally `formatCompactDuration`, not a
-  sibling implementation. Never re-implement one locally: the copies drifted
+  sibling implementation. Parse coverage prints through `pctParsed`/`pctUnparsed` there
+  (rounded down, two digits) on every surface. Never re-implement one locally: the copies drifted
   twice. Once on counts (one printed `1000.0k` where the other printed `1.0M`),
   and once on durations — the SPA's private copy grew a **day band** the shared
   formatter lacked, so one portfolio read `1657d` in the browser and

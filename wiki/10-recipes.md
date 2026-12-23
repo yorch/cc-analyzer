@@ -95,7 +95,8 @@ Sources: [src/core/session-markdown.ts:L580-L650](https://github.com/yorch/cc-an
 
 ```bash
 cc-analyzer analyze SESSION --md
-# What-if: claude-sonnet-4-5 at $0.42 (-$1.20 vs actual) — stock alternatives
+# What-if: claude-sonnet-5-6 at $0.42 (-$1.20 vs actual)
+# Compared with the current model of each family: …
 # _What-if repricing replays the actual token mix at other models’ rates…_
 ```
 
@@ -124,7 +125,7 @@ cc-analyzer report --md --week 2026-07-07 | pbcopy
 cc-analyzer report --week 2026-07-07 --json | jq '.headline'
 ```
 
-**Web:** Dashboard → **Weekly digest** → **Full** or **Redacted** → **Copy as markdown** (builds `buildDigestMarkdown` client-side, same builder the CLI uses — no extra endpoint). **TUI:** no digest (by design — interactive).
+**Web:** Dashboard → **Weekly digest** → **← Previous week** / **Next week →** → **Full** or **Redacted** → **Copy as markdown** (builds `buildDigestMarkdown` client-side, same builder the CLI uses — no extra endpoint). **TUI:** no digest (by design — interactive).
 
 Sources: [src/core/digest.ts](https://github.com/yorch/cc-analyzer/blob/51ce1a4/src/core/digest.ts) [web/src/views/Dashboard.tsx:L359-L410](https://github.com/yorch/cc-analyzer/blob/51ce1a4/web/src/views/Dashboard.tsx#L359-L410)
 
