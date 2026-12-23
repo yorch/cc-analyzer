@@ -5,6 +5,7 @@ import {
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   api,
   CACHE_VERDICT_NOTE,
@@ -71,9 +72,10 @@ export function Insights() {
   const filtered = q ? all.filter((p) => projectMatches(q, p, projectLabel(p))) : all;
   const sort = useSort(filtered, projectAccessors(projectLabel), "waste");
   const rows = sort.sorted;
+  useFilterStatus(q, `${rows.length} of ${plural(all.length, "project")}`);
   if (loading) return <LoadingNotice>Loading insights…</LoadingNotice>;
   if (error)
-    return <ErrorNotice error={error} retry={retry} label="Couldn’t load cache insights." />;
+    return <ErrorNotice error={error} retry={retry} label="Couldn’t load cache insights." page />;
   if (!data) return null;
 
   const s = data.summary;
@@ -414,6 +416,7 @@ export function InsightsProject({ id }: { id: string }) {
     : all;
   const sort = useSort(filtered, SESSION_SORT, "waste");
   const rows = sort.sorted;
+  useFilterStatus(q, `${rows.length} of ${plural(all.length, "session")}`);
   // `|| projects.loading`: the ambiguous-id branch below reads projects.data
   // for its candidate labels, so wait for it too — otherwise a fast 409 can
   // flash raw ids before the shared cache resolves and relabels them.
@@ -429,6 +432,7 @@ export function InsightsProject({ id }: { id: string }) {
         retry={retry}
         projects={projects.data}
         label="Couldn’t load insight sessions."
+        page
       />
     );
   }

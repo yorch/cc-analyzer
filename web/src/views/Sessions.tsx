@@ -1,5 +1,6 @@
 import { projectDisplayName } from "../../../src/core/project-labels.ts";
 import { EmptyNotice, LoadingNotice, ProjectFetchErrorNotice } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   api,
   costFramingNote,
@@ -171,6 +172,7 @@ function SignalTable({
       )
     : data.rows;
   const sort = useSort(filtered, accessors(projectLabel), "value");
+  useFilterStatus(q, `${sort.sorted.length} of ${plural(data.rows.length, "session")}`);
   const { limit, more } = useWindowed("signals", sort.sorted.length, ROWS_STEP);
   const info = SIGNAL_INFO[data.signal];
   const caveat = signalCaveat(data.signal);
@@ -200,7 +202,7 @@ function SignalTable({
         onChange={setText}
       />
       {(q || data.rows.length < data.sessions) && (
-        <p className="muted" aria-live="polite">
+        <p className="muted">
           {q && `${plural(sort.sorted.length, "session")} match this filter. `}
           {data.rows.length < data.sessions &&
             `The list holds the top ${count(data.rows.length)} of ${count(data.sessions)} sessions; the totals above cover them all.`}

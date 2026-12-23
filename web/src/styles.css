@@ -252,6 +252,11 @@ main {
 .masthead-nav a.active {
   color: var(--signal-text);
 }
+/* The current page, not by color alone. */
+.masthead-nav a.active {
+  border-bottom: 2px solid currentColor;
+  margin-bottom: -1px;
+}
 .masthead-tag {
   font-size: 10px;
   letter-spacing: 0.32em;
@@ -322,7 +327,9 @@ code {
   width: 9px;
   height: 15px;
   background: var(--signal);
-  animation: blink 1.15s steps(1) infinite;
+  /* Under five seconds, then it stays lit: motion that never ends needs a way
+     to stop it. */
+  animation: blink 1.15s steps(1) 4;
 }
 
 .site-footer {
@@ -668,7 +675,7 @@ tbody tr:last-child td {
     max-width: 46vw;
   }
   .tablewrap .skillrow.sel > td:first-child {
-    background: color-mix(in srgb, var(--signal) 12%, var(--panel));
+    background: color-mix(in srgb, var(--signal) 8%, var(--panel));
   }
 }
 tbody tr:hover {
@@ -1025,11 +1032,14 @@ th.num {
   flex: 0 0 34px;
   color: var(--muted);
 }
-.heat-cell {
+.heat-slot {
   flex: 1 1 0;
+  min-width: 8px;
+  padding: 1px;
+}
+.heat-cell {
+  display: block;
   height: 15px;
-  margin: 1px;
-  min-width: 6px;
   background: var(--signal);
   border-radius: 1px;
 }
@@ -1096,7 +1106,11 @@ p.muted {
   font-size: 11px;
 }
 .skillrow.sel > td {
-  background: color-mix(in srgb, var(--signal) 12%, transparent);
+  /* Faint enough for the red error rate to stay readable on it. */
+  background: color-mix(in srgb, var(--signal) 8%, transparent);
+}
+.skillrow.sel > td:first-child {
+  box-shadow: inset 2px 0 0 var(--signal);
 }
 .row-button {
   appearance: none;
@@ -1135,7 +1149,8 @@ p.muted {
   background: transparent;
   color: var(--ink);
   border: none;
-  border-bottom: 1px solid var(--border-strong);
+  /* The line is all that marks the field, so it needs 3:1 against the page. */
+  border-bottom: 1px solid var(--faint);
   font: inherit;
   letter-spacing: 0.02em;
   transition: border-color 0.18s;
@@ -1355,6 +1370,11 @@ p.muted {
 /* "read in transcript" affordance under a turn header — outside the expand
    button, since a nested button would be invalid and swallow the click. */
 .turnjump {
+  min-height: 24px;
+  margin: 0 0 8px 18px;
+  font-size: 12px;
+}
+.turnwhy {
   margin: 0 0 8px 18px;
   font-size: 12px;
 }
@@ -1521,6 +1541,12 @@ p.muted {
   color: var(--faint);
   cursor: progress;
 }
+/* Working, and still focusable. */
+.digest-actions button[aria-disabled="true"],
+.session-id-form button[aria-disabled="true"] {
+  color: var(--faint);
+  cursor: progress;
+}
 .session-id-form button[disabled] {
   color: var(--faint);
   cursor: default;
@@ -1570,6 +1596,11 @@ p.muted {
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+/* The label of an error that replaced the page. */
+.notice h1 {
+  margin: 0;
+  font-size: inherit;
 }
 .error-notice .notice-help {
   flex-basis: 100%;
@@ -1657,16 +1688,7 @@ html:has(.view-nav) {
   margin: 6px 0 0;
   font-size: 12px;
 }
-.chart-hint .linklike {
-  all: unset;
-  cursor: pointer;
-  color: var(--signal-text);
-  text-decoration: underline;
-}
-.chart-hint .linklike:focus-visible {
-  outline: 2px solid var(--signal);
-  outline-offset: 2px;
-}
+
 .chart-data {
   margin-top: 12px;
   color: var(--muted);
@@ -1700,6 +1722,16 @@ html:has(.view-nav) {
   padding: 16px;
   border: 1px solid var(--border);
   background: var(--panel);
+}
+
+/* A name and its value: both wrap, so a phone needs no sideways scrolling. */
+.kv-key,
+.kv-key + td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kv-key {
+  width: 220px;
 }
 
 .session-diagnostics {
@@ -1770,6 +1802,9 @@ html:has(.view-nav) {
 .view-nav button.active {
   color: var(--signal-text);
   border-color: var(--border-strong);
+}
+.view-nav button.active {
+  border-color: currentColor;
 }
 
 /* ------------------------------------------------------------- animations */
@@ -1865,7 +1900,7 @@ html:has(.view-nav) {
   .export-menu > summary,
   .export-field select,
   .export-check,
-  .chart-reset {
+  .chart-button {
     min-height: 44px;
   }
   /* Masthead links are inline text; make the whole 44px band tappable. */
@@ -2120,13 +2155,23 @@ button.legend-item.interactive {
 .legend-item.interactive:focus-visible {
   color: var(--ink);
 }
-/* The dense cell grids keep their per-cell native tooltip (every pixel is a
-   mark, so no crosshair is needed) and gain a hover lift for responsiveness. */
-.cal-cell:hover,
-.heat-cell:hover {
+/* The cell being read. Drawn on the slot, not the cell, whose opacity is its
+   value. */
+.heat-slot.at {
   outline: 1.5px solid var(--ink);
   outline-offset: -1px;
+}
+.cal-at {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.heatmap,
+.calendar {
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* The themed tooltip: values lead, labels follow. */
@@ -2136,7 +2181,7 @@ button.legend-item.interactive {
   z-index: 5;
   pointer-events: none;
   min-width: 0;
-  max-width: 320px;
+  max-width: min(320px, 100%);
   padding: 7px 9px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
@@ -2202,6 +2247,7 @@ button.legend-item.interactive {
   font-size: 9px;
   letter-spacing: 0.02em;
   margin-bottom: 3px;
+  white-space: normal;
 }
 /* The crosshair stays put while pinned; a solid line reads as "held". */
 .chart-cross.pinned {
@@ -2214,19 +2260,37 @@ button.legend-item.interactive {
   opacity: 0.16;
   pointer-events: none;
 }
-.chart-reset {
+.chart-button {
   background: transparent;
   border: 1px solid var(--border-strong);
   border-radius: 3px;
   color: var(--muted);
   font: inherit;
   font-size: 11px;
+  min-height: 24px;
   padding: 1px 8px;
   cursor: pointer;
 }
-.chart-reset:hover {
+.chart-button:hover {
   color: var(--ink);
   border-color: var(--signal);
+}
+.chart-button[aria-disabled="true"],
+.chart-button[aria-disabled="true"]:hover {
+  color: var(--faint);
+  border-color: var(--border);
+  cursor: default;
+}
+.chart-zoom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+  font-size: 11px;
 }
 
 .timelinewrap {
@@ -2490,7 +2554,7 @@ label:has(> input[type="checkbox"]) {
     background: Canvas;
     box-shadow: inset 0 0 0 1px GrayText;
   }
-  .heat-cell:hover {
+  .heat-slot.at {
     outline-color: Highlight;
   }
   .cal-cell {
@@ -2501,8 +2565,8 @@ label:has(> input[type="checkbox"]) {
     fill: CanvasText;
     stroke: none;
   }
-  .cal-cell:hover {
-    outline-color: Highlight;
+  .cal-at {
+    stroke: Highlight;
   }
 
   /* Here the hue names the series. */

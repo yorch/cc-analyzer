@@ -72,7 +72,10 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
   // and ZIP bundles only with full access.
   const readOnly = useReadOnly();
   const refused = readOnly !== undefined && !file;
+  // The buttons stay focusable while one works (`aria-disabled`): disabling the
+  // one just pressed would drop the keyboard's focus to the top of the page.
   const run = async (action: () => Promise<string>) => {
+    if (busy) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -171,14 +174,15 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
           Include transcript{scope === "session" ? "" : "s"}
         </label>
         <div className="digest-actions">
-          <button type="button" onClick={download} disabled={busy || refused}>
+          <button type="button" onClick={download} disabled={refused} aria-disabled={busy}>
             {busy ? "Working…" : "Download"}
           </button>
           {sessionId && (
             <button
               type="button"
               onClick={() => copyMarkdown(sessionId)}
-              disabled={busy || choice.privacy === "both"}
+              disabled={choice.privacy === "both"}
+              aria-disabled={busy}
             >
               Copy as Markdown
             </button>

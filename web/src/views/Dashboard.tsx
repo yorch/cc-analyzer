@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   ATTRIBUTION_NOTE,
   api,
@@ -131,11 +132,12 @@ export function Dashboard() {
     : byProject;
   const monthSort = useSort(byMonth, MONTH_SORT, "month", "asc");
   const projectSort = useSort(projectFiltered, projectAccessors(projectLabel), "cost");
+  useFilterStatus(pq, `${projectFiltered.length} of ${plural(byProject.length, "project")}`);
   const modelSort = useSort(byModel, MODEL_SORT, "cost");
   const topSort = useSort(top, TOP_SORT, "cost");
   if (loading) return <LoadingNotice>Loading portfolio…</LoadingNotice>;
   if (error)
-    return <ErrorNotice error={error} retry={retry} label="Couldn’t load the portfolio." />;
+    return <ErrorNotice error={error} retry={retry} label="Couldn’t load the portfolio." page />;
   if (!data) return null;
 
   const { summary } = data;
@@ -444,7 +446,6 @@ function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
           {...bind}
         >
           <title>Spend by month</title>
-          <YAxis max={max} y={y} format={usd} scale={scale} />
           {rows.map((r, i) => {
             const h = r.cost > 0 ? Math.max((r.cost / max) * (H - CHART_PAD * 2), 1.5) : 0;
             const bx = CHART_PAD + i * slot + gap / 2;
@@ -461,6 +462,8 @@ function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
               />
             );
           })}
+          {/* After the bars, so a label's backdrop sits on top — see YAxis's doc. */}
+          <YAxis max={max} y={y} format={usd} scale={scale} />
         </svg>
         {active && (
           <ChartTip x={xCenter(active.i)} pinned={pinned}>
@@ -609,7 +612,8 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
           }}
           disabled={copied === "copying"}
         />
-        <button type="button" onClick={copy} disabled={copied === "copying"}>
+        {/* Not `disabled` while it works: that would drop the keyboard's focus. */}
+        <button type="button" onClick={copy} aria-disabled={copied === "copying"}>
           {copied === "copying" ? "Copying…" : "Copy as markdown"}
         </button>
         <span className="status" role="status" aria-live="polite">
@@ -733,7 +737,7 @@ function SessionIdSearch() {
         className="session-id-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (ref) void open();
+          if (ref && !busy) void open();
         }}
       >
         <SearchField
@@ -742,7 +746,7 @@ function SessionIdSearch() {
           value={input}
           onChange={change}
         />
-        <button type="submit" disabled={!ref || busy}>
+        <button type="submit" disabled={!ref} aria-disabled={busy}>
           Open
         </button>
       </form>
