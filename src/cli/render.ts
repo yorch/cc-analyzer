@@ -14,6 +14,10 @@ import {
   digestSummaryRows,
   formatDigestDelta,
   isEmptyPeriod,
+  isPeriodInProgress,
+  newestWeekHint,
+  otherProjectsLabel,
+  WEEK_IN_PROGRESS_NOTE,
   type WeeklyDigest,
 } from "../core/digest.ts";
 import type { IndexStatus } from "../core/index-status-types.ts";
@@ -732,6 +736,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
   lines.push(
     muted(`${d.period.start} → ${d.period.end} · vs ${d.prior.start} → ${d.prior.end}`, options),
   );
+  if (isPeriodInProgress(d)) lines.push(WEEK_IN_PROGRESS_NOTE);
   lines.push(muted(digestPrivacyNote(d), options));
   const framingNote = costFramingNote(d.costBasis);
   if (framingNote) lines.push(muted(framingNote, options));
@@ -748,6 +753,8 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
         ),
       );
     }
+    const hint = newestWeekHint(d);
+    if (hint) lines.push(hint);
   } else {
     lines.push(
       table(
@@ -774,21 +781,36 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
         (p) => p.claudeDir,
         d.knownLabels,
       );
+      const cells = (
+        name: string,
+        row: Pick<WeeklyDigest["projects"][number], "cost" | "sessions" | "delta">,
+        root: string,
+      ): string[] => {
+        const base = [
+          formatUSD(row.cost),
+          String(row.sessions),
+          change(row.delta, formatUSD),
+          truncate(name, 44),
+        ];
+        return multiRoot ? [...base, truncate(root, 24)] : base;
+      };
+      const rows = d.projects.map((p) =>
+        cells(
+          projectDisplayName(p.projectPath, p.projectId, p.projectAlias),
+          p,
+          rootLabel(p.claudeDir),
+        ),
+      );
+      if (d.otherProjects) {
+        rows.push(cells(otherProjectsLabel(d.otherProjects), d.otherProjects, ""));
+      }
       lines.push(`\n${section("Top projects", options)}`);
       lines.push(
         table(
           multiRoot
             ? ["cost", "sessions", "change", "project", "claude dir"]
             : ["cost", "sessions", "change", "project"],
-          d.projects.map((p) => {
-            const base = [
-              formatUSD(p.cost),
-              String(p.sessions),
-              change(p.delta, formatUSD),
-              truncate(projectDisplayName(p.projectPath, p.projectId, p.projectAlias), 44),
-            ];
-            return multiRoot ? [...base, truncate(rootLabel(p.claudeDir), 24)] : base;
-          }),
+          rows,
           {
             align: multiRoot
               ? ["right", "right", "right", "left", "left"]

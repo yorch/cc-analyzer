@@ -15,7 +15,7 @@
 
 import type { Database } from "bun:sqlite";
 import type { CostBasis } from "./cost-framing.ts";
-import type { WeeklyDigest } from "./digest.ts";
+import type { DigestOtherProjects, DigestProjectRow, WeeklyDigest } from "./digest.ts";
 import { digestDelta, lastCompleteWeek, priorPeriod, weekPeriod } from "./digest.ts";
 import type { PortfolioDiagnostic } from "./portfolio-diagnostics.ts";
 import { buildPortfolioDiagnostics, type PortfolioSignals } from "./portfolio-diagnostics.ts";
@@ -90,7 +90,8 @@ function periodTotals(db: Database, p: DayRange): PeriodTotals {
     .get(p.start, p.end) as PeriodTotals;
 }
 
-/** How many projects the digest lists — a digest is a glance, not a report. */
+/** How many of each period's projects the digest lists — a digest is a glance,
+ *  not a report. */
 const TOP_PROJECTS = 5;
 /**
  * Row cap for the two per-project period queries. The digest renders the top
@@ -102,6 +103,61 @@ const TOP_PROJECTS = 5;
 const PERIOD_PROJECT_CAP = 2000;
 /** Same reasoning for skills, ranked by turn-scoped (attributed) cost. */
 const TOP_SKILLS = 5;
+
+/**
+ * The top projects of both periods, not just this week's: one that fell is as
+ * much of the change as one that grew. What is left out is summed, so the table
+ * always adds up to the headline.
+ */
+function periodProjects(
+  db: Database,
+  period: DayRange,
+  prior: DayRange,
+): { projects: DigestProjectRow[]; otherProjects?: DigestOtherProjects } {
+  const cur = spendByProject(db, PERIOD_PROJECT_CAP, period);
+  const prev = spendByProject(db, PERIOD_PROJECT_CAP, prior);
+  const curById = new Map(cur.map((r) => [r.projectId, r]));
+  const prevById = new Map(prev.map((r) => [r.projectId, r]));
+  const top = new Set(
+    [...cur.slice(0, TOP_PROJECTS), ...prev.slice(0, TOP_PROJECTS)].map((r) => r.projectId),
+  );
+  const projects: DigestProjectRow[] = [];
+  const rest = { projects: 0, cost: 0, sessions: 0, prior: 0 };
+  for (const [projectId, r] of new Map([...prevById, ...curById])) {
+    const cost = curById.get(projectId)?.cost ?? 0;
+    const sessions = curById.get(projectId)?.sessions ?? 0;
+    const priorCost = prevById.get(projectId)?.cost ?? 0;
+    if (top.has(projectId)) {
+      projects.push({
+        projectId,
+        projectAlias: r.projectAlias,
+        projectPath: r.projectPath,
+        claudeDir: r.claudeDir,
+        cost,
+        sessions,
+        delta: digestDelta(cost, priorCost),
+      });
+    } else {
+      rest.projects += 1;
+      rest.cost += cost;
+      rest.sessions += sessions;
+      rest.prior += priorCost;
+    }
+  }
+  projects.sort(
+    (a, b) =>
+      b.cost - a.cost || b.delta.prior - a.delta.prior || (a.projectId < b.projectId ? -1 : 1),
+  );
+  if (rest.projects === 0) return { projects };
+  const { prior: priorCost, ...others } = rest;
+  return { projects, otherProjects: { ...others, delta: digestDelta(rest.cost, priorCost) } };
+}
+
+/** The newest day with usage, for a digest that has none to show. */
+function newestDay(db: Database, today: string): string | undefined {
+  const row = db.query("SELECT MAX(day) AS day FROM session_usage WHERE day <= ?").get(today);
+  return (row as { day: string | null }).day ?? undefined;
+}
 
 /**
  * Build one week's digest off the index.
@@ -127,23 +183,7 @@ export function buildWeeklyDigest(
 
   const cur = periodTotals(db, period);
   const prev = periodTotals(db, prior);
-
-  // The same project ranking the portfolio view uses, period-filtered — so the
-  // digest's "top projects" and `cc-analyzer stats` rank projects identically.
-  const priorProjects = new Map(
-    spendByProject(db, PERIOD_PROJECT_CAP, prior).map((r) => [r.projectId, r.cost]),
-  );
-  const projects = spendByProject(db, PERIOD_PROJECT_CAP, period)
-    .slice(0, TOP_PROJECTS)
-    .map((r) => ({
-      projectId: r.projectId,
-      projectAlias: r.projectAlias,
-      projectPath: r.projectPath,
-      claudeDir: r.claudeDir,
-      cost: r.cost,
-      sessions: r.sessions,
-      delta: digestDelta(r.cost, priorProjects.get(r.projectId) ?? 0),
-    }));
+  const newest = cur.sessions === 0 ? newestDay(db, today) : undefined;
 
   // Union of both periods' models, not just this week's: a model the user
   // STOPPED running is exactly the change a digest exists to show (it renders
@@ -178,7 +218,7 @@ export function buildWeeklyDigest(
       ioTokens: digestDelta(cur.ioTokens, prev.ioTokens),
       cacheTokens: digestDelta(cur.cacheTokens, prev.cacheTokens),
     },
-    projects,
+    ...periodProjects(db, period, prior),
     models,
     cache: cacheSummary(db, period),
     reliability: {
@@ -210,6 +250,7 @@ export function buildWeeklyDigest(
         assemblePortfolioSignals(db, pricing, { audit: opts.audit }),
         opts.costBasis,
       ),
+    ...(newest ? { newestDay: newest } : {}),
     // Display-only framing; never changes a number, only its wording.
     costBasis: opts.costBasis ?? "api",
     redacted: false,

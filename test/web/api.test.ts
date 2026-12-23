@@ -636,6 +636,12 @@ describe("web API", () => {
     expect(otherBody.period.start).toBe("2026-06-22");
   });
 
+  test("GET /api/report refuses a week that has not started, with a sentence", async () => {
+    const res = await api.request("/api/report?week=2098-01-01");
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/^The week .* not started yet/);
+  });
+
   test("GET /api/session-signals takes a range of call days and checks it", async () => {
     const get = (q: string) => api.request(`/api/session-signals?signal=cost&${q}`);
     const report = (await (

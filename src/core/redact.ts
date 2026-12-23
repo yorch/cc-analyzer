@@ -362,6 +362,7 @@ const DIGEST_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ["start", date],
   ["end", date],
   ["today", date],
+  ["newestDay", date],
   ["week", date],
   // Fixed vocabularies in our own code.
   ["bucket", keep],

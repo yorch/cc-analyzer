@@ -24,7 +24,13 @@ import {
 } from "../core/claude-handoff.ts";
 import type { CostBasis } from "../core/cost-framing.ts";
 import { indexErrorMessage } from "../core/db.ts";
-import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
+import {
+  futureWeekError,
+  isDayString,
+  lastCompleteWeek,
+  weekPeriod,
+  withoutRenderAids,
+} from "../core/digest.ts";
 import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
 import { exportBundle, parseFormats, zipExport } from "../core/export.ts";
@@ -509,6 +515,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json({ error: "week must be a YYYY-MM-DD day" }, 400);
     }
     const today = localDayOfMs(Date.now());
+    const future = week ? futureWeekError(week, today) : undefined;
+    if (future) return c.json({ error: future[0]?.toUpperCase() + future.slice(1) }, 400);
     const period = week ? weekPeriod(week) : lastCompleteWeek(today);
     const redact = boolParam(c, "redact");
     if (redact === undefined) return c.json({ error: "redact takes 1/true or 0/false" }, 400);
