@@ -192,12 +192,7 @@ export const callDayNote = (signal: SessionSignal, scope: SignalScope): string |
 
 /** Parts of the app a finding can point at when no session list shows its number. */
 export type EvidenceSection =
-  | "what-if"
-  | "idle-cache"
-  | "tool-error-trend"
-  | "setup"
-  | "parse-coverage"
-  | "subagents";
+  "what-if" | "idle-cache" | "tool-error-trend" | "setup" | "parse-coverage" | "subagents";
 
 export const SECTION_LABEL: Record<EvidenceSection, string> = {
   "what-if": "What-if repricing table",
