@@ -1,11 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { unavailableArchiveWarning } from "./archive.ts";
+import { needsRebuild } from "./db.ts";
 import { type ReindexOptions, type ReindexResult, reindex } from "./indexer.ts";
 import { isIndexEmpty } from "./queries.ts";
 
 export interface RefreshIndexOptions extends ReindexOptions {
   /** Refresh even when the index already contains sessions. */
   refresh?: boolean;
+  /** Called before the build when an update emptied the index. */
+  onRebuild?: () => void;
 }
 
 /**
@@ -17,8 +20,13 @@ export async function refreshIndexIfNeeded(
   opts: RefreshIndexOptions = {},
 ): Promise<ReindexResult | undefined> {
   if (!opts.refresh && !isIndexEmpty(db)) return undefined;
+  if (needsRebuild(db)) opts.onRebuild?.();
   return reindex(db, opts);
 }
+
+/** Why an index that held sessions is empty (`needsRebuild`), on every surface. */
+export const INDEX_NEEDS_REBUILD = "The index needs a rebuild after the update of cc-analyzer";
+export const INDEX_REBUILD_MESSAGE = `${INDEX_NEEDS_REBUILD}; building it now.`;
 
 /** What a frontend prints while `reindex` waits for another process (`onWait`). */
 export const INDEX_WAIT_MESSAGE =

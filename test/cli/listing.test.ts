@@ -198,7 +198,7 @@ test("an index that was never built, or that an update emptied, says so", async 
   for (const command of ["stats", "insights", "report", "audit"]) {
     const r = await run([command]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain("needs to rebuild the index");
+    expect(r.stderr).toContain("needs a rebuild after the update");
   }
   expect((await run(["index", "--check"])).stdout).toContain("needs a rebuild after the update");
   await run(["index"]);

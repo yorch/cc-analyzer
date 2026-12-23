@@ -4,8 +4,9 @@ import { singleLine } from "../../src/core/terminal-text.ts";
 
 const MAX_PART = 60;
 
-/** Bidirectional overrides reorder the text around them, the site name included. */
-const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+/** Plain direction marks, which `singleLine` leaves in running text. In a tab they
+ *  can still move the site name behind the title. */
+const DIRECTION_MARKS = /[\u061c\u200e\u200f]/g;
 
 /**
  * The browser tab's text, most specific part first: tabs cut the end off. A
@@ -14,7 +15,7 @@ const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
  */
 export function pageTitle(...parts: (string | null | undefined)[]): string {
   const clean = parts.flatMap((part) => {
-    const line = singleLine((part ?? "").replace(BIDI, "")).trim();
+    const line = singleLine((part ?? "").replace(DIRECTION_MARKS, "")).trim();
     if (!line) return [];
     const chars = [...line];
     return chars.length > MAX_PART

@@ -73,7 +73,7 @@ import {
   writeReportFile,
 } from "../core/export.ts";
 import { freeExportName } from "../core/export-target.ts";
-import { INDEX_WAIT_MESSAGE, reindexWarnings } from "../core/index-refresh.ts";
+import { INDEX_NEEDS_REBUILD, INDEX_WAIT_MESSAGE, reindexWarnings } from "../core/index-refresh.ts";
 import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
 import { reindex } from "../core/indexer.ts";
 import { scanInventories } from "../core/inventory.ts";
@@ -321,12 +321,7 @@ const noReadableRoot = (): boolean => !claudeRoots().some((r) => existsSync(proj
  * empty, so say where cc-analyzer looked and how to point it elsewhere.
  */
 function emptyIndexMessage(db: Database): string {
-  if (needsRebuild(db)) {
-    return (
-      "This version of cc-analyzer needs to rebuild the index: the update changed what it " +
-      "stores. Run `cc-analyzer index` once."
-    );
-  }
+  if (needsRebuild(db)) return `${INDEX_NEEDS_REBUILD}. Run \`cc-analyzer index\` once.`;
   if (lastIndexScanAt(db) === null) return "Index is empty. Run `cc-analyzer index` first.";
   return `The index is empty: ${noSessionsFound()}`;
 }
@@ -1412,9 +1407,7 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
       if (status.added > 0) {
         const waiting = `${status.added} session${status.added === 1 ? "" : "s"} to index`;
         console.log(
-          outdated
-            ? `The index needs a rebuild after the update of cc-analyzer: ${waiting}.`
-            : `There is no index yet: ${waiting}.`,
+          outdated ? `${INDEX_NEEDS_REBUILD}: ${waiting}.` : `There is no index yet: ${waiting}.`,
         );
         console.log("Run `cc-analyzer index` to build it.");
         return 1;

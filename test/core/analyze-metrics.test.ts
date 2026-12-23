@@ -866,3 +866,8 @@ test("an implausible timestamp does not stretch the session", () => {
   expect(a.startTime).toBe("2026-07-01T10:00:00.000Z");
   expect(a.durationMs).toBe(60_000);
 });
+
+test("a title is stored as it is shown, so a search for the visible words finds it", () => {
+  const custom = { type: "custom-title", customTitle: "agenda\u202e gpj\n.exe\u001b[31m" };
+  expect(analyzeSession([custom] as unknown as SessionEvent[], {}).title).toBe("agenda gpj .exe");
+});

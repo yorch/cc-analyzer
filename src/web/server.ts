@@ -5,6 +5,7 @@ import { unavailableArchiveWarning } from "../core/archive.ts";
 import { type ClaudeRoot, claudeRoots } from "../core/claude-roots.ts";
 import { indexErrorMessage, openDb } from "../core/db.ts";
 import {
+  INDEX_REBUILD_MESSAGE,
   INDEX_WAIT_MESSAGE,
   refreshIndexIfNeeded,
   reindexWarnings,
@@ -194,6 +195,7 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
     onProgress: (done, total) => {
       process.stderr.write(`\rIndexing ${done}/${total}...`);
     },
+    onRebuild: () => console.error(INDEX_REBUILD_MESSAGE),
     onWait: () => console.error(INDEX_WAIT_MESSAGE),
   });
   if (refreshed) {

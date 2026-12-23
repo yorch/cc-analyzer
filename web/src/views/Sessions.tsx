@@ -65,12 +65,15 @@ export function Sessions() {
     [by, projectId, tool, version, idle, from, to, activeFrom, activeTo],
   );
 
-  usePageTitle(`Sessions by ${SIGNAL_INFO[by].name.toLowerCase()}`);
   const project = error ? projects.data?.find((p) => p.projectId === projectId) : data?.project;
   const projectName = project
     ? rootLabeller([project], projects.data)(project)
     : projectDisplayName(null, projectId);
   const filters = scopeFilters(error ? asked : data?.scope, projectName);
+  usePageTitle(
+    `Sessions by ${SIGNAL_INFO[by].name.toLowerCase()}`,
+    filters.map(([, label]) => label).join(", "),
+  );
   const clearCallDays = () => {
     setActiveFrom("");
     setActiveTo("");

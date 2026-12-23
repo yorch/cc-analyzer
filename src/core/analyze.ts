@@ -50,6 +50,7 @@ import {
   type TurnStep,
   truncate,
 } from "./steps.ts";
+import { singleLine } from "./terminal-text.ts";
 
 export interface ApiCall {
   uuid?: string;
@@ -1878,7 +1879,10 @@ class SessionAnalyzer {
     };
     return {
       sessionId: this.sessionId,
-      title: this.customTitle ?? this.title ?? this.promptTitle,
+      // One clean line, as every surface shows it: a search for the words on
+      // screen must find it.
+      title:
+        singleLine(this.customTitle ?? this.title ?? this.promptTitle ?? "").trim() || undefined,
       projectPath: this.projectPath,
       gitBranches: [...this.gitBranches],
       versions: [...this.versions],

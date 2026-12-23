@@ -1,6 +1,7 @@
 import { render } from "ink";
 import { indexErrorMessage, openDb } from "../core/db.ts";
 import {
+  INDEX_REBUILD_MESSAGE,
   INDEX_WAIT_MESSAGE,
   refreshIndexIfNeeded,
   reindexWarnings,
@@ -35,8 +36,9 @@ export async function runTui(): Promise<number> {
     const refreshed = await refreshIndexIfNeeded(db, {
       pricing: table,
       onProgress: (done, total) => {
-        process.stderr.write(`\rBuilding initial index ${done}/${total}...`);
+        process.stderr.write(`\rBuilding the index ${done}/${total}...`);
       },
+      onRebuild: () => console.error(INDEX_REBUILD_MESSAGE),
       onWait: () => console.error(INDEX_WAIT_MESSAGE),
     });
     if (refreshed && refreshed.total > 0) process.stderr.write("\n");

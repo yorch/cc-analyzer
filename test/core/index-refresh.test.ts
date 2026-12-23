@@ -50,6 +50,25 @@ describe("refreshIndexIfNeeded", () => {
     });
   });
 
+  test("says when it rebuilds because an update emptied the index", async () => {
+    let rebuilds = 0;
+    const onRebuild = () => {
+      rebuilds += 1;
+    };
+    const path = join(claude.dir, "old-index.db");
+    const old = openDb(path);
+    await refreshIndexIfNeeded(old, { pricing: samplePricing, onRebuild });
+    expect(rebuilds).toBe(0);
+    old.run("UPDATE meta SET value = '25' WHERE key = 'schema_version'");
+    old.close();
+    const updated = openDb(path);
+    expect(
+      await refreshIndexIfNeeded(updated, { pricing: samplePricing, onRebuild }),
+    ).toMatchObject({ indexed: 1 });
+    expect(rebuilds).toBe(1);
+    updated.close();
+  });
+
   test("leaves a populated index alone unless refresh is requested", async () => {
     expect(await refreshIndexIfNeeded(db, { pricing: samplePricing })).toBeUndefined();
     expect(await refreshIndexIfNeeded(db, { refresh: true, pricing: samplePricing })).toMatchObject(
