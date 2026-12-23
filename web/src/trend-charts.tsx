@@ -24,7 +24,6 @@ import {
   type BurnMetric,
   bucketRange,
   bucketSeries,
-  calendarDays,
   fillDailyGaps,
   fitGranularity,
   type Granularity,
@@ -32,7 +31,6 @@ import {
   metricValue,
   seriesAverage,
   seriesTotal,
-  weekOf,
 } from "./api.ts";
 import {
   ActiveDot,
@@ -52,6 +50,7 @@ import { callDaysHref } from "./evidence-link.ts";
 import { maxOf } from "./extent.ts";
 import { count, duration, usd } from "./format.ts";
 import { useCostWords } from "./live-store.ts";
+import { type MixDay, modelMixData } from "./model-mix.ts";
 import { link, useHashParam } from "./router.ts";
 import { Seg } from "./Seg.tsx";
 import { SessionLink } from "./SessionLink.tsx";
@@ -753,9 +752,6 @@ export const BurnPanel = memo(function BurnPanel({
 
 /* ——— Model mix stacked area ————————————————————————————————————————— */
 
-/** Distinct band colors (`mix-0`…`mix-6`). Past this the tail folds into one
- *  "other" band — reusing a color would make two bands claim one swatch. */
-const MAX_MIX_BANDS = 7;
 /** The band fill colors, in `mix-0`…`mix-6` order — mirrors styles.css so the
  *  tooltip keys match the stacked bands. */
 const MIX_COLORS = [
@@ -767,10 +763,6 @@ const MIX_COLORS = [
   "var(--data-clay)",
   "var(--data-neutral)",
 ];
-/** Past this many days the tabular fallback buckets by ISO week; a two-year
- *  daily table is data, not a reading. */
-const MIX_TABLE_MAX_DAYS = 92;
-
 export const ModelMix = memo(function ModelMix({
   rows,
   projectId,
@@ -788,42 +780,12 @@ const LONE_DAY_HALF_W = 40;
 
 function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: string }) {
   const words = useCostWords();
-  const firstDay = rows[0]?.day ?? "";
-  const lastDay = rows[rows.length - 1]?.day ?? "";
-  const modelTotals = new Map<string, number>();
-  for (const r of rows) modelTotals.set(r.model, (modelTotals.get(r.model) ?? 0) + r.cost);
-  const ranked = [...modelTotals.entries()]
-    .sort((a, b) => b[1] - a[1] || (a[0] === "other" ? 1 : -1))
-    .map(([m]) => m);
-  // Keep the top N-1 as themselves and fold the tail into one labelled band, so
-  // every band on screen owns exactly one color.
-  const folded = ranked.length > MAX_MIX_BANDS ? ranked.slice(MAX_MIX_BANDS - 1) : [];
-  const otherLabel = folded.length > 0 ? `other (${folded.length} models)` : null;
-  const foldedSet = new Set(folded);
-  const bandOf = (model: string) => (foldedSet.has(model) ? (otherLabel as string) : model);
-  const models = otherLabel ? [...ranked.slice(0, MAX_MIX_BANDS - 1), otherLabel] : [...ranked];
-  const totals = new Map<string, number>();
-  for (const [model, cost] of modelTotals) {
-    const band = bandOf(model);
-    totals.set(band, (totals.get(band) ?? 0) + cost);
-  }
-  const grandTotal = [...totals.values()].reduce((s, v) => s + v, 0);
-  const days = calendarDays(firstDay, lastDay);
-  const byDay = new Map<string, Map<string, number>>();
-  for (const r of rows) {
-    let m = byDay.get(r.day);
-    if (!m) {
-      m = new Map();
-      byDay.set(r.day, m);
-    }
-    const band = bandOf(r.model);
-    m.set(band, (m.get(band) ?? 0) + r.cost);
-  }
+  const { bands: mix, days, other, total: grandTotal } = useMemo(() => modelMixData(rows), [rows]);
   const W = CHART_W;
   const pad = CHART_PAD;
   const { ref, scale, H } = useChartFrame(220);
-  const maxTotal = Math.max(
-    ...days.map((d) => models.reduce((s, m) => s + (byDay.get(d)?.get(m) ?? 0), 0)),
+  const maxTotal = maxOf(
+    days.map((d) => d.total),
     1e-9,
   );
   const x = xScale(days.length, W, pad);
@@ -832,16 +794,16 @@ function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: s
   const y = (v: number) => H - pad - (v / maxTotal) * (H - pad * 2);
   // Cumulative tops per band: band k fills between top(k-1) and top(k).
   const cum = days.map(() => 0);
-  const bands = models.map((model, mi) => {
+  const bands = mix.map(({ name: model, total }, mi) => {
     const lower = [...cum];
     days.forEach((d, i) => {
-      cum[i] = (cum[i] ?? 0) + (byDay.get(d)?.get(model) ?? 0);
+      cum[i] = (cum[i] ?? 0) + (d.costs[mi] ?? 0);
     });
     const upper = [...cum];
     const along = (tops: number[]) =>
       tops.flatMap((v, i) => edges.map((dx) => `${(x(i) + dx).toFixed(1)},${y(v).toFixed(1)}`));
     const path = `M ${[...along(upper), ...along(lower).reverse()].join(" L ")} Z`;
-    return { model, path, cls: `mix-${mi}` };
+    return { model, total, path, cls: `mix-${mi}` };
   });
   const share = (v: number) => (grandTotal > 0 ? `${((v / grandTotal) * 100).toFixed(0)}%` : "—");
   // Crosshair finds the day; the tooltip lists every band at that day. A legend
@@ -849,7 +811,22 @@ function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: s
   const { hover, pinned, bind } = usePointerIndex(days.length, lineLocate(days.length, W, pad), W);
   const hd = activeAt(hover, days, days.length, x);
   const [focusBand, setFocusBand] = useState<string | null>(null);
-  const dayTotal = (day: string) => models.reduce((s, m) => s + (byDay.get(day)?.get(m) ?? 0), 0);
+  const columns = useMemo<DataColumn<MixDay>[]>(
+    () => [
+      {
+        heading: "Day",
+        text: true,
+        cell: ({ day, used }) =>
+          used ? <a href={callDaysHref({ start: day, end: day }, projectId)}>{day}</a> : day,
+      },
+      ...mix.map(({ name }, i) => ({
+        heading: name,
+        cell: (d: MixDay) => usd(d.costs[i] ?? 0),
+      })),
+      { heading: "Total", cell: (d) => usd(d.total) },
+    ],
+    [mix, projectId],
+  );
   return (
     <>
       <div className="chart-wrap">
@@ -878,9 +855,9 @@ function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: s
         </svg>
         {hd && (
           <ChartTip x={hd.x} width={W} pinned={pinned}>
-            <TipHead>{hd.p}</TipHead>
-            {models.map((m, mi) => {
-              const v = byDay.get(hd.p)?.get(m) ?? 0;
+            <TipHead>{hd.p.day}</TipHead>
+            {mix.map(({ name: m }, mi) => {
+              const v = hd.p.costs[mi] ?? 0;
               return v > 0 ? (
                 <TipRow
                   key={m}
@@ -891,11 +868,13 @@ function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: s
                 />
               ) : null;
             })}
-            <TipRow label="total" value={usd(dayTotal(hd.p))} />
+            <TipRow label="total" value={usd(hd.p.total)} />
             {pinned && (
               <SessionsLink
                 href={
-                  byDay.has(hd.p) ? callDaysHref({ start: hd.p, end: hd.p }, projectId) : undefined
+                  hd.p.used
+                    ? callDaysHref({ start: hd.p.day, end: hd.p.day }, projectId)
+                    : undefined
                 }
               />
             )}
@@ -903,8 +882,8 @@ function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: s
         )}
       </div>
       <div className="axis">
-        <span>{days[0]}</span>
-        <span>{days[days.length - 1]}</span>
+        <span>{days[0]?.day}</span>
+        <span>{days.at(-1)?.day}</span>
       </div>
       <div className="legend">
         {bands.map((b) => (
@@ -918,90 +897,17 @@ function ModelMixChart({ rows, projectId }: { rows: ModelDayRow[]; projectId?: s
             onBlur={() => setFocusBand(null)}
           >
             <span className={`legend-swatch ${b.cls}`} />
-            {b.model} · {usd(totals.get(b.model) ?? 0)} · {share(totals.get(b.model) ?? 0)}
+            {b.model} · {usd(b.total)} · {share(b.total)}
           </button>
         ))}
       </div>
-      {otherLabel && (
+      {other && (
         <p className="muted spark-cap">
-          “{otherLabel}” folds {folded.join(", ")}.
+          “{other.name}” folds {other.models.join(", ")}.
         </p>
       )}
-      <ModelMixTable bands={models} days={days} byDay={byDay} projectId={projectId} />
+      <ChartData name="model mix" rows={days} columns={columns} />
     </>
-  );
-}
-
-/** The model mix's tabular fallback: the daily series the bands are built from,
- *  bucketed by ISO week once a daily table stops being readable. */
-function ModelMixTable({
-  bands,
-  days,
-  byDay,
-  projectId,
-}: {
-  bands: string[];
-  days: string[];
-  byDay: Map<string, Map<string, number>>;
-  projectId?: string;
-}) {
-  const bucketed = days.length > MIX_TABLE_MAX_DAYS;
-  const periods = new Map<string, Map<string, number>>();
-  for (const day of days) {
-    const key = bucketed ? weekOf(day) : day;
-    let into = periods.get(key);
-    if (!into) {
-      into = new Map<string, number>();
-      periods.set(key, into);
-    }
-    for (const [band, cost] of byDay.get(day) ?? []) into.set(band, (into.get(band) ?? 0) + cost);
-  }
-  const entries = [...periods.entries()].filter(([, m]) => [...m.values()].some((v) => v > 0));
-  return (
-    <DataDetails name="model mix">
-      {() => (
-        <>
-          <p className="muted spark-cap">
-            {bucketed ? "bucketed by ISO week" : "one row per day"} · {entries.length} periods ·
-            dollars per model
-          </p>
-          <div className="tablewrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Period</th>
-                  {bands.map((b) => (
-                    <th key={b} className="num">
-                      {b}
-                    </th>
-                  ))}
-                  <th className="num">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map(([key, m]) => (
-                  <tr key={key}>
-                    <td>
-                      <a
-                        href={callDaysHref(bucketRange(key, bucketed ? "week" : "day"), projectId)}
-                      >
-                        {bucketed ? `wk ${key}` : key}
-                      </a>
-                    </td>
-                    {bands.map((b) => (
-                      <td key={b} className="num">
-                        {usd(m.get(b) ?? 0)}
-                      </td>
-                    ))}
-                    <td className="num">{usd(bands.reduce((s, b) => s + (m.get(b) ?? 0), 0))}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
-    </DataDetails>
   );
 }
 
@@ -1097,7 +1003,7 @@ export const Scatter = memo(function Scatter({
     () =>
       usable.map((p) =>
         link.sessionRow(p) ? (
-          // Pointer-only: hundreds of unnamed links inside a role="img" would
+          // Pointer-only: hundreds of unnamed links would
           // block the keyboard from everything after the chart. The data table
           // below lists the same links by title.
           <a key={p.path} href={link.sessionRow(p)} tabIndex={-1}>
@@ -1118,8 +1024,8 @@ export const Scatter = memo(function Scatter({
           className="scatter"
           viewBox={`0 0 ${W} ${H}`}
           style={chartBox(W, H)}
-          role="img"
-          aria-label={`Session cost by ${xAxis === "wall" ? "wall time" : "active time"} scatter plot`}
+          // Not itself the image: one may not hold links, so the axis below is it.
+          role="presentation"
           {...bind}
         >
           <title>Session cost vs duration</title>
@@ -1131,7 +1037,13 @@ export const Scatter = memo(function Scatter({
             )}
           </g>
           {/* After the dots, so a label's backdrop sits on top — see YAxis's doc. */}
-          <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} scale={scale} />
+          {/* biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: a plain group, nothing in it is interactive */}
+          <g
+            role="img"
+            aria-label={`Session cost by ${xAxis === "wall" ? "wall time" : "active time"} scatter plot`}
+          >
+            <YAxis max={maxY} y={yOf} format={usd} width={W} pad={pad} scale={scale} />
+          </g>
         </svg>
         {hp && (
           <ChartTip
