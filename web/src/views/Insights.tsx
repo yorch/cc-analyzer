@@ -2,6 +2,7 @@ import { projectDisplayName } from "../../../src/core/project-labels.ts";
 import {
   EmptyNotice,
   ErrorNotice,
+  GoneNotice,
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
@@ -402,7 +403,7 @@ export function InsightsProject({ id }: { id: string }) {
   // Only needed for the ambiguous-id notice's candidate labels below — shared
   // with Project/Session so it's a no-op fetch once either has loaded it.
   const projects = useProjects();
-  const { data, error, errorCause, loading, retry } = useAsync(
+  const { data, error, errorCause, loading, retry, staleCause } = useAsync(
     (signal) => api.insightsSessions(id, signal),
     [id],
   );
@@ -453,6 +454,7 @@ export function InsightsProject({ id }: { id: string }) {
           with cache activity, ranked by waste
         </span>
       </header>
+      <GoneNotice what="project" cause={staleCause} />
       <div className="cards compact-cards">
         <div className="card">
           <div className="label">Total Waste</div>

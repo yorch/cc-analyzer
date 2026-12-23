@@ -506,7 +506,8 @@ export function buildSessionMarkdown(
     out.push("");
     for (const f of factLines) out.push(`- ${f}`);
     out.push("");
-    if (a.correctionTurns > 0 || a.interruptionTurns > 0) {
+    const corrected = a.correctionTurns > 0 || a.interruptionTurns > 0;
+    if (corrected && !diagnostics.some((d) => d.evidence.includes(CORRECTION_CAVEAT))) {
       out.push(`_${CORRECTION_CAVEAT}_`);
       out.push("");
     }

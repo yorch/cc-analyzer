@@ -267,7 +267,7 @@ export function renderSessionSummary(
         ],
         ["tool-call churn", retriesText(a)],
         // One corrections line when either counter fired; the shared
-        // CORRECTION_CAVEAT prints right under the table.
+        // CORRECTION_CAVEAT prints once, under the table or in the finding below.
         ...(a.correctionTurns > 0 || a.interruptionTurns > 0
           ? [
               [
@@ -310,13 +310,15 @@ export function renderSessionSummary(
   );
   const framing = costFramingNote(options.costBasis ?? "api");
   if (framing) lines.push(muted(framing, options));
-  if (a.correctionTurns > 0 || a.interruptionTurns > 0) {
+  const diagnostics = buildSessionDiagnostics(a);
+  // A finding right below that carries the caveat says it once for both.
+  const corrected = a.correctionTurns > 0 || a.interruptionTurns > 0;
+  if (corrected && !diagnostics.some((d) => d.evidence.includes(CORRECTION_CAVEAT))) {
     lines.push(muted(CORRECTION_CAVEAT, options));
   }
 
   // Diagnostics sit right after Totals — the actionable read of the session,
   // never scrolled away by the reference tables below.
-  const diagnostics = buildSessionDiagnostics(a);
   lines.push(`\n${section("Actionable diagnostics", options)}`);
   if (diagnostics.length === 0) {
     lines.push(

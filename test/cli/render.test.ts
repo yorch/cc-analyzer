@@ -10,6 +10,7 @@ import { costFramingNote } from "../../src/core/cost-framing.ts";
 import { openDb } from "../../src/core/db.ts";
 import type { PortfolioDiagnostic } from "../../src/core/portfolio-diagnostics.ts";
 import { knownProjectLabels } from "../../src/core/queries.ts";
+import { buildSessionMarkdown } from "../../src/core/session-markdown.ts";
 import {
   analyticsRollup,
   buildPortfolioStats,
@@ -17,7 +18,11 @@ import {
   contextTax,
   whatIfRepricing,
 } from "../../src/core/stats.ts";
-import { CONTEXT_GROWTH_CAVEAT, INDEXED_COST_CAVEAT } from "../../src/core/stats-types.ts";
+import {
+  CONTEXT_GROWTH_CAVEAT,
+  CORRECTION_CAVEAT,
+  INDEXED_COST_CAVEAT,
+} from "../../src/core/stats-types.ts";
 import { assistantEvent, clock, promptEvent } from "../helpers/events.ts";
 import { samplePricing as pricing } from "../helpers/pricing.ts";
 import { insertSession } from "../helpers/sessions.ts";
@@ -53,6 +58,29 @@ describe("renderSessionSummary · skills", () => {
     expect(out).toContain("docx");
     // The one turn's cost is attributed, and the caveat travels with it.
     expect(out).toContain("Turn-scoped cost is the cost of the turns that invoked the skill");
+  });
+});
+
+describe("the correction caveat", () => {
+  const withCorrections = (corrections: number) =>
+    analyzeSession(
+      Array.from({ length: 12 }, (_, i) =>
+        promptEvent(`p${i}`, at(i), i < corrections ? "no, use the other approach" : `step ${i}`),
+      ),
+      pricing,
+    );
+  const times = (text: string) => text.split(CORRECTION_CAVEAT).length - 1;
+
+  test("prints once, with the finding or without it", () => {
+    for (const corrections of [1, 6]) {
+      const a = withCorrections(corrections);
+      expect(a.correctionTurns).toBe(corrections);
+      expect(times(renderSessionSummary(a))).toBe(1);
+      expect(times(buildSessionMarkdown(a))).toBe(1);
+      // Redacting hides the finding's evidence, and the caveat in it.
+      expect(times(buildSessionMarkdown(a, { redact: true }))).toBe(1);
+    }
+    expect(times(renderSessionSummary(withCorrections(0)))).toBe(0);
   });
 });
 
