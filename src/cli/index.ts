@@ -71,6 +71,7 @@ import { type EndingSignal, endingSignals, signalExitCode } from "../core/ending
 import {
   exportBundle,
   exportName,
+  isSessionPath,
   parseFormats,
   parseScope,
   writeReportFile,
@@ -320,13 +321,15 @@ function rootLines(): string[] {
 /** True when not one configured root holds a `projects/` directory. */
 const noReadableRoot = (): boolean => !claudeRoots().some((r) => existsSync(projectsDirOf(r.path)));
 
+const REBUILD_ADVICE = `${INDEX_NEEDS_REBUILD}. Run \`cc-analyzer index\` once.`;
+
 /**
  * What to print when the index holds no sessions. Once a scan has run, "run
  * `index`" would send the user in a circle: the data directory is wrong or
  * empty, so say where cc-analyzer looked and how to point it elsewhere.
  */
 function emptyIndexMessage(db: Database): string {
-  if (needsRebuild(db)) return `${INDEX_NEEDS_REBUILD}. Run \`cc-analyzer index\` once.`;
+  if (needsRebuild(db)) return REBUILD_ADVICE;
   if (lastIndexScanAt(db) === null) return "Index is empty. Run `cc-analyzer index` first.";
   return `The index is empty: ${noSessionsFound()}`;
 }
@@ -517,10 +520,17 @@ async function cmdArchive(
       const away = await unavailableArchive();
       try {
         if (away) {
-          console.error(
-            `warning: ${unavailableArchiveWarning(away)}\nThese are the aliases the index was last built with:`,
-          );
-          aliases = [...readListingIndex().aliases].sort(([a], [b]) => a.localeCompare(b));
+          const index = readListingIndex();
+          console.error(`warning: ${unavailableArchiveWarning(away)}`);
+          if (index.needsRebuild) {
+            // Rebuilding now would not bring them back: only the archive has them.
+            console.error(
+              `${INDEX_NEEDS_REBUILD}, so the aliases are not known until the archive is back.`,
+            );
+            return 0;
+          }
+          console.error("These are the aliases the index was last built with:");
+          aliases = [...index.aliases].sort(([a], [b]) => a.localeCompare(b));
         } else aliases = await listProjectAliases();
       } catch (error) {
         console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
@@ -656,6 +666,10 @@ async function cmdProjects(json: boolean): Promise<number> {
     return 0;
   }
   const index = readListingIndex();
+  // Aliases come from an archive: without one, nothing is missing.
+  if (index.needsRebuild && getArchivePath() !== undefined) {
+    console.error(`note: ${REBUILD_ADVICE} Until then, project aliases are missing here.`);
+  }
   const rows = (await Promise.all(projects.map((p) => listedProjects(p, index, roots)))).flat();
   if (json) {
     console.log(
@@ -898,6 +912,11 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
     );
     return 2;
   }
+  if (members.length === 0 && index.needsRebuild) {
+    // It may be an alias, or a path only the index knows.
+    console.error(`No project '${singleLine(ref)}' without the index. ${REBUILD_ADVICE}`);
+    return 1;
+  }
   if (members.length === 0) {
     console.error(`No project '${projectId}'. Run \`cc-analyzer projects\` to list ids.`);
     return 1;
@@ -1038,6 +1057,7 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
   if (!existsSync(indexDbPath())) return undefined;
   const db = openDb();
   try {
+    if (needsRebuild(db)) console.error(`note: ${REBUILD_ADVICE}`);
     const path = sessionRowById(db, ref)?.path;
     const source = path === undefined ? undefined : await sessionSourceAt(path);
     if (!source || (!source.parentExists && source.subagentPaths.length === 0)) return undefined;
@@ -1519,6 +1539,11 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
 
 async function cmdStats(json: boolean, current: boolean): Promise<number> {
   const db = openDb();
+  if (isIndexEmpty(db)) {
+    console.error(emptyIndexMessage(db));
+    db.close();
+    return 1;
+  }
   const project = current ? indexedProjectForPath(db, process.cwd()) : undefined;
   if (current && !project) {
     db.close();
@@ -1542,11 +1567,6 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
   // The shared portfolio shape comes from the same builder as /api/stats;
   // the CLI adds its terminal-only extras on top.
   const portfolio = buildPortfolioStats(db, localDayOfMs(Date.now()), { projectId });
-  if (portfolio.summary.sessions === 0) {
-    console.error(emptyIndexMessage(db));
-    db.close();
-    return 1;
-  }
   const analytics = analyticsRollup(db, projectId);
   // The CLI reports only the concurrency headline, not the per-day series.
   const { peak, parallelDayShare } = concurrency(db, projectId);
@@ -1839,6 +1859,11 @@ async function cmdExport(rest: string[]): Promise<number> {
   }
   const db = openDb();
   try {
+    // Everything but a session file, which is read directly, is found by the index.
+    if (isIndexEmpty(db) && !(scope.kind === "session" && isSessionPath(scope.idOrPath))) {
+      console.error(emptyIndexMessage(db));
+      return 1;
+    }
     // Resolve a project reference exactly as the API does (qualified id, alias,
     // or an unambiguous bare name), so a bare id typed here and one in a
     // bookmark mean the same project.
@@ -1866,11 +1891,6 @@ async function cmdExport(rest: string[]): Promise<number> {
         return 1;
       }
       scope = { kind: "project", projectId: match.id };
-    }
-    // For portfolio/project scope the index must not be empty (otherwise empty zip).
-    if ((scope.kind === "portfolio" || scope.kind === "project") && isIndexEmpty(db)) {
-      console.error(emptyIndexMessage(db));
-      return 1;
     }
     // The default name is ours to pick, so a second export of the day gets its own;
     // a folder the user named is refused when used (`exportBundle`).

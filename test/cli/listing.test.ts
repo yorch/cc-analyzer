@@ -213,6 +213,54 @@ function outdateIndex() {
   db.close();
 }
 
+test("after an update, no command blames the reference for what only the index knows", async () => {
+  const project = join(tmp, "real", "app");
+  mkdirSync(project, { recursive: true });
+  const dir = project.replaceAll(/[^A-Za-z0-9]/g, "-");
+  const file = put(dir, "one", project, "2026-03-01");
+  await run(["archive", "set", join(tmp, "archive")]);
+  await run(["archive", "run"]);
+  expect((await run(["archive", "alias", "set", project, "shared"])).code).toBe(0);
+  await run(["index"]);
+  const current = await run(["stats", "--current"], {}, project);
+  expect(current.code, current.stderr).toBe(0);
+  outdateIndex();
+
+  const rebuild = "The index needs a rebuild after the update of cc-analyzer";
+  for (const args of [
+    ["stats", "--current"],
+    ["sessions", "shared"],
+    ["export", "--project", "shared"],
+    ["export", "--project", dir],
+    ["export", "--session", "one"],
+    ["analyze", "one~abc"],
+  ]) {
+    const r = await run(args, {}, project);
+    expect({ args, code: r.code }).toEqual({ args, code: 1 });
+    expect(r.stderr).toContain(`${rebuild}. Run \`cc-analyzer index\` once.`);
+    expect(r.stderr).not.toContain("cc-analyzer projects");
+  }
+  for (const args of [["projects"], ["projects", "--json"]]) {
+    const listed = await run(args);
+    expect(listed.code).toBe(0);
+    expect(listed.stderr).toContain(rebuild);
+  }
+  // What is on disk needs no index.
+  expect(ids((await run(["sessions", project, "--json"])).stdout)).toEqual(["one"]);
+  const out = join(tmp, "out");
+  expect((await run(["export", "--session", file, "--out", out])).code).toBe(0);
+
+  renameSync(join(tmp, "archive"), join(tmp, "elsewhere"));
+  const away = await run(["archive", "alias", "list"]);
+  expect(away.stderr).toContain(rebuild);
+  expect(away.stderr + away.stdout).not.toMatch(/last built with|No indexed session/);
+  renameSync(join(tmp, "elsewhere"), join(tmp, "archive"));
+
+  await run(["index"]);
+  expect(ids((await run(["sessions", "shared", "--json"])).stdout)).toEqual(["one"]);
+  expect((await run(["projects"])).stderr).not.toContain(rebuild);
+});
+
 test("two aliases of one project directory are two rows, as in stats", async () => {
   // Both paths encode to `-w-my-app`.
   put("-w-my-app", "dash-1", "/w/my-app", "2026-03-01");

@@ -10,7 +10,7 @@ Clearer command line, and sessions you can recognize:
 - `projects` counts sessions whose main transcript is gone, and `analyze`, `doctor` and `export` open them.
 - `doctor` lists the line numbers of damaged records.
 - `cc-analyzer help <command>` shows one command's options. A mistyped command gets a one-line error with the likely name.
-- After an update that changes the index, reports say that it needs a rebuild instead of calling it empty. `index --check` says when there is no index yet.
+- After an update that changes the index, reports, lists, exports and lookups by alias say that it needs a rebuild instead of calling it empty or the name unknown. `index --check` says when there is no index yet.
 - `index` reports sessions it kept because their files cannot be read, and what it archived first. `archive alias list` works while the archive is not connected.
 - `serve` prints the addresses other devices can open, explains a busy port or a wrong `--host`, and its 403 page names the rejected host.
 - `telemetry on` says when an environment variable still turns telemetry off.

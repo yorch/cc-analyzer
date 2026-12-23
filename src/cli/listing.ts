@@ -11,7 +11,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ClaudeRoot } from "../core/claude-roots.ts";
-import { openDb } from "../core/db.ts";
+import { needsRebuild, openDb } from "../core/db.ts";
 import {
   listSessions,
   listSessionsIn,
@@ -54,6 +54,8 @@ export interface ListingIndex {
   paths: Set<string>;
   /** Working directory → alias, as indexed. */
   aliases: Map<string, string>;
+  /** An update emptied the index, so it cannot name anything (`needsRebuild`). */
+  needsRebuild: boolean;
 }
 
 interface Row extends Omit<IndexedSessionInfo, "costEstimated" | "alias"> {
@@ -82,11 +84,13 @@ export function readListingIndex(): ListingIndex {
     sessions: new Map(),
     paths: new Set(),
     aliases: new Map(),
+    needsRebuild: false,
   };
   if (!existsSync(indexDbPath())) return out;
   let db: Database | undefined;
   try {
     db = openDb();
+    out.needsRebuild = needsRebuild(db);
     const rows = db
       .query(
         `SELECT path, project_path AS projectPath, project_alias AS projectAlias, title,
