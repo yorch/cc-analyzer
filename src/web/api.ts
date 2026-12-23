@@ -8,6 +8,7 @@ import type {
   AnalyticsResponse,
   IndexedProject,
   InsightsResponse,
+  LiveResponse,
   PrefsResponse,
   SessionInsightsPayload,
   SessionResolveResponse,
@@ -28,7 +29,8 @@ import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "..
 import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
 import { exportBundle, parseFormats, zipExport } from "../core/export.ts";
-import { inspectIndexStatus } from "../core/index-status.ts";
+import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
+import type { IndexStatus } from "../core/index-status-types.ts";
 import { parseSessionTree } from "../core/parser.ts";
 import { buildPortfolioDiagnostics } from "../core/portfolio-diagnostics.ts";
 import { assemblePortfolioSignals } from "../core/portfolio-signals.ts";
@@ -190,7 +192,15 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     return undefined;
   };
 
-  api.get("/api/index-status", async (c) => c.json(await inspectIndexStatus(db)));
+  // Every open tab asks for this again and again, and it stats every transcript:
+  // requests that arrive during a scan share it.
+  let scanning: Promise<IndexStatus> | undefined;
+  api.get("/api/index-status", async (c) => {
+    scanning ??= inspectIndexStatus(db).finally(() => {
+      scanning = undefined;
+    });
+    return c.json(await scanning);
+  });
 
   // The index only changes when `cc-analyzer index` runs, so the aggregate
   // endpoints memoize their serialized payload against a cheap fingerprint of
@@ -202,6 +212,15 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       .get() as { n: number; t: number };
     return `${r.n}:${r.t}`;
   };
+  // What an open page polls: no scan, just whether anything it shows has moved.
+  api.get("/api/live", (c) => {
+    const scanned = lastIndexScanAt(db);
+    return c.json({
+      revision: fingerprint(),
+      lastRefreshedAt: scanned === null ? null : new Date(scanned).toISOString(),
+      costBasis: getCostBasis(),
+    } satisfies LiveResponse);
+  });
   // Single-flight guard for bulk export to avoid /tmp OOM via parallel exports.
   let isExporting = false;
   /**
