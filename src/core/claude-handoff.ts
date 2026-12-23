@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { SessionAnalysis } from "./analyze.ts";
-import { endingSignals } from "./ending-signals.ts";
+import { endingSignals, signalExitCode } from "./ending-signals.ts";
 import { formatCount, formatUSD, pct } from "./format-shared.ts";
 import { cacheTokens, ioTokens } from "./pricing.ts";
 import type { WhatIfRepricing } from "./stats-types.ts";
@@ -209,7 +209,7 @@ function stop(child: Child): void {
  *  which would leave a child that was only asked to end, and does not. */
 export async function stopClaudeRuns(): Promise<void> {
   for (const child of running) stop(child);
-  // A run that starts while `stopWithUs` waits is stopped by `track`.
+  // A run that starts while `stopWithUs` waits is stopped by `start`.
   while (running.size > 0) await Promise.allSettled([...running].map((c) => c.exited));
 }
 
@@ -220,6 +220,9 @@ export async function stopClaudeRuns(): Promise<void> {
  * gone the signal is raised again without this listener, so whoever else
  * handles it (the CLI, Ink restoring the terminal) or the default action decides
  * how the process exits. A second signal does not wait for them.
+ *
+ * SIGQUIT's default action also writes a core dump. One of ours helps nobody and
+ * can take many seconds, so then the process just exits with the same code.
  */
 function stopWithUs(signal: NodeJS.Signals): void {
   if (ending) {
@@ -229,27 +232,48 @@ function stopWithUs(signal: NodeJS.Signals): void {
   ending = true;
   void (async () => {
     await stopClaudeRuns();
-    for (const s of endingSignals()) process.off(s, stopWithUs);
+    unlisten();
     ending = false;
+    if (signal === "SIGQUIT" && process.listenerCount(signal) === 0)
+      process.exit(signalExitCode(signal));
     process.kill(process.pid, signal);
   })();
 }
 
-function track(child: Child): void {
+function unlisten(): void {
+  for (const s of endingSignals()) process.off(s, stopWithUs);
+}
+
+/**
+ * Start a child that ends with this process. The listeners come first: a signal
+ * between the two would end this process and leave the child. One that arrives
+ * while the child starts is delivered after it is in `running`.
+ */
+function start<T extends Child>(spawn: () => T): T {
   if (running.size === 0 && !ending) for (const s of endingSignals()) process.on(s, stopWithUs);
+  const unlistenIfLast = () => {
+    if (running.size === 0 && !ending) unlisten();
+  };
+  let child: T;
+  try {
+    child = spawn();
+  } catch (error) {
+    unlistenIfLast();
+    throw error;
+  }
   running.add(child);
   if (ending) stop(child);
   const done = () => {
-    if (running.delete(child) && running.size === 0 && !ending) {
-      for (const s of endingSignals()) process.off(s, stopWithUs);
-    }
+    if (running.delete(child)) unlistenIfLast();
   };
   void child.exited.then(done, done);
+  return child;
 }
 
 const defaultSpawner: Spawner = (cmd, cwd) => {
-  const child = Bun.spawn(cmd, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  track(child);
+  const child = start(() =>
+    Bun.spawn(cmd, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }),
+  );
   return {
     stdout: child.stdout,
     stderr: child.stderr,
@@ -334,6 +358,18 @@ async function* readLines(
   }
 }
 
+/** All of `stream` until it closes or `ended` resolves; what was read when it fails.
+ *  Cancelled through its reader: `stream.cancel()` keeps the pipe open in Bun 1.3. */
+async function textOf(stream: ReadableStream<Uint8Array>, ended: Promise<void>): Promise<string> {
+  let text = "";
+  try {
+    for await (const line of readLines(stream, ended)) text += `${line}\n`;
+  } catch {
+    // best-effort
+  }
+  return text;
+}
+
 /**
  * Run the retrospective, yielding streamed `text` deltas, then a final `result`
  * (with the run's own cost) or an `error`. Parses Claude Code's `stream-json`
@@ -361,15 +397,14 @@ export async function* runClaudeAnalysis(
   // hold the pipe open.
   const cancelled = Promise.withResolvers<void>();
   const onAbort = () => {
-    proc.kill?.();
-    const done = () => {
-      cancelled.resolve();
-      void proc.stderr?.cancel().catch(() => {});
-    };
+    if (!exited) proc.kill?.();
+    const done = () => cancelled.resolve();
     void proc.exited.then(done, done);
   };
   if (opts.signal?.aborted) onAbort();
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
+  // Read from the start, so a child that writes much of it never waits for us.
+  const errorText = proc.stderr ? textOf(proc.stderr, cancelled.promise) : Promise.resolve("");
   try {
     for await (const line of readLines(proc.stdout, cancelled.promise)) {
       const trimmed = line.trim();
@@ -410,18 +445,11 @@ export async function* runClaudeAnalysis(
   } finally {
     opts.signal?.removeEventListener("abort", onAbort);
     // Early termination (consumer stopped, abort, error): don't leak the child.
-    if (!drained && !exited) proc.kill?.();
+    if (!drained) onAbort();
   }
   const code = await proc.exited;
   if (!sawResult) {
-    let stderr = "";
-    if (proc.stderr && !opts.signal?.aborted) {
-      try {
-        stderr = await new Response(proc.stderr).text();
-      } catch {
-        // best-effort
-      }
-    }
+    const stderr = await errorText;
     yield {
       type: "error",
       message:

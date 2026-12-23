@@ -393,7 +393,7 @@ ${after}`,
     }
   }
 
-  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"] as const) {
+  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) {
     test(`${signal} stops the claude it started and still ends the process`, () =>
       inTempDir(async (dir) => {
         const { proc, child } = await startRun(dir);
@@ -403,6 +403,50 @@ ${after}`,
         expect(await ends(child)).toBe(true);
       }));
   }
+
+  test("SIGQUIT stops it too, and exits without a core dump", () =>
+    inTempDir(async (dir) => {
+      const { proc, child } = await startRun(dir);
+      proc.kill("SIGQUIT");
+      expect(await proc.exited).toBe(131);
+      expect(proc.signalCode).toBeNull();
+      expect(await ends(child)).toBe(true);
+    }));
+
+  test(
+    "a signal that arrives while claude starts stops it as well",
+    () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir, {
+          // It arrives before the call that starts the child has returned.
+          before: `const spawn = Bun.spawn;
+Bun.spawn = (...args) => {
+  const child = spawn(...args);
+  spawn(["/bin/kill", "-TERM", String(process.pid)]);
+  Bun.sleepSync(300);
+  return child;
+};`,
+          claude: "trap '' TERM\nexec sleep 60",
+        });
+        await proc.exited;
+        expect(proc.signalCode).toBe("SIGTERM");
+        expect(await ends(child)).toBe(true);
+      }),
+    15_000,
+  );
+
+  // On every system: a failed question would answer "nothing is ignored".
+  test("the signals ignored at the start are known", async () => {
+    const module = `${import.meta.dir}/../../src/core/ending-signals.ts`;
+    const ask = async (shell: string) => {
+      const code = `import { endingSignals } from ${JSON.stringify(module)}; console.log(endingSignals().join());`;
+      const argv = ["/bin/sh", "-c", `${shell}\nexec "$@"`, "sh", process.execPath, "-e", code];
+      return (await new Response(Bun.spawn(argv, { stdout: "pipe" }).stdout).text()).trim();
+    };
+    expect(await ask("")).toBe("SIGHUP,SIGINT,SIGQUIT,SIGTERM");
+    expect(await ask("trap '' HUP")).toBe("SIGINT,SIGQUIT,SIGTERM");
+    expect(await ask("trap '' INT QUIT")).toBe("SIGHUP,SIGTERM");
+  });
 
   test("another handler of the signal still decides how the process ends", () =>
     inTempDir(async (dir) => {

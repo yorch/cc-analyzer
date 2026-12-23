@@ -1327,6 +1327,9 @@ A child that ignores SIGTERM is killed after `STOP_GRACE_MS`; `stopClaudeRuns()`
 before `process.exit()`. Take the signals to listen for from `endingSignals()` (`ending-signals.ts`),
 never a literal: it leaves out what was ignored at startup (`nohup`, a script's `&`), because
 adding a listener loses the ignore even once it is removed.
+Listen before spawning (`start()`), or a signal in between leaves an orphan. SIGQUIT exits 131
+without its core dump. Release a child's pipe through a reader: in Bun 1.3, which CI and the
+release binaries use, `stream.cancel()` keeps it open. Test signal changes on that version.
 On the web the run belongs to the session page (`useClaudeRun`), not to its
 Claude tab: it survives tab switches, and Stop or leaving the page aborts it. The TUI's run belongs to the session screen the same way: it goes on behind the other tabs, and esc on its tab, leaving the session or quitting aborts it.
 The default model is

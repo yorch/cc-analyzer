@@ -35,9 +35,12 @@ function readSignals(): readonly EndingSignal[] {
   if (process.platform === "win32") return ["SIGHUP", "SIGINT", "SIGTERM"];
   const all = Object.keys(NUMBERS) as EndingSignal[];
   try {
-    const libc = dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
-      sigaction: { args: ["i32", "ptr", "ptr"], returns: "i32" },
-    });
+    const libc = dlopen(
+      process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6",
+      {
+        sigaction: { args: ["i32", "ptr", "ptr"], returns: "i32" },
+      },
+    );
     // `struct sigaction` starts with the handler on both; it is at most 152 bytes.
     const current = new BigUint64Array(32);
     const SIG_IGN = 1n;
