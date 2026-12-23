@@ -49,7 +49,7 @@ import { findSessions } from "./sessionLookup.ts";
 import { AppShell, type NavEntry, shellBodyRows } from "./shell/AppShell.tsx";
 import { plural, truncateLabel } from "./text.ts";
 import { role, tint } from "./theme.ts";
-import { useIndexGeneration } from "./useIndexGeneration.ts";
+import { useIndexRevision } from "./useIndexRevision.ts";
 import { useLive } from "./useLive.ts";
 import { useTermSize } from "./useTermSize.ts";
 
@@ -90,11 +90,11 @@ const RAIL: NavEntry[] = [
 const MIN_LEDE_LIST_ROWS = 5;
 
 export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
-  // Bumped by every index write: what was read from the index is read again when
+  // Moves when indexed rows do: what was read from the index is read again when
   // another process (`cc-analyzer index`, `serve`) refreshes it, so the header,
   // the lists and their previews keep agreeing.
-  const generation = useIndexGeneration(db);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `generation` says the tables changed
+  const { revision, scannedAt } = useIndexRevision(db);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
   const { projects, allSessions, summary, months, duration, distribution, streakInfo } = useMemo(
     () => ({
       projects: listIndexedProjects(db),
@@ -105,17 +105,21 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
       distribution: costDistribution(db),
       streakInfo: streaks(db, localDayOfMs(Date.now())),
     }),
-    [db, generation],
+    [db, revision],
   );
   const [status, setStatus] = useState(indexStatus);
-  const firstGeneration = useRef(generation);
+  const started = useRef({ revision, scannedAt });
   useEffect(() => {
     // The notice was worked out for the index the TUI started with.
-    if (!indexStatus || generation === firstGeneration.current) return;
+    if (
+      !indexStatus ||
+      (revision === started.current.revision && scannedAt === started.current.scannedAt)
+    )
+      return;
     inspectIndexStatus(db)
       .then(setStatus)
       .catch(() => {});
-  }, [db, generation, indexStatus]);
+  }, [db, revision, scannedAt, indexStatus]);
   // Display-only preference, read once at the screen boundary — TUI
   // presentation components never touch the state dir themselves.
   const costBasis = useMemo(() => getCostBasis(), []);
@@ -123,10 +127,10 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
   // default limit is a top-50 slice, which would make a filtered-for project
   // show no waste it actually has). Computed here, not in ProjectsView, so
   // switching rail views doesn't re-scan.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `generation` says the tables changed
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
   const wasteByProject = useMemo(
     () => new Map(cacheWasteByProject(db, MAX_PROJECT_ROWS).map((r) => [r.projectId, r] as const)),
-    [db, generation],
+    [db, revision],
   );
   // Project-scoped portfolio findings for the preview. `audit: false` skips
   // the filesystem inventory scan at startup — no project-scoped rule *fires*
@@ -138,7 +142,7 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
   );
   // Deferred past first paint: assembling signals scans the whole index, and
   // doing it in render froze the UI with no frame on screen.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `generation` says the tables changed
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
   useEffect(() => {
     const timer = setTimeout(() => {
       const diagnostics = buildPortfolioDiagnostics(
@@ -153,7 +157,7 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
       setFindingsByProject(byProject);
     }, 0);
     return () => clearTimeout(timer);
-  }, [db, pricing, costBasis, generation]);
+  }, [db, pricing, costBasis, revision]);
   // Root-qualified labels for the drill breadcrumb — bare projectDisplayName
   // would render two same-path projects from different roots identically.
   const { label: projectLabel } = useMemo(
@@ -171,10 +175,10 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
   const [view, setView, readView] = useLive<View>("portfolio");
   const [focus, setFocus] = useState<"rail" | "body">("body");
   const [drill, setDrill] = useState<IndexedProject | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `generation` says the tables changed
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
   const drillSessions = useMemo(
     () => (drill ? listIndexedSessions(db, drill.projectId) : []),
-    [db, drill, generation],
+    [db, drill, revision],
   );
   const [openSession, setOpenSession] = useState<IndexedSession | null>(null);
   const closeSession = useCallback(() => setOpenSession(null), []);

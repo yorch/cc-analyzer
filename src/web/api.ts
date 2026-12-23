@@ -40,6 +40,7 @@ import {
   countSearchSessions,
   indexedSessionById,
   indexedTotals,
+  indexRevision,
   listIndexedProjects,
   listIndexedSessions,
   resolveIndexedProject,
@@ -210,12 +211,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // endpoints memoize their serialized payload against a cheap fingerprint of
   // the sessions table (row count + newest indexed_at). A reindex — even from
   // another process — changes the fingerprint and invalidates on next request.
-  const fingerprint = (): string => {
-    const r = db
-      .query("SELECT COUNT(*) AS n, COALESCE(MAX(indexed_at), 0) AS t FROM sessions")
-      .get() as { n: number; t: number };
-    return `${r.n}:${r.t}`;
-  };
+  const fingerprint = (): string => indexRevision(db);
   // What an open page polls: no scan, just whether anything it shows has moved.
   api.get("/api/live", (c) => {
     const scanned = lastIndexScanAt(db);

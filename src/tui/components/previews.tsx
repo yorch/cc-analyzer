@@ -24,12 +24,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function cacheShare(io: number, cache: number): string {
-  const total = io + cache;
-  if (total === 0) return "—";
-  return `${Math.round((cache / total) * 100)}%`;
-}
-
 const SPARK_WEEKS = 26;
 
 /** Detail-pane summary for a selected project, with per-project chart lines
@@ -64,7 +58,7 @@ export function ProjectPreview({
   // always kept; the chart block and the hot-files block are included only
   // when they still fit, charts first (they summarize, hot files itemize).
   const vitalsLines =
-    5 + // cost, sessions, tokens, cache, last active
+    4 + // cost, sessions, tokens, last active
     (cache ? 1 : 0) +
     (project.compactions > 0 ? 1 : 0) +
     (findings.length > 0 ? 1 : 0);
@@ -94,12 +88,8 @@ export function ProjectPreview({
         <Field label="tokens">
           <Text color={role.body}>{formatTokens(project.ioTokens, project.cacheTokens)}</Text>
         </Field>
-        <Field label="cache">
-          <Text color={palette.green}>{cacheShare(project.ioTokens, project.cacheTokens)}</Text>
-          <Text color={role.muted}> of tokens</Text>
-        </Field>
         {cache && (
-          <Field label="cache eff.">
+          <Field label="cache">
             {/* Dot + verdict word: the word keeps it legible without color. */}
             <Text color={VERDICT_COLOR[cacheVerdict(cache)]}>● {cacheVerdict(cache)}</Text>
             <Text color={role.muted}> · {cache.ratio.toFixed(1)}× read:write · </Text>
@@ -212,10 +202,6 @@ export function SessionPreview({
         </Field>
         <Field label="tokens">
           <Text color={role.body}>{formatTokens(session.ioTokens, session.cacheTokens)}</Text>
-        </Field>
-        <Field label="cache">
-          <Text color={palette.green}>{cacheShare(session.ioTokens, session.cacheTokens)}</Text>
-          <Text color={role.muted}> of tokens</Text>
         </Field>
         <Field label="turns">
           <Text color={role.body}>

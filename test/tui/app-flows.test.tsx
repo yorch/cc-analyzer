@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Spawner } from "../../src/core/claude-handoff.ts";
-import { bumpGeneration, openDb } from "../../src/core/db.ts";
+import { openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import { App } from "../../src/tui/App.tsx";
 import { cells } from "../../src/tui/text.ts";
@@ -1043,7 +1043,6 @@ describe("App: the index is refreshed while it is open", () => {
     const t = renderTerminal(<App db={own} pricing={pricing} />, 100, 24);
     await waitForFrame(t.lastFrame, "2 sessions / 1 projects");
     insertSession(own, row(3));
-    bumpGeneration(own);
     await waitForFrame(t.lastFrame, "3 sessions / 1 projects", { timeout: 5000 });
     await settle();
     t.stdin.write("\r");
@@ -1053,7 +1052,6 @@ describe("App: the index is refreshed while it is open", () => {
     t.stdin.write(DOWN);
     await waitForFrame(t.lastFrame, (f) => /❯.*live 2/.test(f));
     insertSession(own, row(4));
-    bumpGeneration(own);
     await waitForFrame(t.lastFrame, (f) => f.includes("live 4") && /❯.*live 2/.test(f), {
       timeout: 5000,
     });

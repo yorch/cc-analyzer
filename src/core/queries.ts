@@ -265,6 +265,19 @@ export function listAllSessions(db: Database): SessionWithProject[] {
   return rows.map(toSessionWithProject);
 }
 
+/**
+ * What an open page or TUI compares to notice that the indexed rows changed:
+ * every write that alters a row stamps `indexed_at`, and a removal changes the
+ * count. A scan that found nothing new leaves it alone (unlike the write
+ * counter in `db.ts`), so it never makes a reader reload everything.
+ */
+export function indexRevision(db: Database): string {
+  const r = db
+    .query("SELECT COUNT(*) AS n, COALESCE(MAX(indexed_at), 0) AS t FROM sessions")
+    .get() as { n: number; t: number };
+  return `${r.n}:${r.t}`;
+}
+
 /** Escape LIKE wildcards so user input matches literally (used with ESCAPE '\'). */
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
