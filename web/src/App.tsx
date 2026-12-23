@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { LiveRegion } from "./announce.tsx";
 import { IndexFreshness, IndexNotice } from "./IndexNotice.tsx";
 import { checkLive, useLiveState } from "./live-store.ts";
 import { pageTitle } from "./page-title.ts";
@@ -50,7 +51,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
     if (!this.state.error) return this.props.children;
     return (
       <div className="notice error-notice" role="alert">
-        <strong>Something went wrong rendering this view.</strong>
+        <h1>Something went wrong rendering this view.</h1>
         <span>{this.state.error.message}</span>
         <a href={link.dashboard()}>Back to dashboard</a>
       </div>
@@ -123,9 +124,10 @@ export function App() {
         Skip to Main Content
       </a>
       <header className="masthead">
-        <a className="brand" href={link.dashboard()} aria-label="cc-analyzer home">
+        <a className="brand" href={link.dashboard()}>
           <span className="brand-mark">cc</span>
           <span className="brand-name">analyzer</span>
+          <span className="sr-only">home</span>
         </a>
         <nav className="masthead-nav">
           <a
@@ -176,6 +178,7 @@ export function App() {
         <ThemeToggle />
         <span className="masthead-blink" aria-hidden="true" />
       </header>
+      <LiveRegion />
       {!noticeHidden && <IndexNotice status={indexStatus} onHide={() => setNoticeHidden(true)} />}
       <main id="main-content" tabIndex={-1}>
         <ErrorBoundary key={routeKey}>

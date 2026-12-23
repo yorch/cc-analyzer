@@ -5,6 +5,7 @@ import {
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   api,
   type CostDistribution,
@@ -89,6 +90,7 @@ export function Project({ id }: { id: string }) {
     : allSessions;
   const sort = useSort(filtered, SESSION_SORT, "modified");
   const sessions = sort.sorted;
+  useFilterStatus(q, `${sessions.length} of ${plural(allSessions.length, "session")}`);
   if (loading) return <LoadingNotice>Loading project…</LoadingNotice>;
   if (error) {
     // A bare id (old bookmark, hand-typed ref) can match more than one
@@ -103,6 +105,7 @@ export function Project({ id }: { id: string }) {
         retry={retry}
         projects={projects.data}
         label="Couldn’t load this project."
+        page
       />
     );
   }

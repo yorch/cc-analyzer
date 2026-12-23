@@ -14,22 +14,26 @@ export function LoadingNotice({ children }: { children: string }) {
 
 /** `cause` is the rejection as caught (`AsyncState.errorCause`). Pass it on any
  *  page opened by id: a `404` then offers a way out instead of a "Try Again"
- *  that can only fail again. */
+ *  that can only fail again. `page` marks an error shown in place of the whole
+ *  page, whose label is then the page's heading. */
 export function ErrorNotice({
   error,
   retry,
   label = "Couldn’t load this view.",
   cause,
+  page = false,
 }: {
   error: string;
   retry: () => void;
   label?: string;
   cause?: unknown;
+  page?: boolean;
 }) {
+  const Label = page ? "h1" : "strong";
   if (cause instanceof ApiError && cause.status === 404) {
     return (
       <div className="notice error-notice" role="alert">
-        <strong>{label}</strong>
+        <Label>{label}</Label>
         <span>{error}</span>
         <p className="muted notice-help">
           Check the link. If this is recent work, run <code>cc-analyzer index</code> and reload. You
@@ -41,7 +45,7 @@ export function ErrorNotice({
   }
   return (
     <div className="notice error-notice" role="alert">
-      <strong>{label}</strong>
+      <Label>{label}</Label>
       <span>{error}</span>
       <button type="button" onClick={retry}>
         Try Again
@@ -50,12 +54,10 @@ export function ErrorNotice({
   );
 }
 
+/** Not a live region: a filter that leaves nothing says so through the page's own
+ *  one (`useFilterStatus`), and an empty page is read like any other content. */
 export function EmptyNotice({ children }: { children: string }) {
-  return (
-    <p className="notice empty-notice" role="status">
-      {children}
-    </p>
-  );
+  return <p className="notice empty-notice">{children}</p>;
 }
 
 /**
@@ -70,18 +72,21 @@ export function AmbiguousProjectNotice({
   candidates,
   projects,
   hrefOf = link.project,
+  page = false,
 }: {
   attempted: string;
   candidates: string[];
   projects: IndexedProject[] | null;
   /** Where a pick leads: the page asked for, with this id. Default: the project. */
   hrefOf?: (projectId: string) => string;
+  page?: boolean;
 }) {
+  const Label = page ? "h1" : "strong";
   return (
     <div className="notice disambig-notice" role="alert">
-      <strong>
+      <Label>
         “{attempted}” matches {candidates.length} projects.
-      </strong>
+      </Label>
       <span className="muted">
         More than one Claude data directory or archived computer holds a project by that name — pick
         one:
@@ -123,6 +128,7 @@ export function ProjectFetchErrorNotice({
   projects,
   label,
   hrefOf,
+  page,
 }: {
   attempted: string;
   error: string;
@@ -131,6 +137,7 @@ export function ProjectFetchErrorNotice({
   projects: IndexedProject[] | null;
   label: string;
   hrefOf?: (projectId: string) => string;
+  page?: boolean;
 }) {
   const candidates = ambiguousProjectCandidates(errorCause);
   if (candidates) {
@@ -140,8 +147,9 @@ export function ProjectFetchErrorNotice({
         candidates={candidates}
         projects={projects}
         hrefOf={hrefOf}
+        page={page}
       />
     );
   }
-  return <ErrorNotice error={error} retry={retry} label={label} cause={errorCause} />;
+  return <ErrorNotice error={error} retry={retry} label={label} cause={errorCause} page={page} />;
 }

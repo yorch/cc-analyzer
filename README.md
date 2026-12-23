@@ -838,8 +838,7 @@ The UI's pages:
   streak, redundant reads, corrections, interruptions, compactions, cache waste,
   first-call tokens, subagent cost, tool errors, estimated or unpriced cost, or
   unread lines. Insights, Tools, and project pages link here, already filtered. So
-  do the weekly digest, the calendar, and a pinned point of a burn or model-mix
-  chart: for the days clicked, with the same total.
+  do the weekly digest and a pinned calendar day or burn or model-mix point: for the days clicked, with the same total.
 - **Trends** — 30-day, peak-spend, and error-rate headlines plus burn (opens at
   the finest day/week/month granularity that still fits the chart's width, so a
   long portfolio history doesn't cram hundreds of daily points into it; the
@@ -856,15 +855,19 @@ another point moves it, and clicking the same point, anywhere else, or pressing
 Escape releases it. The context and cache session charts share one cursor, so
 both show the same call, pinned or not. On the scatter a mouse click on a dot
 opens its session, while a tap pins the dot's values with an "open session"
-link. **Dragging across a trend line zooms** to that range (with a reset
-control). Section and chart controls are
-URL-backed, keyboard navigable, and shareable; each major chart includes a
-collapsible data table so its values stay usable without a pointer. Projects and
-sessions can be **filtered** by name.
+link. **Dragging across a trend line zooms** to that range; the buttons under it
+do the same, and move the zoomed part. Calendar and heatmap cells show their
+value on a tap, or with the arrow keys once the chart has the focus; a tap or Enter
+on a calendar day also offers a link to its sessions. Section and
+chart controls are URL-backed, keyboard navigable, and shareable; every chart
+includes a collapsible data table with everything the chart shows, so its values
+stay usable without a pointer. Projects and sessions can be **filtered** by name.
 
 Keyboard focus stays visible: the page and its sideways-scrolling tables keep a
 focused control out from under the sticky section tabs and first column (on a
-short screen, such as a zoomed desktop, the tabs scroll away instead). Under a
+short screen, such as a zoomed desktop, the tabs scroll away instead). Going back
+returns the focus to the link or tab you left from, and filters announce how many
+rows match. Under a
 Windows contrast theme (`forced-colors`), selected options, tabs and rows use
 the system highlight colors, and heat cells, legend swatches and bars stay
 visible.

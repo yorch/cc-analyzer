@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../AsyncNotice.tsx";
+import { useFilterStatus } from "../announce.tsx";
 import {
   ATTRIBUTION_NOTE,
   api,
@@ -48,6 +49,7 @@ import { copyText } from "../clipboard.ts";
 import { ExportMenu } from "../ExportMenu.tsx";
 import { callDaysHref } from "../evidence-link.ts";
 import { maxOf } from "../extent.ts";
+import { focusPage } from "../focus-new.ts";
 import { count, date, duration, plural, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
 import { checkLive, costBasisSaved, useEpoch } from "../live-store.ts";
@@ -144,11 +146,12 @@ export function Dashboard() {
     : byProject;
   const monthSort = useSort(byMonth, MONTH_SORT, "month", "asc");
   const projectSort = useSort(projectFiltered, projectAccessors(projectLabel), "cost");
+  useFilterStatus(pq, `${projectFiltered.length} of ${plural(byProject.length, "project")}`);
   const modelSort = useSort(byModel, MODEL_SORT, "cost");
   const topSort = useSort(top, TOP_SORT, "cost");
   if (loading) return <LoadingNotice>Loading portfolio…</LoadingNotice>;
   if (error)
-    return <ErrorNotice error={error} retry={retry} label="Couldn’t load the portfolio." />;
+    return <ErrorNotice error={error} retry={retry} label="Couldn’t load the portfolio." page />;
   if (!data) return null;
 
   const { summary } = data;
@@ -469,7 +472,6 @@ function MonthBarChart({ rows: monthsWithSessions, title }: { rows: MonthRow[]; 
           {...bind}
         >
           <title>{title}</title>
-          <YAxis max={max} y={y} format={usd} scale={scale} />
           {rows.map((r, i) => {
             const h = r.cost > 0 ? Math.max((r.cost / max) * (H - CHART_PAD * 2), 1.5) : 0;
             const bw = clamp(slot - gap, 1, MAX_BAR_W);
@@ -486,6 +488,8 @@ function MonthBarChart({ rows: monthsWithSessions, title }: { rows: MonthRow[]; 
               />
             );
           })}
+          {/* After the bars, so a label's backdrop sits on top — see YAxis's doc. */}
+          <YAxis max={max} y={y} format={usd} scale={scale} />
         </svg>
         {active && (
           <ChartTip x={xCenter(active.i)} pinned={pinned}>
@@ -561,7 +565,14 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
       <>
         <ErrorNotice error={error} retry={retry} label="Couldn’t load the weekly digest." />
         {week && (
-          <button type="button" className="row-button" onClick={() => setWeekParam("")}>
+          <button
+            type="button"
+            className="row-button"
+            onClick={() => {
+              focusPage();
+              setWeekParam("");
+            }}
+          >
             Show the last complete week
           </button>
         )}
@@ -575,6 +586,8 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   const inProgress = isPeriodInProgress(data);
   // Steps from the week asked for, so quick clicks add up while one still loads.
   const asked = weekPeriod(week ?? data.period.start);
+  // Not `disabled` there: the click that reaches it would lose the keyboard's focus.
+  const newest = asked.end >= data.today;
   const show = (day: string) => {
     const { start } = weekPeriod(day);
     setWeekParam(start === lastCompleteWeek(data.today).start ? "" : start);
@@ -622,8 +635,10 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
         </button>
         <button
           type="button"
-          onClick={() => show(shiftDay(asked.start, 7))}
-          disabled={asked.end >= data.today}
+          onClick={() => {
+            if (!newest) show(shiftDay(asked.start, 7));
+          }}
+          aria-disabled={newest}
         >
           Next week →
         </button>
@@ -631,6 +646,11 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
           {data.period.start} → {data.period.end} · vs {data.prior.start} → {data.prior.end}
         </span>
       </div>
+      {weekParam && !week && (
+        <p className="muted">
+          “{weekParam}” in the address is not a date (YYYY-MM-DD). This is the last complete week.
+        </p>
+      )}
       {inProgress && <p className="muted">{WEEK_IN_PROGRESS_NOTE}</p>}
       <p className="muted">{ATTRIBUTION_NOTE}</p>
       {isEmptyPeriod(data) ? (
@@ -640,7 +660,10 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
             <button
               type="button"
               className="row-button"
-              onClick={() => show(data.newestDay as string)}
+              onClick={() => {
+                focusPage();
+                show(data.newestDay as string);
+              }}
             >
               Show the newest week with sessions ({weekPeriod(data.newestDay).start} →{" "}
               {weekPeriod(data.newestDay).end})
@@ -700,7 +723,8 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
           }}
           disabled={copied === "copying"}
         />
-        <button type="button" onClick={copy} disabled={copied === "copying"}>
+        {/* Not `disabled` while it works: that would drop the keyboard's focus. */}
+        <button type="button" onClick={copy} aria-disabled={copied === "copying"}>
           {copied === "copying" ? "Copying…" : "Copy as markdown"}
         </button>
         <span className="status" role="status" aria-live="polite">
@@ -838,7 +862,7 @@ function SessionIdSearch() {
         className="session-id-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (ref) void open();
+          if (ref && !busy) void open();
         }}
       >
         <SearchField
@@ -847,7 +871,7 @@ function SessionIdSearch() {
           value={input}
           onChange={change}
         />
-        <button type="submit" disabled={!ref || busy}>
+        <button type="submit" disabled={!ref} aria-disabled={busy}>
           Open
         </button>
       </form>

@@ -159,4 +159,54 @@ describe("scroll history", () => {
     expect(b.win.scrollY).toBe(3500); // the entry kept its scroll key as well
     expect(createScrollHistory(b.win).shown("turns")).toBe(400); // reload
   });
+
+  test("the control that had the focus on an entry gets it back, once it exists", () => {
+    const b = fakeWindow();
+    let focused: string | undefined = "row 8";
+    let page = ["row 8"];
+    createScrollHistory<string>(b.win, {
+      mark: () => focused,
+      restore(mark) {
+        if (!page.includes(mark)) return false;
+        const already = focused === mark;
+        focused = mark;
+        return already;
+      },
+    });
+    b.click("#/session/x");
+    page = [];
+    focused = "main";
+    b.go(-1);
+    jest.advanceTimersByTime(300); // still loading
+    expect(focused).toBe("main");
+    page = ["row 8"];
+    jest.advanceTimersByTime(200);
+    expect(focused).toBe("row 8");
+    // Afterwards the focus is the reader's again.
+    focused = "elsewhere";
+    jest.advanceTimersByTime(6000);
+    expect(focused).toBe("elsewhere");
+  });
+
+  test("a reader who goes on by themselves is not pulled back", () => {
+    const b = fakeWindow();
+    let focused = "row 8";
+    let ready = true;
+    createScrollHistory<string>(b.win, {
+      mark: () => focused,
+      restore(mark) {
+        if (ready) focused = mark;
+        return ready;
+      },
+    });
+    b.click("#/session/x");
+    ready = false;
+    focused = "main";
+    b.go(-1);
+    jest.advanceTimersByTime(100);
+    b.emit("keydown");
+    ready = true;
+    jest.advanceTimersByTime(6000);
+    expect(focused).toBe("main");
+  });
 });

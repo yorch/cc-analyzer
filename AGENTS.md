@@ -813,7 +813,7 @@ the calls in range, so the list total equals the figure clicked. `redactDigest()
 drops the targets. Session findings (`session-diagnostics.ts`) take no cost basis, so their wording
 must fit both (never "paid" or "spend").
 
-**Two web accessibility rules live outside the components.** Every chart
+**Some web accessibility rules live outside the components.** Every chart
 tooltip (hover, pin, release) is decided by `nextTip` in `web/src/chart-pin.ts`,
 which reads only the previous state: a touch tap delivers `pointerleave` and
 `click` before React renders, so never decide from a rendered `hover`. A focused
@@ -821,7 +821,13 @@ control must not sit under a sticky bar: vertically by `scroll-padding-top`
 (anything new and sticky needs it, and `.view-nav` goes static on short screens),
 sideways by `keep-focus-visible.ts`, which only scrolls inner containers. A new
 selected state, swatch, or colored cell also needs a line in the
-`forced-colors` block of `styles.css`.
+`forced-colors` block of `styles.css`. `ChartData` holds a column for everything
+its chart and tooltip show, so a new series or tooltip row needs one too. A cell
+grid is one tab stop with arrow keys (`cell-grid.ts`), never one per cell. A
+button that is working is `aria-disabled`, not `disabled`, which drops the focus.
+Filter counts are announced only through `useFilterStatus` (`announce.tsx`), the
+page's single live region. Back returns the focus through `scroll-history.ts` and
+`focus-mark.ts`; arrowing through tabs replaces the entry its first step pushed.
 
 **The web color theme is token-driven and its selection is browser-local.** The
 SPA's palette is a single set of CSS custom properties in `web/src/styles.css`:

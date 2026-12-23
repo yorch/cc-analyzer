@@ -161,3 +161,80 @@ test("a call's cache reads and writes are told apart", async () => {
     "3 · 40 cache read · 5 cache written",
   );
 });
+
+describe("chart data tables", () => {
+  const point = (over: object) => ({
+    index: 0,
+    prompt: "fix the parser",
+    cost: 1,
+    costInput: 0.1,
+    costOutput: 0.2,
+    costCacheWrite: 0.3,
+    costCacheRead: 0.4,
+    costSidechain: 0.75,
+    ioTokens: 10,
+    cacheTokens: 20,
+    apiCalls: 3,
+    mainApiCalls: 1,
+    cacheRewrites: 0,
+    kindCounts: { read: 2 },
+    toolErrors: 5,
+    interrupted: true,
+    correction: false,
+    retries: 0,
+    testFailures: 0,
+    redundantReads: 0,
+    ...over,
+  });
+  const headings = (columns: { heading: string }[]) => columns.map((c) => c.heading);
+
+  test("a turn row holds the cost split, the subagent share and the flags", async () => {
+    const { TURN_COLUMNS } = await import(`${WEB}/SessionCharts.tsx`);
+    expect(headings(TURN_COLUMNS)).toEqual(
+      expect.arrayContaining(["Cost: cache write", "Of which subagents", "Flags", "Cost shape"]),
+    );
+    const cells = TURN_COLUMNS.map((c: { cell: (t: object) => unknown }) => c.cell(point({})));
+    expect(cells).toContain("$0.75");
+    expect(cells).toContain("interrupted, 5 tool errors");
+  });
+
+  test("a marker is noted on the call after it, or on the last one", async () => {
+    const { notesByCall } = await import(`${WEB}/SessionCharts.tsx`);
+    const notes = notesByCall(
+      [
+        { pos: 1, text: "idle 1h" },
+        { pos: 1, text: "compaction" },
+        { pos: 3, text: "idle 2h" },
+      ],
+      3,
+    );
+    expect(notes.get(1)).toBe("idle 1h before this call; compaction before this call");
+    expect(notes.get(2)).toBe("idle 2h after this call");
+  });
+});
+
+describe("page errors", () => {
+  test("an error in place of a page is its heading; one inside a page is not", async () => {
+    const { ErrorNotice } = await import(`${WEB}/AsyncNotice.tsx`);
+    const html = (page: boolean) =>
+      renderToStaticMarkup(
+        createElement(ErrorNotice, { error: "x", retry() {}, label: "Couldn’t load.", page }),
+      );
+    expect(html(true)).toContain("<h1>Couldn’t load.</h1>");
+    expect(html(false)).not.toContain("<h1>");
+  });
+});
+
+test("the section tabs are one tab stop, on the selected tab", async () => {
+  const { ViewTabs } = await import(`${WEB}/ViewTabs.tsx`);
+  const html = renderToStaticMarkup(
+    createElement(ViewTabs, {
+      id: "s",
+      label: "Sections",
+      items: ["a", "b"],
+      value: "b",
+      onChange() {},
+    }),
+  );
+  expect(html.match(/tabindex="0"/gi)).toHaveLength(1);
+});

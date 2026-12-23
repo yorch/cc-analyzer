@@ -9,6 +9,9 @@
 //
 // A list opened further with "Show more" would come back at its first chunk, too
 // short to hold the old position, so the entry carries those counts as well.
+//
+// Focus follows the same path: the control that had the keyboard when the reader
+// left an entry gets it back when they return.
 
 type Listener = (event: { type: string }) => void;
 
@@ -27,6 +30,13 @@ export interface ScrollWindow {
   document: { documentElement: { scrollHeight: number } };
   sessionStorage: { getItem(k: string): string | null; setItem(k: string, v: string): void };
   setTimeout(fn: () => void, ms: number): unknown;
+}
+
+/** How the page names a focused control and finds it again (see focus-mark.ts). */
+export interface FocusKeeper<M> {
+  mark(): M | undefined;
+  /** True once the marked control holds the focus. */
+  restore(mark: M): boolean;
 }
 
 const STATE_KEY = "ccEntry";
@@ -59,7 +69,8 @@ export interface ScrollHistory {
   setShown(name: string, count: number): void;
 }
 
-export function createScrollHistory(win: ScrollWindow): ScrollHistory {
+export function createScrollHistory<M>(win: ScrollWindow, focus?: FocusKeeper<M>): ScrollHistory {
+  const marks = new Map<string, M | undefined>();
   let positions: Record<string, number> = {};
   try {
     positions = JSON.parse(win.sessionStorage.getItem(STORAGE_KEY) ?? "{}") ?? {};
@@ -73,24 +84,36 @@ export function createScrollHistory(win: ScrollWindow): ScrollHistory {
   /** Identifies the active restore; bumping it cancels any earlier one. */
   let restoring: number | null = null;
   let restoreId = 0;
+  /** The active restore has not reached its scroll position yet. */
+  let moving = false;
+  const stop = () => {
+    restoring = null;
+    moving = false;
+  };
 
-  const restore = (y: number) => {
+  const restore = (y: number, mark?: M) => {
     const id = ++restoreId;
     restoring = id;
+    moving = true;
     const deadline = Date.now() + RESTORE_MS;
     let settled = false;
+    let focused = mark === undefined;
     const attempt = () => {
       if (restoring !== id) return;
-      const max = win.document.documentElement.scrollHeight - win.innerHeight;
-      win.scrollTo(0, Math.min(y, Math.max(max, 0)));
-      // Reaching it once is not enough: the outgoing page may still be on
-      // screen, about to be replaced by a short one. Two looks in a row is.
-      const reached = max >= y;
-      if ((reached && settled) || Date.now() >= deadline) {
-        restoring = null;
+      if (moving) {
+        const max = win.document.documentElement.scrollHeight - win.innerHeight;
+        win.scrollTo(0, Math.min(y, Math.max(max, 0)));
+        // Reaching it once is not enough: the outgoing page may still be on
+        // screen, about to be replaced by a short one. Two looks in a row is.
+        const reached = max >= y;
+        moving = !(reached && settled);
+        settled = reached;
+      }
+      if (!focused && mark !== undefined) focused = focus?.restore(mark) ?? true;
+      if ((!moving && focused) || Date.now() >= deadline) {
+        stop();
         return;
       }
-      settled = reached;
       win.setTimeout(attempt, RESTORE_STEP_MS);
     };
     win.setTimeout(attempt, RESTORE_STEP_MS);
@@ -98,7 +121,7 @@ export function createScrollHistory(win: ScrollWindow): ScrollHistory {
 
   /** Give the current entry a key (a link click creates one without). */
   const adopt = (y: number) => {
-    restoring = null;
+    stop();
     current = newKey();
     positions[current] = y;
     win.history.replaceState({ [STATE_KEY]: current }, "");
@@ -119,9 +142,11 @@ export function createScrollHistory(win: ScrollWindow): ScrollHistory {
     const nextPath = pathOf(win.location.hash);
     const changedPage = nextPath !== path;
     path = nextPath;
+    // Nothing is rendered yet, so the focus is still where the reader left it.
+    marks.set(current, focus?.mark());
     if (key !== undefined) {
       current = key;
-      restore(positions[key] ?? 0);
+      restore(positions[key] ?? 0, marks.get(key));
       return;
     }
     adopt(changedPage ? 0 : win.scrollY);
@@ -130,12 +155,10 @@ export function createScrollHistory(win: ScrollWindow): ScrollHistory {
   win.addEventListener("scroll", () => {
     // While restoring, a short "Loading…" page clamps the scroll to 0; recording
     // that would erase the very position being restored.
-    if (restoring === null) positions[current] = win.scrollY;
+    if (!moving) positions[current] = win.scrollY;
   });
   for (const type of TAKEOVER) {
-    win.addEventListener(type, () => {
-      restoring = null;
-    });
+    win.addEventListener(type, stop);
   }
   win.addEventListener("pagehide", () => {
     try {
@@ -149,7 +172,8 @@ export function createScrollHistory(win: ScrollWindow): ScrollHistory {
     push(hash) {
       const y = win.scrollY;
       positions[current] = y;
-      restoring = null;
+      marks.set(current, focus?.mark());
+      stop();
       current = newKey();
       positions[current] = y;
       // Same page, new section: lists that stay on screen keep their rows, so

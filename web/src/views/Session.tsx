@@ -53,6 +53,7 @@ import {
 import { Card } from "../Card.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { ExportMenu } from "../ExportMenu.tsx";
+import { useFocusNew } from "../focus-new.ts";
 import { cacheOf, callTokens, count, duration, ioOf, plural, tokensOf, usd } from "../format.ts";
 import { tabTitle } from "../page-title.ts";
 import { link, scrollHistory, useHashParam } from "../router.ts";
@@ -171,6 +172,7 @@ export function Session({ id }: { id: string }) {
         cause={analysis.errorCause}
         retry={analysis.retry}
         label="Couldn’t load this session."
+        page
       />
     );
   const a = analysis.data;
@@ -790,9 +792,7 @@ function SummaryGroup({ title, children }: { title: string; children: ReactNode 
 function Row({ k, v }: { k: string; v: string }) {
   return (
     <tr>
-      <td className="muted" style={{ width: 220 }}>
-        {k}
-      </td>
+      <td className="muted kv-key">{k}</td>
       <td>{v}</td>
     </tr>
   );
@@ -895,6 +895,7 @@ function Turns({
       </div>
       {rows.slice(0, limit).map((t) => {
         const expanded = open.has(t.index);
+        const shape = shapes.get(t.index);
         return (
           <div className="item" id={turnAnchorId(t.index)} key={t.index}>
             <button
@@ -907,10 +908,10 @@ function Turns({
               <span className="num">#{t.index + 1}</span> · {usd(t.cost.total)} ·{" "}
               <span className="muted">{pct(shareOf(t.cost.total, sessionCost))} of session</span> ·{" "}
               <span className="muted">{tokensOf(t.tokens)}</span> · {t.apiCalls.length} calls ·{" "}
-              {shapes.get(t.index) ? (
+              {shape ? (
                 <>
-                  <span className="turnshape" title={shapes.get(t.index)?.detail}>
-                    {shapes.get(t.index)?.label}
+                  <span className="turnshape" title={shape.detail}>
+                    {shape.label}
                   </span>{" "}
                   ·{" "}
                 </>
@@ -937,6 +938,9 @@ function Turns({
                 read in transcript →
               </button>
             )}
+            {/* The tag's reason, in text: its hover title reaches neither the
+                keyboard nor a touch screen. */}
+            {expanded && shape && <p className="muted turnwhy">{shape.detail}</p>}
             {expanded && <TurnCalls turn={t} growthByCall={growthByCall} />}
           </div>
         );
@@ -1155,6 +1159,7 @@ function Transcript({
     // The button is far above now, or gone: the keyboard goes on from here.
     kept.el.focus({ preventScroll: true });
   });
+  const focusNew = useFocusNew();
   const earlier = () => {
     const el = section.current?.querySelector<HTMLElement>(".transcript-item");
     if (el) keep.current = { el, top: el.getBoundingClientRect().top };
@@ -1212,7 +1217,13 @@ function Transcript({
       ))}
       {to < items.length && (
         <div className="loadmore">
-          <button type="button" onClick={() => setStored(showLater({ from, to }))}>
+          <button
+            type="button"
+            onClick={(event) => {
+              focusNew(event);
+              setStored(showLater({ from, to }));
+            }}
+          >
             Show more
           </button>
           <span className="muted">{count(items.length - to)} remaining</span>
