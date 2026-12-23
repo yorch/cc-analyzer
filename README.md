@@ -764,7 +764,8 @@ Navigation is a two-zone focus model. In a list, start typing to **filter**,
 `tab`/`shift-tab` cycles the **sort**, `↑/↓` moves (updating the preview), and
 `enter` drills in; closing a session returns to the same row, sort and filter. Press `esc` on an empty filter to focus the nav rail, then
 `↑/↓` (or `1`-`6`) to switch views and `enter`/`→` to return to the list. `?`
-shows the full keybinding cheatsheet; `ctrl-c` quits. The layout is responsive —
+shows the full keybinding cheatsheet; `ctrl-c` quits. `/` finds sessions by the
+words in their title, project path or alias. The layout is responsive —
 the rail collapses to icons, then to a single pane, on narrow terminals (below 90
 columns an open session shows its turns and steps one at a time: `→` or `tab`
 opens the steps, `esc` goes back) — and
