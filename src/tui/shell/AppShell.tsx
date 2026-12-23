@@ -20,6 +20,8 @@ interface Props {
   active: string;
   /** Context-specific key hints; `? help · ctrl-c quit` is appended. */
   keyHints: string;
+  /** Whether `?` opens the help right now. */
+  helpKey?: boolean;
   columns: number;
   /** Terminal height; the shell is pinned to it so it never overflows the viewport. */
   rows: number;
@@ -63,6 +65,7 @@ export function AppShell({
   entries,
   active,
   keyHints,
+  helpKey = true,
   columns,
   rows,
   railFocused = false,
@@ -92,7 +95,7 @@ export function AppShell({
           </Box>
         </Box>
       </Box>
-      <KeyBar hints={keyHints} width={columns - 2} />
+      <KeyBar hints={keyHints} width={columns - 2} help={helpKey} />
     </Box>
   );
 }

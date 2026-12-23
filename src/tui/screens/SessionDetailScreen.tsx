@@ -75,6 +75,7 @@ import { brailleChart, markerRow, sparkline } from "../charts.ts";
 import { ScrollView } from "../components/ScrollView.tsx";
 import { Text } from "../components/Text.tsx";
 import { KeyBar, Lines, Loading, ScrollRange } from "../components/ui.tsx";
+import { hints, useHints } from "../hints.ts";
 import { clampWindow } from "../scroll.ts";
 import { masterRowWidth, masterWidth } from "../shell/MasterDetail.tsx";
 import { cells, padCells, plural, truncate, wrapText } from "../text.ts";
@@ -102,9 +103,11 @@ interface Props {
   columns: number;
   rows: number;
   onBack: () => void;
-  /** Stands in for the local `claude` in tests. */
+  /** Reports whether a Claude run is going on, which leaving the session ends. */
+  onClaudeRunning?: (running: boolean) => void;
   /** Frames the dollars of the summary tab; never changes them. */
   costBasis?: CostBasis;
+  /** Stands in for the local `claude` in tests. */
   claudeSeams?: ClaudeSeams;
 }
 
@@ -158,6 +161,7 @@ export function SessionDetailScreen({
   columns,
   rows,
   onBack,
+  onClaudeRunning,
   costBasis = "api",
   claudeSeams,
 }: Props) {
@@ -168,7 +172,11 @@ export function SessionDetailScreen({
   // charts/turns → transcript trail. The nonce makes a repeat request a new
   // event, exactly as the web focus protocol does.
   const [, setSelectedTurn, readSelectedTurn] = useLive(0);
+  // What the tabs say about their keys, for the key bar.
   const [turnsPane, setTurnsPane] = useState<"turns" | "steps">("turns");
+  const [turnsHints, setTurnsHints] = useState("");
+  const [transcriptHints, setTranscriptHints] = useState("");
+  const [scrolls, setScrolls] = useState(false);
   const [transcriptFocus, setTranscriptFocus] = useState<{ turn: number; nonce: number } | null>(
     null,
   );
@@ -207,6 +215,11 @@ export function SessionDetailScreen({
   }, [session.path, pricing]);
 
   const claudeRunning = claude.state.running;
+  useEffect(() => {
+    if (!claudeRunning) return;
+    onClaudeRunning?.(true);
+    return () => onClaudeRunning?.(false);
+  }, [claudeRunning, onClaudeRunning]);
 
   // Before the data arrives (or when it fails to) the mode keys are inert, but
   // esc must still leave the screen.
@@ -312,11 +325,12 @@ export function SessionDetailScreen({
               onBack={onBack}
               onSelectTurn={setSelectedTurn}
               onPane={setTurnsPane}
+              onHints={setTurnsHints}
             />
           )}
         </Box>
         {mode === "charts" && (
-          <ScrollView height={bodyRows} isActive={isActive}>
+          <ScrollView height={bodyRows} isActive={isActive} onOverflow={setScrolls}>
             <ChartsView a={analysis} columns={columns} rows={bodyRows} />
           </ScrollView>
         )}
@@ -328,10 +342,11 @@ export function SessionDetailScreen({
             isActive={isActive}
             a={analysis}
             focus={transcriptFocus}
+            onHints={setTranscriptHints}
           />
         )}
         {mode === "summary" && (
-          <ScrollView height={bodyRows} isActive={isActive}>
+          <ScrollView height={bodyRows} isActive={isActive} onOverflow={setScrolls}>
             <SummaryView a={analysis} whatIf={whatIf} costBasis={costBasis} />
           </ScrollView>
         )}
@@ -344,27 +359,43 @@ export function SessionDetailScreen({
             width={width}
             rows={bodyRows}
             claudeBin={claude.claudeBin}
+            onOverflow={setScrolls}
           />
         )}
         {mode === "export" && (
-          <ScrollView height={bodyRows} isActive={isActive}>
-            <ExportView
-              key={`${session.path}-${mode}`}
-              analysis={analysis}
-              events={data.events}
-              coverage={data.coverage}
-              errors={data.errors}
-              pricing={pricing}
-              path={session.path}
-              sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
-              isActive={isActive}
-            />
-          </ScrollView>
+          <ExportView
+            key={`${session.path}-${mode}`}
+            analysis={analysis}
+            events={data.events}
+            coverage={data.coverage}
+            errors={data.errors}
+            pricing={pricing}
+            path={session.path}
+            sessionId={session.sessionId ?? analysis.sessionId ?? "session"}
+            isActive={isActive}
+            rows={bodyRows}
+            onOverflow={setScrolls}
+          />
         )}
       </Box>
       <KeyBar
         width={width}
-        hints={footerHints(mode, turnsPane, analysis.turns.length === 0, claudeRunning)}
+        hints={footerHints({
+          mode,
+          leaves: mode === "turns" && (analysis.turns.length === 0 || turnsPane === "turns"),
+          running: claudeRunning,
+          tabHints:
+            mode === "turns"
+              ? analysis.turns.length === 0
+                ? "1-6 tabs · esc back"
+                : turnsHints
+              : mode === "transcript"
+                ? transcriptHints
+                : scrolls
+                  ? "↑↓ scroll"
+                  : "",
+          canRun: claude.claudeBin !== undefined,
+        })}
       />
     </Box>
   );
@@ -373,30 +404,36 @@ export function SessionDetailScreen({
 /** The key hints of the screen. While a Claude run is going on behind another
  *  tab, they say so first (hints are dropped from the end), and that leaving the
  *  session ends it. */
-function footerHints(
-  mode: Mode,
-  turnsPane: "turns" | "steps",
-  noTurns: boolean,
-  running: boolean,
-): string {
+function footerHints({
+  mode,
+  leaves,
+  running,
+  tabHints,
+  canRun,
+}: {
+  mode: Mode;
+  /** Esc closes the session from here. */
+  leaves: boolean;
+  running: boolean;
+  /** The keys that work in the tab as it is now. */
+  tabHints: string;
+  canRun: boolean;
+}): string {
   if (mode === "claude")
     return running
-      ? "↑↓ scroll · esc cancel run · 1-6 tabs (run goes on)"
-      : "r run · m model · ↑↓ scroll · 1-6 tabs · esc turns";
-  const leaves = mode === "turns" && (noTurns || turnsPane === "turns");
-  const away = running ? `claude running${leaves ? ", esc ends it" : " (5)"} · ` : "";
-  if (mode === "turns") {
-    if (noTurns) return `${away}1-6 tabs · esc back`;
-    return (
-      away +
-      (turnsPane === "steps"
-        ? "↑↓ step · ↵ expand · g/G jump · esc back to turns · 1-6 tabs"
-        : "↑↓ turn · →/tab steps · t read turn · o/O sort · 1-6 tabs · g/G jump · esc back")
+      ? hints(tabHints, "esc cancel run", "1-6 tabs (run goes on)")
+      : hints(canRun && "r run · m model", tabHints, "1-6 tabs", "esc turns");
+  const away = running && `claude running${leaves ? ", esc ends it" : " (5)"}`;
+  if (mode === "turns") return hints(away, tabHints);
+  if (mode === "export")
+    return hints(
+      away,
+      "w write · f format · r redact · t transcript",
+      tabHints,
+      "1-5 tabs",
+      "esc turns",
     );
-  }
-  if (mode === "export") return `${away}w write · f format · r redact · t transcript · esc turns`;
-  if (mode === "charts" || mode === "summary") return `${away}↑↓ scroll · 1-6 tabs · esc turns`;
-  return `${away}↑↓ move · ↵ expand · g/G jump · 1-6 tabs · esc turns`;
+  return hints(away, tabHints, "1-6 tabs", "esc turns");
 }
 
 /** One-line vitals for the session, always visible above the body. */
@@ -511,6 +548,7 @@ function TurnsPane({
   onBack,
   onSelectTurn,
   onPane,
+  onHints,
 }: {
   a: SessionAnalysis;
   columns: number;
@@ -524,6 +562,7 @@ function TurnsPane({
   onSelectTurn?: (turnIndex: number) => void;
   /** Reports which half has the keyboard, for the key bar. */
   onPane?: (pane: "turns" | "steps") => void;
+  onHints?: (hints: string) => void;
 }) {
   const all = useMemo(() => turnRows(a), [a]);
   // Ascending by default so the list opens in session order; `o` cycles the
@@ -636,6 +675,28 @@ function TurnsPane({
       }
     },
     { isActive },
+  );
+
+  const step = steps[stepWin.cursor];
+  useHints(
+    onHints,
+    pane === "turns"
+      ? hints(
+          rows.length > 1 && "↑↓ turn",
+          (steps.length > 0 || !wide) && "→/tab steps",
+          "t read turn",
+          rows.length > 1 && "o/O sort",
+          "1-6 tabs",
+          rows.length > 1 && "g/G jump",
+          "esc back",
+        )
+      : hints(
+          (steps.length > 1 || !stepWin.fits) && "↑↓ step",
+          step && hasDetail(step) && "↵ expand",
+          steps.length > 1 && "g/G jump",
+          "esc back to turns",
+          "1-6 tabs",
+        ),
   );
 
   const indexW = String(rows.length).length;
@@ -752,6 +813,8 @@ function Position({ label, at, total }: { label: string; at: number; total: numb
   );
 }
 
+const hasDetail = (step: TurnStep): boolean => Boolean(step.detail?.input || step.detail?.result);
+
 function StepRow({
   step,
   width,
@@ -763,8 +826,7 @@ function StepRow({
   selected: boolean;
   expanded: boolean;
 }) {
-  const hasDetail = Boolean(step.detail?.input || step.detail?.result);
-  const chevron = hasDetail ? (expanded ? "▾" : "▸") : " ";
+  const chevron = hasDetail(step) ? (expanded ? "▾" : "▸") : " ";
   const mark = step.status === "error" ? " ✗" : step.status === "ok" ? " ✓" : "";
   const head = `${STEP_ICON[step.kind]} ${singleLine(step.label)}`;
   const summaryW = Math.max(0, width - 2 - cells(head) - 1 - cells(mark));
@@ -1081,6 +1143,7 @@ function TranscriptView({
   isActive,
   a,
   focus,
+  onHints,
 }: {
   items: TranscriptItem[];
   width: number;
@@ -1091,6 +1154,7 @@ function TranscriptView({
   /** Open at this turn (see `openTranscriptAt`). The nonce re-fires the jump
    *  when the same turn is requested twice. */
   focus?: { turn: number; nonce: number } | null;
+  onHints?: (hints: string) => void;
 }) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   // `TranscriptItem.turnIndex` is what lets the reader's position in the words
@@ -1129,6 +1193,14 @@ function TranscriptView({
     [items, bodies, turnStarts],
   );
   const win = useItemWindow(heights, Math.max(1, rows - 1));
+  useHints(
+    onHints,
+    hints(
+      (items.length > 1 || !win.fits) && "↑↓ move",
+      items[win.cursor]?.body && "↵ expand",
+      items.length > 1 && "g/G jump",
+    ),
+  );
 
   // Depends on the whole `focus` object, not its fields: the nonce inside it is
   // what makes asking for the same turn twice jump twice (the web session view
@@ -1313,7 +1385,7 @@ function useClaudeRun(sessionPath: string, seams?: ClaudeSeams): ClaudeRun {
                 cost: event.costUsd,
               }));
             } else {
-              setState((prev) => ({ ...prev, error: event.message }));
+              setState((prev) => ({ ...prev, error: event.message, cost: event.costUsd }));
             }
           }
         } catch (err) {
@@ -1344,6 +1416,7 @@ function ClaudeView({
   width,
   rows,
   claudeBin,
+  onOverflow,
 }: {
   a: SessionAnalysis;
   whatIf: WhatIfRepricing | undefined;
@@ -1353,6 +1426,7 @@ function ClaudeView({
   /** Rows this view may fill. */
   rows: number;
   claudeBin: string | undefined;
+  onOverflow: (overflows: boolean) => void;
 }) {
   const [model, setModel] = useState(() => getAnalysisModel());
   // Remounts the output pane per run, so each one starts following its own end.
@@ -1369,6 +1443,7 @@ function ClaudeView({
       }
       // Starting a run is explicit and snapshots the chosen model: changing the
       // model must not silently start a new (billable) run.
+      if (!claudeBin) return;
       if (input === "r") {
         setRuns((n) => n + 1);
         run.start({ analysis: a, whatIf, model });
@@ -1394,14 +1469,13 @@ function ClaudeView({
       "real Claude Code run — it costs tokens.",
     width,
   );
-  const problems = [...(claudeBin ? [] : [CLAUDE_NOT_FOUND_MESSAGE]), ...(error ? [error] : [])]
-    .filter((message, i, all) => all.indexOf(message) === i)
-    .map((message) => wrapText(message, width));
-  // Everything above the output, each block with its margin, plus the output's own.
-  const usedRows = intro.length + 2 + problems.reduce((n, lines) => n + 1 + lines.length, 0) + 1;
-  // Once a run started, a short terminal gives the intro's rows to the answer.
-  const showIntro = !started || rows - usedRows >= 3;
-  const outputRows = rows - usedRows + (showIntro ? 0 : intro.length + 1);
+  const problem = claudeBin ? error : CLAUDE_NOT_FOUND_MESSAGE;
+  const hasPane = Boolean(problem || output);
+  // Everything around the pane: the model line and the pane's margin. Once there is
+  // something to read, a short terminal gives the intro's rows to it.
+  const paneRows = rows - 2;
+  const withIntro = paneRows - intro.length - 1;
+  const showIntro = !hasPane || withIntro >= 3;
 
   return (
     <Box flexDirection="column">
@@ -1414,6 +1488,8 @@ function ClaudeView({
             <Text color={palette.amber}>analyzing…</Text>
           ) : cancelled ? (
             <Text color={palette.amber}>cancelled (r to re-run)</Text>
+          ) : !claudeBin ? (
+            <Text color={palette.red}>not installed</Text>
           ) : error ? (
             <Text color={palette.red}>failed (r to retry)</Text>
           ) : started ? (
@@ -1426,17 +1502,21 @@ function ClaudeView({
           ) : null}
         </Text>
       </Box>
-      {problems.map((lines) => (
-        <Box key={lines[0]} marginTop={1}>
-          <Lines lines={lines} color={palette.red} />
-        </Box>
-      ))}
-      {output && (
+      {hasPane && (
         <Box marginTop={1}>
-          {/* Paragraphs arrive as one long line each, so the pane scrolls by the
-           * lines they wrap to. */}
-          <ScrollView key={runs} height={Math.max(3, outputRows)} isActive={isActive} follow>
-            <Text>{stripControl(output).replaceAll("\t", "  ")}</Text>
+          {/* One pane for both, scrolled by the lines they wrap to: an error can be
+           * as long as an answer. It starts at the error, and otherwise follows the
+           * answer as it grows. */}
+          <ScrollView
+            key={`${runs}:${problem ? "problem" : "output"}`}
+            height={Math.max(3, showIntro ? withIntro : paneRows)}
+            isActive={isActive}
+            follow={!problem}
+            onOverflow={onOverflow}
+          >
+            {problem && <Lines lines={wrapText(problem, width)} color={palette.red} />}
+            {problem && output && <Text> </Text>}
+            {output && <Text>{stripControl(output).replaceAll("\t", "  ")}</Text>}
           </ScrollView>
         </Box>
       )}
@@ -1621,6 +1701,8 @@ function ExportView({
   path,
   sessionId,
   isActive,
+  rows,
+  onOverflow,
 }: {
   analysis: SessionAnalysis;
   events: import("../../core/events.ts").SessionEvent[];
@@ -1631,12 +1713,18 @@ function ExportView({
   path: string;
   sessionId: string;
   isActive: boolean;
+  /** Rows this view may fill. */
+  rows: number;
+  onOverflow: (overflows: boolean) => void;
 }) {
   const [format, setFormat] = useState<ExportFormat>("md");
   const [redact, setRedact] = useState(false);
   const [includeTranscript, setIncludeTranscript] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // What a key did shows at the top, which a short terminal may have scrolled away.
+  const [acted, setActed] = useState(0);
+  const act = () => setActed((n) => n + 1);
 
   const filename = sessionExportFilename(sessionId, format, redact);
 
@@ -1677,11 +1765,13 @@ function ExportView({
       setStatus(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
+      act();
     }
   };
 
   useInput(
     (input) => {
+      if (input && "frtw".includes(input)) act();
       if (input === "f") {
         setFormat((prev) => (prev === "md" ? "html" : prev === "html" ? "json" : "md"));
         setStatus(null);
@@ -1699,7 +1789,7 @@ function ExportView({
   );
 
   return (
-    <Box flexDirection="column">
+    <ScrollView height={rows} isActive={isActive} topKey={acted} onOverflow={onOverflow}>
       {/* The action and its result first: a short terminal shows only the top. */}
       <Text color={role.heading} wrap="truncate-end">
         Export session ·{" "}
@@ -1737,6 +1827,6 @@ function ExportView({
           Web Download — byte-identical reports.
         </Text>
       </Box>
-    </Box>
+    </ScrollView>
   );
 }

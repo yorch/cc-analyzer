@@ -1,6 +1,7 @@
 import { Box, useInput } from "ink";
-import { type ReactNode, useEffect, useRef } from "react";
-import { setFilterTyping } from "../inputGuard.ts";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { hasTerms, words } from "../../core/search-words.ts";
+import { setActiveList } from "../activeList.ts";
 import { clampWindow, scrollOffset } from "../scroll.ts";
 import { palette, role } from "../theme.ts";
 import { useLive } from "../useLive.ts";
@@ -10,7 +11,12 @@ import { Empty, ScrollRange } from "./ui.tsx";
 export interface FilterableListProps<T> {
   items: T[];
   /** Text used to match an item against the filter query. */
-  filterText: (item: T) => string;
+  filterText?: (item: T) => string;
+  /** Looks for the query somewhere larger than `items`, instead of `filterText`:
+   *  the matches to list and how many there are. Keep its identity between renders. */
+  search?: (query: string) => { items: T[]; total: number };
+  /** How many items there are when `items` is only the first of them. */
+  total?: number;
   renderItem: (item: T, selected: boolean) => ReactNode;
   onSelect: (item: T) => void;
   /** Called on Escape when the filter is empty (navigate back). */
@@ -34,14 +40,16 @@ export interface FilterableListProps<T> {
 const DEFAULT_PAGE_SIZE = 15;
 
 /**
- * A scrolling list with an inline substring filter. Printable keys build the
- * query, arrows move, enter selects, backspace edits the query, and Escape
+ * A scrolling list with an inline filter: every word typed must be in the item.
+ * Printable keys build the query, arrows move, enter selects, backspace edits the query, and Escape
  * clears the query (or calls onBack when it is already empty). Vim j/k are not
  * used for navigation here so those letters can be typed into the filter.
  */
 export function FilterableList<T>({
   items,
   filterText,
+  search,
+  total = items.length,
   renderItem,
   onSelect,
   onBack,
@@ -57,11 +65,15 @@ export function FilterableList<T>({
   const [win, setWin, readWin] = useLive({ cursor: 0, offset: 0 });
   const size = Math.max(1, pageSize);
 
-  const matching = (text: string) => {
-    const q = text.toLowerCase();
-    return q ? items.filter((i) => filterText(i).toLowerCase().includes(q)) : items;
+  const found = useMemo(() => (query ? search?.(query) : undefined), [search, query]);
+  const matching = (text: string): T[] => {
+    if (!text) return items;
+    if (search) return (text === query && found ? found : search(text)).items;
+    const terms = words(text);
+    return items.filter((i) => hasTerms(filterText?.(i) ?? "", terms));
   };
   const filtered = matching(query);
+  const matches = found?.total ?? (query ? filtered.length : total);
   // Re-derived on every render: `items` can shrink (a stale offset would slice
   // past the end and render real rows as "(no matches)") and so can the terminal
   // (the cursor would be left below the window).
@@ -96,14 +108,16 @@ export function FilterableList<T>({
     seen.current = { key: currentKey, at };
   });
 
-  // Publish "this filter holds text" so the App's global `/` and `?` shortcuts
-  // stand down while the user is typing a query. Only the active list speaks:
-  // others stay mounted behind it, holding filters of their own.
+  // Published so the App's global `/` and `?` shortcuts stand down while the user
+  // is typing a query, and the key bar can name the keys that work. Only the
+  // active list speaks: others stay mounted behind it, holding filters of their own.
+  const typing = query.length > 0;
+  const rows = filtered.length === 0 ? 0 : filtered.length === 1 ? 1 : 2;
   useEffect(() => {
     if (!isActive) return;
-    setFilterTyping(query.length > 0);
-    return () => setFilterTyping(false);
-  }, [query, isActive]);
+    setActiveList({ typing, rows });
+    return () => setActiveList(null);
+  }, [typing, rows, isActive]);
 
   const reset = () => setWin({ cursor: 0, offset: 0 });
 
@@ -165,11 +179,12 @@ export function FilterableList<T>({
         {query ? (
           <Text color={role.body}>{query}</Text>
         ) : (
-          <Text color={role.muted}>type to filter</Text>
+          <Text color={role.muted}>{isActive ? "type to filter" : "filter"}</Text>
         )}
         <Text color={role.muted}>
           {"  "}
-          {filtered.length}/{items.length}
+          {matches}/{total}
+          {matches > filtered.length ? ` · first ${filtered.length} listed` : ""}
         </Text>
         {sortLabel && (
           <Text color={role.muted}>

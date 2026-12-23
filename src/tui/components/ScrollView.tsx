@@ -1,5 +1,5 @@
 import { Box, type DOMElement, useBoxMetrics, useInput } from "ink";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { useLive } from "../useLive.ts";
 import { ScrollRange } from "./ui.tsx";
 
@@ -13,6 +13,8 @@ export function ScrollView({
   height,
   isActive,
   follow = false,
+  topKey,
+  onOverflow,
   children,
 }: {
   /** Rows available, including the position indicator shown when content overflows. */
@@ -20,6 +22,10 @@ export function ScrollView({
   isActive: boolean;
   /** Start at the end and stay there while content grows, until scrolled up. */
   follow?: boolean;
+  /** A new value scrolls back to the top, where the result of a key press shows. */
+  topKey?: number;
+  /** Reports whether there is anything to scroll, for the key bar. */
+  onOverflow?: (overflows: boolean) => void;
   children: ReactNode;
 }) {
   const content = useRef<DOMElement>(null);
@@ -31,6 +37,18 @@ export function ScrollView({
   const max = Math.max(0, total - size);
   const offsetOf = (p: number | "end") => (p === "end" ? max : Math.min(p, max));
   const offset = offsetOf(pos);
+
+  const shownKey = useRef(topKey);
+  useEffect(() => {
+    if (shownKey.current === topKey) return;
+    shownKey.current = topKey;
+    setPos(0);
+  }, [topKey, setPos]);
+
+  useEffect(() => {
+    onOverflow?.(overflows);
+    return () => onOverflow?.(false);
+  }, [onOverflow, overflows]);
 
   useInput(
     (input, key) => {

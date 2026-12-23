@@ -410,7 +410,7 @@ describe("App: session keys act on what is on screen", () => {
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, `turns · ${TURNS}`);
     t.stdin.write(ESC);
-    await waitForFrame(t.lastFrame, "type to filter");
+    await waitForFrame(t.lastFrame, "switch view");
     expect(t.lastFrame().split("\n")[1]).toContain("portfolio");
     t.unmount();
   });
@@ -568,6 +568,13 @@ describe("App: 62x15", () => {
       await settle();
       t.stdin.write("w");
       await waitForFrame(t.lastFrame, "Wrote");
+      expectFits(t, 62, 15);
+      // Also from the bottom of the tab, where the reader checked what it keeps.
+      t.stdin.write("G");
+      await waitForFrame(t.lastFrame, "byte-identical");
+      await settle();
+      t.stdin.write("w");
+      await waitForFrame(t.lastFrame, "already exists");
       expectFits(t, 62, 15);
       t.unmount();
     } finally {
@@ -775,6 +782,17 @@ describe("App: the findings at small sizes", () => {
     t.unmount();
   });
 
+  test("↵ is offered only for a finding it opens", async () => {
+    const t = open(130, 40);
+    await goTo(t, "4", "→ findings");
+    await waitForFrame(t.lastFrame, "waste ↓");
+    await writeUntil(t.stdin, RIGHT, t.lastFrame, (f) => !f.includes("→ findings"));
+    await waitForFrame(t.lastFrame, "↵ open");
+    await writeUntil(t.stdin, "setup audit", t.lastFrame, "/ setup audit");
+    await waitForFrameGone(t.lastFrame, "↵ open");
+    t.unmount();
+  });
+
   test("the findings are not offered where → does not open them", async () => {
     const t = open(80, 24);
     await goTo(t, "4", "opens them");
@@ -798,7 +816,7 @@ describe("App: the findings at small sizes", () => {
 
 /** A `claude` that says one thing and then runs until told to end. */
 function fakeClaude() {
-  const runs: { killed: boolean; finish: (failure?: string) => void }[] = [];
+  const runs: { killed: boolean; finish: (failure?: string, cost?: number) => void }[] = [];
   const spawn: Spawner = () => {
     let out!: ReadableStreamDefaultController<Uint8Array>;
     let exit!: (code: number) => void;
@@ -809,8 +827,10 @@ function fakeClaude() {
     const send = (o: unknown) => out.enqueue(new TextEncoder().encode(`${JSON.stringify(o)}\n`));
     const run = {
       killed: false,
-      finish: (failure?: string) => {
-        if (failure) err = failure;
+      finish: (failure?: string, cost?: number) => {
+        if (failure && cost !== undefined)
+          send({ type: "result", is_error: true, result: failure, total_cost_usd: cost });
+        else if (failure) err = failure;
         else send({ type: "result", result: "all of it", total_cost_usd: 0.5 });
         out.close();
         exit(failure ? 1 : 0);
@@ -870,6 +890,36 @@ describe("App: a Claude run", () => {
     await waitForFrame(t.lastFrame, "failed (r to retry)");
     expect(t.lastFrame()).toContain("Invalid API key");
     expect(t.lastFrame()).not.toContain("done (r to re-run)");
+    t.unmount();
+  });
+
+  test("a failed run says what it cost", async () => {
+    const { t, claude } = await running();
+    claude.runs[0]?.finish("Reached the limit", 0.05);
+    await waitForFrame(t.lastFrame, "run cost $0.05");
+    expect(t.lastFrame()).toContain("failed (r to retry)");
+    expect(t.lastFrame()).toContain("Reached the limit");
+    t.unmount();
+  });
+
+  test("a long error scrolls instead of printing over itself (62x15)", async () => {
+    const { t, claude } = await running(62, 15);
+    const lines = Array.from({ length: 12 }, (_, i) => `problem line ${i + 1}.`);
+    claude.runs[0]?.finish(lines.join("\n"));
+    await waitForFrame(t.lastFrame, "failed (r to retry)");
+    await waitForFrame(t.lastFrame, "problem line 1.");
+    const seen = new Set<string>();
+    for (let i = 0; i < 14; i++) {
+      expectFits(t, 62, 15);
+      for (const line of t.lastFrame().split("\n"))
+        if (line.includes("problem")) seen.add(Bun.stripANSI(line).trim());
+      await settle();
+      t.stdin.write(DOWN);
+      await settle();
+    }
+    expect([...seen]).toEqual(lines);
+    // The answer so far is still there, under the error.
+    expect(t.lastFrame()).toContain("first words");
     t.unmount();
   });
 
@@ -1026,7 +1076,146 @@ describe("App: finding a session by what it is called", () => {
   });
 });
 
+describe("App: the key bar names only keys that work", () => {
+  const bar = (t: Term) => Bun.stripANSI(t.lastFrame()).trimEnd().split("\n").at(-1) ?? "";
+
+  test("trends and tools, per panel", async () => {
+    const t = start(130, 40);
+    await goTo(t, "5", "burn ·");
+    await waitFor(() => bar(t).includes("g granularity"));
+    for (const [key, shows, has, hasNot] of [
+      ["2", "heatmap ·", "m metric", "g granularity"],
+      ["4", "models ·", "esc menu", "m metric"],
+    ] as const) {
+      t.stdin.write(key);
+      await waitForFrame(t.lastFrame, shows);
+      await waitFor(() => bar(t).includes(has) && !bar(t).includes(hasNot));
+      expect(bar(t)).not.toContain("scroll");
+      await settle();
+    }
+    await goTo(t, "6", "TOOL");
+    t.stdin.write("3");
+    await waitForFrame(t.lastFrame, "Nothing recorded");
+    await waitFor(() => !/sort|move/.test(bar(t)));
+    await settle();
+    t.stdin.write("4");
+    await waitForFrame(t.lastFrame, "parse cover");
+    await waitFor(() => !/sort|move|scroll/.test(bar(t)));
+    t.resize(62, 15);
+    await waitFor(() => bar(t).includes("↑↓ scroll"));
+    t.unmount();
+  });
+
+  test("a list whose filter takes / and ?", async () => {
+    const t = start(110, 24);
+    await waitFor(() => bar(t).includes("/ search") && bar(t).includes("? help"));
+    await writeUntil(t.stdin, "billing", t.lastFrame, "1/5");
+    await waitFor(() => bar(t).includes("↵ open · esc clear filter"));
+    expect(bar(t)).not.toMatch(/search|help|move|sort/);
+    t.stdin.write("zzz");
+    await waitForFrame(t.lastFrame, "(no matches)");
+    await waitFor(() => !bar(t).includes("open"));
+    t.stdin.write(ESC);
+    await waitFor(() => bar(t).includes("? help"));
+    t.unmount();
+  });
+
+  test("a session tab, a turn and a step", async () => {
+    const t = start(130, 40);
+    await openById(t, "search-1"); // one turn: a Read, then a text
+    await waitFor(() => bar(t).includes("→/tab steps"));
+    expect(bar(t)).not.toMatch(/turn ·.*sort|jump/);
+    t.stdin.write(RIGHT);
+    await waitFor(() => bar(t).includes("↵ expand") && bar(t).includes("esc back to turns"));
+    await settle();
+    t.stdin.write("s");
+    await waitForFrame(t.lastFrame, "session  ");
+    await waitFor(() => bar(t).includes("esc turns"));
+    t.unmount();
+
+    const blank = start(130, 40);
+    await openById(blank, "blank");
+    blank.stdin.write("t");
+    await waitForFrame(blank.lastFrame, "transcript is empty");
+    expect(bar(blank)).not.toMatch(/move|expand|jump/);
+    blank.unmount();
+  });
+
+  test("the Claude tab where Claude Code is not installed", async () => {
+    const seams = { resolve: () => undefined };
+    const t = renderTerminal(<App db={db} pricing={pricing} claudeSeams={seams} />, 62, 15);
+    await openById(t, "search-1");
+    t.stdin.write("a");
+    await waitForFrame(t.lastFrame, "not installed");
+    await waitForFrame(t.lastFrame, "was not found");
+    expect(bar(t)).not.toContain("r run");
+    expect(t.lastFrame()).not.toContain("press r");
+    expectFits(t, 62, 15);
+    t.unmount();
+  });
+});
+
 describe("App: the index is refreshed while it is open", () => {
+  test("insights, trends and tools read it again where they are", async () => {
+    const own = openDb(":memory:");
+    const row = (i: number, cost: number, tools: Record<string, number>) => ({
+      path: `/nowhere/p${i}/s${i}.jsonl`,
+      project_id: `p${i}`,
+      project_path: `/home/dev/live-${i}`,
+      session_id: `s${i}`,
+      title: `live ${i}`,
+      cost_total: cost,
+      cost_cache_write: cost,
+      cache_waste: cost,
+      cache_write_5m: 1000,
+      tools_json: JSON.stringify(tools),
+      start_time: `2026-01-0${i}T10:00:00.000Z`,
+      end_time: `2026-01-0${i}T11:00:00.000Z`,
+    });
+    insertSession(own, row(1, 10, { Read: 5, Bash: 4 }));
+    insertSession(own, row(2, 5, { Bash: 2 }));
+    const t = renderTerminal(<App db={own} pricing={pricing} />, 110, 30);
+    const frames: string[] = [];
+    const watch = setInterval(() => frames.push(t.lastFrame()), 2);
+    const reread = { timeout: 5000 };
+
+    await goTo(t, "4", "$15.00 wasted");
+    await settle();
+    t.stdin.write(DOWN);
+    await waitForFrame(t.lastFrame, () => selectedRow(t).includes("live-2"));
+    frames.length = 0;
+    insertSession(own, row(3, 7, {}));
+    await waitForFrame(t.lastFrame, "$22.00 wasted", reread);
+    await waitFor(() => selectedRow(t).includes("live-2"));
+    expect(t.lastFrame()).toContain("live-3");
+    expect(frames.some((f) => f.includes("Loading"))).toBe(false);
+
+    await goTo(t, "5", "burn ·");
+    await settle();
+    t.stdin.write("m");
+    await waitForFrame(t.lastFrame, "burn · tokens");
+    await settle();
+    t.stdin.write("3");
+    await waitForFrame(t.lastFrame, "busiest day $10.00");
+    insertSession(own, row(4, 100, {}));
+    await waitForFrame(t.lastFrame, "busiest day $100.00", reread);
+    t.stdin.write("1");
+    await waitForFrame(t.lastFrame, "burn · tokens");
+
+    await goTo(t, "6", "› Bash");
+    await settle();
+    t.stdin.write(DOWN);
+    await waitForFrame(t.lastFrame, "› Read");
+    // Read is now the most used, and stays the one picked.
+    insertSession(own, row(5, 1, { Read: 50, Grep: 20 }));
+    await waitForFrame(t.lastFrame, "Grep", reread);
+    await waitForFrame(t.lastFrame, "› Read");
+    expect(t.lastFrame()).toContain("55");
+    clearInterval(watch);
+    t.unmount();
+    own.close();
+  }, 15_000);
+
   test("header, list and project agree on the new session", async () => {
     const own = openDb(":memory:");
     const row = (i: number) => ({

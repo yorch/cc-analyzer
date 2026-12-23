@@ -33,12 +33,13 @@ import {
   spendByMonth,
   streaks,
 } from "../core/stats.ts";
+import { isFilterTyping, useActiveList } from "./activeList.ts";
 import { type LedeDensity, ledeRows, PortfolioLede } from "./components/PortfolioLede.tsx";
 import { Text } from "./components/Text.tsx";
 import { HelpOverlay } from "./components/ui.tsx";
-import { isFilterTyping } from "./inputGuard.ts";
+import { listHints } from "./hints.ts";
 import { keyIndex } from "./keys.ts";
-import { type InsightsLevel, InsightsView } from "./screens/InsightsView.tsx";
+import { InsightsView } from "./screens/InsightsView.tsx";
 import { ProjectsView } from "./screens/ProjectsView.tsx";
 import { SearchResults } from "./screens/SearchResults.tsx";
 import { type ClaudeSeams, SessionDetailScreen } from "./screens/SessionDetailScreen.tsx";
@@ -60,20 +61,6 @@ interface Props {
   /** Stands in for the local `claude` in tests. */
   claudeSeams?: ClaudeSeams;
 }
-
-/** Keys of a filterable list. */
-const listHints = (inside: boolean) =>
-  `type filter · tab sort · ↑↓ move · ↵ open · esc ${inside ? "back" : "menu"} · / search`;
-
-const INSIGHTS_HINTS: Record<InsightsLevel, string> = {
-  // Last hints go first on a small terminal, and nothing else there says that the
-  // findings exist.
-  projects: `→ findings · ${listHints(false)}`,
-  drilled: listHints(true),
-  "finding-list": "type filter · ↑↓ move · ↵ open · esc back · / search",
-  "finding-text": "↑↓ scroll · esc back · / search",
-  "finding-sessions": listHints(true),
-};
 
 type View = "portfolio" | "projects" | "sessions" | "insights" | "trends" | "tools";
 const VIEW_KEYS: View[] = ["portfolio", "projects", "sessions", "insights", "trends", "tools"];
@@ -182,8 +169,10 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
   );
   const [openSession, setOpenSession] = useState<IndexedSession | null>(null);
   const closeSession = useCallback(() => setOpenSession(null), []);
-  // The Insights view drills on its own; the App only needs to label its keys.
-  const [insightsLevel, setInsightsLevel] = useState<InsightsLevel>("projects");
+  // What insights, trends and tools say about their keys, which change with the
+  // panel and the level inside them.
+  const [viewHints, setViewHints] = useState("");
+  const activeList = useActiveList();
   const { exit } = useApp();
   const [help, setHelp] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -363,13 +352,9 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
   const keyHints =
     focus === "rail"
       ? "↑↓ switch view · ↵ focus list · 1-6 jump · / search"
-      : view === "trends"
-        ? "tab/1·2·3·4 panel · m metric · g granularity · esc menu · / search"
-        : view === "tools"
-          ? "tab/1·2·3·4 panel · s sort · ↑↓ scroll · esc menu · / search"
-          : view === "insights"
-            ? INSIGHTS_HINTS[insightsLevel]
-            : listHints(drill !== null);
+      : view === "insights" || view === "trends" || view === "tools"
+        ? viewHints
+        : listHints(activeList, { esc: drill ? "back" : "menu" });
 
   let body: React.ReactNode;
   if (view === "portfolio" || view === "projects") {
@@ -425,7 +410,8 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
         isActive={bodyActive}
         onOpenSession={openSessionAt}
         onBack={focusRail}
-        onLevel={setInsightsLevel}
+        onHints={setViewHints}
+        revision={revision}
       />
     );
   } else if (view === "trends") {
@@ -436,6 +422,8 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
         rows={shellRows}
         isActive={bodyActive}
         onBack={focusRail}
+        onHints={setViewHints}
+        revision={revision}
       />
     );
   } else {
@@ -446,6 +434,8 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
         rows={shellRows}
         isActive={bodyActive}
         onBack={focusRail}
+        onHints={setViewHints}
+        revision={revision}
       />
     );
   }
@@ -470,6 +460,7 @@ export function App({ db, pricing, indexStatus, claudeSeams }: Props) {
           entries={RAIL}
           active={view}
           keyHints={keyHints}
+          helpKey={!activeList?.typing}
           columns={columns}
           rows={rows}
           railFocused={focus === "rail"}

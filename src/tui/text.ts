@@ -90,9 +90,14 @@ export function wrapText(text: string, width: number): string[] {
   return out;
 }
 
-/** Hints separated by " · ", trimmed to one line. `? help` always survives. */
-export function fitHints(hints: string, width: number): { hints: string; quit: boolean } {
-  const HELP = " · ? help";
+/** Hints separated by " · ", trimmed to one line. `? help` always survives,
+ *  unless `help` is off because `?` is not a shortcut right now. */
+export function fitHints(
+  hints: string,
+  width: number,
+  help = true,
+): { hints: string; quit: boolean } {
+  const HELP = help ? " · ? help" : "";
   const QUIT = " · ctrl-c quit";
   const parts = hints.split(" · ");
   const fits = (suffix: string) => cells(parts.join(" · ") + suffix) <= width;
