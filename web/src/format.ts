@@ -32,6 +32,17 @@ export const cacheOf = (t: TokenCounts): number =>
 /** Token label from a TokenCounts: "213M +52B cache". */
 export const tokensOf = (t: TokenCounts): string => tokens(ioOf(t), cacheOf(t));
 
+/** One API call's tokens with its cache reads and writes apart, since a write
+ *  costs over ten times as much as a read: "661 · 155K cache read". */
+export function callTokens(t: TokenCounts): string {
+  const written = t.cacheWrite5mTokens + t.cacheWrite1hTokens;
+  return [
+    count(ioOf(t)),
+    ...(t.cacheReadTokens > 0 ? [`${count(t.cacheReadTokens)} cache read`] : []),
+    ...(written > 0 ? [`${count(written)} cache written`] : []),
+  ].join(" · ");
+}
+
 /**
  * The shared compact duration, re-exported under the SPA's own name. This was a
  * private copy that grew a day band the shared formatter lacked, so the same

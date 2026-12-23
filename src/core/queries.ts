@@ -299,6 +299,22 @@ export interface SessionRefRow {
   cost: number;
 }
 
+/** What the index counts for one row: its cost and calls, which leave out calls
+ *  another row owns, and the lines its files held then. */
+export function indexedTotals(
+  db: Database,
+  path: string,
+): { cost: number; apiCalls: number; lines: number } | undefined {
+  return (
+    (db
+      .query(
+        `SELECT COALESCE(cost_total, 0) AS cost, COALESCE(api_calls, 0) AS apiCalls,
+          COALESCE(parse_lines, 0) AS lines FROM sessions WHERE path = ?`,
+      )
+      .get(path) as { cost: number; apiCalls: number; lines: number } | null) ?? undefined
+  );
+}
+
 /** The session file's name without its directory or `.jsonl`. Handles both
  *  separators, whatever platform wrote the path. */
 export const sessionBasename = (path: string): string =>

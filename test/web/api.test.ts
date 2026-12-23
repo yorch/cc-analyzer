@@ -263,9 +263,14 @@ describe("web API", () => {
       insights: {
         whatIf: { summary: { actualCost: number } };
         rank: { portfolio: { sessions: number; pct: number } } | null;
+        indexed?: { cost: number; apiCalls: number; current: boolean };
+        costBasis?: string;
       };
     };
     expect(body.insights.whatIf.summary.actualCost).toBeGreaterThan(0);
+    // What lists count for it, so the page can explain a different number.
+    expect(body.insights.indexed).toMatchObject({ apiCalls: 3, current: true });
+    expect(body.insights.costBasis).toBe("api");
     // The session is indexed, so the rank exists and covers the whole index.
     expect(body.insights.rank?.portfolio.sessions).toBeGreaterThan(0);
   });

@@ -37,6 +37,7 @@ import type { PricingTable } from "../core/pricing.ts";
 import {
   countSearchSessions,
   indexedSessionById,
+  indexedTotals,
   listIndexedProjects,
   listIndexedSessions,
   resolveIndexedProject,
@@ -670,6 +671,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       () => sessionCostRank(db, row.path) ?? null,
     );
     capSlots("rank:", MAX_RANK_SLOTS);
+    const indexed = indexedTotals(db, row.path);
     return c.json({
       ...analysis,
       projectId,
@@ -679,6 +681,17 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       insights: {
         whatIf: sessionWhatIf(analysis.models, pricing),
         rank,
+        ...(indexed
+          ? {
+              indexed: {
+                cost: indexed.cost,
+                apiCalls: indexed.apiCalls,
+                // Transcripts only grow, so the same line count is the same content.
+                current: indexed.lines === parsed.coverage.lines,
+              },
+            }
+          : {}),
+        costBasis: getCostBasis(),
       } satisfies SessionInsightsPayload,
     });
   });
