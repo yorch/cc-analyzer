@@ -9,6 +9,7 @@ import type {
   IndexedProject,
   IndexedSession as IndexedSessionRow,
   InsightsResponse,
+  LiveResponse,
   PrefsResponse,
   SessionInsightsPayload,
   SessionResolveResponse,
@@ -29,7 +30,7 @@ import type {
   SessionCacheRow,
 } from "../../src/core/stats-types.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
-import { ApiError } from "./api-error.ts";
+import { ApiError, reachable } from "./api-error.ts";
 import { signalUrl } from "./evidence-link.ts";
 
 export type {
@@ -44,6 +45,7 @@ export type {
   AnalyticsResponse,
   IndexedProject,
   InsightsResponse,
+  LiveResponse,
   PrefsResponse,
   SessionInsightsPayload,
   SessionResolveResponse,
@@ -138,14 +140,17 @@ async function errorBody(res: Response): Promise<unknown> {
   }
 }
 
+/** `fetch`, with an unreachable server said in words. */
+const request = (url: string, init?: RequestInit): Promise<Response> => reachable(fetch(url, init));
+
 async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal });
+  const res = await request(url, { signal });
   if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
   return (await res.json()) as T;
 }
 
 async function putJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
+  const res = await request(url, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -162,7 +167,7 @@ async function streamAnalyze(
   signal?: AbortSignal,
 ): Promise<void> {
   const url = `/api/sessions/${encodeURIComponent(id)}/analyze`;
-  const res = await fetch(url, {
+  const res = await request(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model }),
@@ -217,6 +222,7 @@ export function ambiguousProjectCandidates(err: unknown): string[] | null {
 const SEARCH_LIMIT = 100;
 
 export const api = {
+  live: () => get<LiveResponse>("/api/live"),
   indexStatus: (signal?: AbortSignal) => get<IndexStatus>("/api/index-status", signal),
   stats: (signal?: AbortSignal) => get<StatsResponse>("/api/stats", signal),
   prefs: (signal?: AbortSignal) => get<PrefsResponse>("/api/prefs", signal),
@@ -250,7 +256,7 @@ export const api = {
     get<TranscriptItem[]>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal),
   searchSessions: async (q: string): Promise<SessionSearchResult> => {
     const url = `/api/sessions/search?q=${encodeURIComponent(q)}&limit=${SEARCH_LIMIT}`;
-    const res = await fetch(url);
+    const res = await request(url);
     if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
     const rows = (await res.json()) as SessionWithProject[];
     const header = res.headers.get("x-total-count");
@@ -283,7 +289,7 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then(async (r) => {
+        request(url).then(async (r) => {
           if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
           return r.blob();
         }),
@@ -295,7 +301,7 @@ export const api = {
     if (opts.redact) params.set("redact", "1");
     if (opts.transcript) params.set("transcript", "1");
     const url = `/api/sessions/${encodeURIComponent(id)}/report?${params.toString()}`;
-    return fetch(url).then(async (r) => {
+    return request(url).then(async (r) => {
       if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
       return r.text();
     });
@@ -325,7 +331,7 @@ export const api = {
     return {
       url,
       fetch: () =>
-        fetch(url).then(async (r) => {
+        request(url).then(async (r) => {
           if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
           return r.blob();
         }),
