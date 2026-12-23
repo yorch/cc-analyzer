@@ -207,7 +207,12 @@ describe("indexedCostNote", () => {
     // Not an overlap: the file grew, and an index run is what helps.
     expect(note(0.63, 3, false)).toContain("`cc-analyzer index`");
     expect(note(0.63, 3, false)).not.toContain("another transcript");
-    expect(note(7, 10)).toContain("`cc-analyzer index --rebuild`");
+    // Prices differ. Either side can be the old one, so both remedies are named.
+    for (const cost of [7, 5]) {
+      expect(note(cost, 10)).toContain("different prices");
+      expect(note(cost, 10)).toContain("`cc-analyzer index --rebuild`");
+      expect(note(cost, 10)).toContain("restart of `cc-analyzer serve`");
+    }
   });
 });
 

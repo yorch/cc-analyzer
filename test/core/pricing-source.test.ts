@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   loadPricing,
   mapLiteLLMEntry,
   parseLiteLLMTable,
+  watchCachedPricing,
 } from "../../src/core/pricing-source.ts";
 
 describe("mapLiteLLMEntry", () => {
@@ -306,4 +307,34 @@ describe("loadPricing · refresh policy", () => {
     await Bun.write(path, JSON.stringify({ ...cache, fetchedAt: Date.now() + 900 * 86_400_000 }));
     expect((await loadPricing({ fetchImpl: online })).source).toBe("remote");
   });
+});
+
+test("a running process learns of a price list another one wrote, and never loses a good one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cc-analyzer-watch-"));
+  const prev = process.env.CC_ANALYZER_STATE_DIR;
+  process.env.CC_ANALYZER_STATE_DIR = dir;
+  const fetched = (n: number) =>
+    loadPricing({
+      force: true,
+      fetchImpl: async () =>
+        Response.json({ "claude-x": { input_cost_per_token: n, output_cost_per_token: n } }),
+    });
+  try {
+    const changed = watchCachedPricing();
+    expect(await changed()).toBeUndefined();
+    const { table } = await fetched(1);
+    // The list this process wrote itself reads the same from the file.
+    expect(JSON.stringify(await changed())).toBe(JSON.stringify(table));
+    expect(await changed()).toBeUndefined();
+    await fetched(2);
+    expect((await changed())?.["claude-x"]?.inputCostPerToken).toBe(2);
+    writeFileSync(join(dir, "pricing.json"), "{");
+    expect(await changed()).toBeUndefined();
+    rmSync(join(dir, "pricing.json"));
+    expect(await changed()).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    if (prev === undefined) delete process.env.CC_ANALYZER_STATE_DIR;
+    else process.env.CC_ANALYZER_STATE_DIR = prev;
+  }
 });
