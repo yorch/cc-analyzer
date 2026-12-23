@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { analyzeSession } from "../../src/core/analyze.ts";
 import {
   analysisArgv,
@@ -317,4 +320,76 @@ describe("DEFAULT_ANALYSIS_MODEL", () => {
   test("is a valid model", () => {
     expect(isValidModel(DEFAULT_ANALYSIS_MODEL)).toBe(true);
   });
+});
+
+// Each run is a real, billable Claude Code session: it must not go on without a reader.
+describe.skipIf(process.platform === "win32")("a signal that ends cc-analyzer", () => {
+  const source = `${import.meta.dir}/../../src/core/claude-handoff.ts`;
+
+  /** A process running an analysis against a stub `claude` that never answers. */
+  async function startRun(dir: string, extra = "") {
+    const stub = join(dir, "claude");
+    await Bun.write(stub, `#!/bin/sh\necho $$ > "${dir}/pid"\nexec sleep 60\n`);
+    chmodSync(stub, 0o755);
+    const opts = {
+      claudeBin: stub,
+      sessionPath: join(dir, "s.jsonl"),
+      model: "sonnet",
+      analysis: sampleAnalysis(),
+    };
+    await Bun.write(
+      join(dir, "run.ts"),
+      `import { runClaudeAnalysis } from ${JSON.stringify(source)};
+${extra}
+for await (const _ of runClaudeAnalysis(${JSON.stringify(opts)})) {}
+console.log("after the run");`,
+    );
+    const proc = Bun.spawn([process.execPath, join(dir, "run.ts")], { stdout: "pipe" });
+    const pid = () => (existsSync(join(dir, "pid")) ? readFileSync(join(dir, "pid"), "utf8") : "");
+    while (!pid().trim()) await Bun.sleep(20);
+    return { proc, child: Number(pid()) };
+  }
+
+  /** Whether `pid` ends by itself; it is cleaned up when it does not. */
+  async function ends(pid: number): Promise<boolean> {
+    for (let i = 0; i < 100; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return true;
+      }
+      await Bun.sleep(20);
+    }
+    process.kill(pid, "SIGKILL");
+    return false;
+  }
+
+  async function inTempDir(run: (dir: string) => Promise<void>) {
+    const dir = mkdtempSync(join(tmpdir(), "cca-signal-"));
+    try {
+      await run(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) {
+    test(`${signal} stops the claude it started and still ends the process`, () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir);
+        proc.kill(signal);
+        await proc.exited;
+        expect(proc.signalCode).toBe(signal);
+        expect(await ends(child)).toBe(true);
+      }));
+  }
+
+  test("another handler of the signal still decides how the process ends", () =>
+    inTempDir(async (dir) => {
+      const { proc, child } = await startRun(dir, 'process.on("SIGTERM", () => {});');
+      proc.kill("SIGTERM");
+      expect(await proc.exited).toBe(0);
+      expect(await new Response(proc.stdout).text()).toContain("after the run");
+      expect(await ends(child)).toBe(true);
+    }));
 });

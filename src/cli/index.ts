@@ -1116,7 +1116,7 @@ async function cmdAnalyzeWithClaude(
   let streamedText = false;
   let cost: number | undefined;
   let errored = false;
-  // Ctrl-C / SIGTERM kills the spawned claude child instead of orphaning it.
+  // Ctrl-C, SIGTERM or a closed terminal cancels the run and says so.
   const abort = new AbortController();
   let interrupted: NodeJS.Signals | undefined;
   const onSignal = (sig: NodeJS.Signals) => {
@@ -1125,8 +1125,10 @@ async function cmdAnalyzeWithClaude(
   };
   const onInt = () => onSignal("SIGINT");
   const onTerm = () => onSignal("SIGTERM");
+  const onHup = () => onSignal("SIGHUP");
   process.on("SIGINT", onInt);
   process.on("SIGTERM", onTerm);
+  process.on("SIGHUP", onHup);
   try {
     for await (const event of runClaudeAnalysis({
       claudeBin,
@@ -1152,11 +1154,12 @@ async function cmdAnalyzeWithClaude(
   } finally {
     process.off("SIGINT", onInt);
     process.off("SIGTERM", onTerm);
+    process.off("SIGHUP", onHup);
   }
   process.stdout.write("\n");
   if (interrupted) {
     process.stderr.write("Interrupted; the Claude run was cancelled.\n");
-    return interrupted === "SIGINT" ? 130 : 143;
+    return interrupted === "SIGINT" ? 130 : interrupted === "SIGTERM" ? 143 : 129;
   }
   if (cost !== undefined) process.stderr.write(`\nRun cost: ${formatUSD(cost)}\n`);
   return errored ? 1 : 0;

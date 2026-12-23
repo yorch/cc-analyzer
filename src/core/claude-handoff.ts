@@ -182,8 +182,39 @@ export interface SpawnedProcess {
 
 export type Spawner = (cmd: string[], cwd: string) => SpawnedProcess;
 
+/** The children of runs in progress, for `stopWithUs`. */
+const running = new Set<{ kill(): void }>();
+const FATAL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * A signal that ends this process ends its Claude runs: they cost money and have
+ * nobody left to read them. A closed terminal or `kill` reaches only this process,
+ * and a signal nothing listens for runs no cleanup at all. After the children are
+ * stopped the signal is raised again without this listener, so whoever else
+ * handles it (the CLI, Ink restoring the terminal) or the default action decides
+ * how the process exits.
+ */
+function stopWithUs(signal: NodeJS.Signals): void {
+  for (const child of running) child.kill();
+  running.clear();
+  for (const s of FATAL_SIGNALS) process.off(s, stopWithUs);
+  process.kill(process.pid, signal);
+}
+
+function track(child: { kill(): void; exited: Promise<number> }): void {
+  if (running.size === 0) for (const s of FATAL_SIGNALS) process.on(s, stopWithUs);
+  running.add(child);
+  const done = () => {
+    if (running.delete(child) && running.size === 0) {
+      for (const s of FATAL_SIGNALS) process.off(s, stopWithUs);
+    }
+  };
+  void child.exited.then(done, done);
+}
+
 const defaultSpawner: Spawner = (cmd, cwd) => {
   const child = Bun.spawn(cmd, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  track(child);
   return {
     stdout: child.stdout,
     stderr: child.stderr,
