@@ -840,15 +840,18 @@ another point moves it, and clicking the same point, anywhere else, or pressing
 Escape releases it. The context and cache session charts share one cursor, so
 both show the same call, pinned or not. On the scatter a mouse click on a dot
 opens its session, while a tap pins the dot's values with an "open session"
-link. **Dragging across a trend line zooms** to that range (with a reset
-control). Section and chart controls are
-URL-backed, keyboard navigable, and shareable; each major chart includes a
-collapsible data table so its values stay usable without a pointer. Projects and
-sessions can be **filtered** by name.
+link. **Dragging across a trend line zooms** to that range; the buttons under it
+do the same, and move the zoomed part. Calendar and heatmap cells show their
+value on a tap, or with the arrow keys once the chart has the focus. Section and
+chart controls are URL-backed, keyboard navigable, and shareable; every chart
+includes a collapsible data table with everything the chart shows, so its values
+stay usable without a pointer. Projects and sessions can be **filtered** by name.
 
 Keyboard focus stays visible: the page and its sideways-scrolling tables keep a
 focused control out from under the sticky section tabs and first column (on a
-short screen, such as a zoomed desktop, the tabs scroll away instead). Under a
+short screen, such as a zoomed desktop, the tabs scroll away instead). Going back
+returns the focus to the link or tab you left from, and filters announce how many
+rows match. Under a
 Windows contrast theme (`forced-colors`), selected options, tabs and rows use
 the system highlight colors, and heat cells, legend swatches and bars stay
 visible.
