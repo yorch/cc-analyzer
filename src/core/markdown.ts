@@ -168,9 +168,12 @@ export function inlineHtml(md: string): string {
 /**
  * Minimal Markdown to HTML for our own builders' output: headings, tables,
  * lists, quotes, rules, code fences and the inline marks above. Not a general
- * parser.
+ * parser. A table for which `foldTable` returns a label is collapsed under it.
  */
-export function mdToHtml(md: string): string {
+export function mdToHtml(
+  md: string,
+  foldTable?: (headers: string[], rows: number) => string | undefined,
+): string {
   const lines = md.split("\n");
   const html: string[] = [];
   let i = 0;
@@ -195,8 +198,12 @@ export function mdToHtml(md: string): string {
       const cls = headers.map((_, c) => (seps[c]?.endsWith(":") ? ' class="num"' : ""));
       const tr = (tag: "th" | "td", cells: string[]) =>
         `<tr>${cls.map((k, c) => `<${tag}${k}>${inlineHtml(cells[c] ?? "")}</${tag}>`).join("")}</tr>`;
+      const table = `<div class="tablewrap"><table><thead>${tr("th", headers)}</thead><tbody>${body.map((r) => tr("td", r)).join("\n")}</tbody></table></div>`;
+      const fold = foldTable?.(headers, body.length);
       html.push(
-        `<table><thead>${tr("th", headers)}</thead><tbody>${body.map((r) => tr("td", r)).join("\n")}</tbody></table>`,
+        fold === undefined
+          ? table
+          : `<details><summary>${escHtml(fold)}</summary>${table}</details>`,
       );
       continue;
     }
