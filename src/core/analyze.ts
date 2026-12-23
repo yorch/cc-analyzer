@@ -767,6 +767,12 @@ interface PendingTool {
   turn?: Turn;
 }
 
+/**
+ * An empty name → count record. No prototype: a transcript may name a tool
+ * "constructor", and `{}["constructor"] + 1` is text, not a number.
+ */
+const counter = (): Record<string, number> => Object.create(null);
+
 /** Cursor tracking the previous tool call on a chain, for retry/churn detection. */
 interface ToolCursor {
   name: string;
@@ -792,21 +798,21 @@ class SessionAnalyzer {
   private readonly versions = new Set<string>();
   private readonly models: Record<string, ModelUsage> = {};
   private readonly pricingGaps = new Map<string, PricingGap>();
-  private readonly tools: Record<string, number> = {};
-  private readonly toolErrors: Record<string, number> = {};
-  private readonly skills: Record<string, number> = {};
-  private readonly skillErrors: Record<string, number> = {};
-  private readonly slashCommands: Record<string, number> = {};
-  private readonly skillTurnCosts: Record<string, SkillTurnCost> = {};
+  private readonly tools = counter();
+  private readonly toolErrors = counter();
+  private readonly skills = counter();
+  private readonly skillErrors = counter();
+  private readonly slashCommands = counter();
+  private readonly skillTurnCosts: Record<string, SkillTurnCost> = Object.create(null);
   private readonly subagents = new Set<string>();
   private readonly filesTouched = new Set<string>();
-  private readonly stopReasons: Record<string, number> = {};
-  private readonly permissionModes: Record<string, number> = {};
-  private readonly bashCommands: Record<string, number> = {};
-  private readonly bashErrors: Record<string, number> = {};
-  private readonly commandHeads: Record<string, number> = {};
-  private readonly commandHeadErrors: Record<string, number> = {};
-  private readonly retriesByTool: Record<string, number> = {};
+  private readonly stopReasons = counter();
+  private readonly permissionModes = counter();
+  private readonly bashCommands = counter();
+  private readonly bashErrors = counter();
+  private readonly commandHeads = counter();
+  private readonly commandHeadErrors = counter();
+  private readonly retriesByTool = counter();
   private readonly turnDepths: number[] = [];
   private readonly compactions: Compaction[] = [];
   private readonly usageHours = new Map<string, OpenHourUsage>();
@@ -1216,7 +1222,7 @@ class SessionAnalyzer {
             mainApiCalls: 0,
             tokens: zeroTokens(),
             cost: zeroCost(),
-            toolCounts: {},
+            toolCounts: counter(),
             retries: 0,
             testFailures: 0,
             redundantReads: 0,

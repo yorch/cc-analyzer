@@ -232,6 +232,56 @@ describe("analyzeSession · streamed responses", () => {
   });
 });
 
+describe("analyzeSession · hostile names", () => {
+  test("a tool named like an Object member is counted, not concatenated", () => {
+    const { events } = parseSessionText(
+      [
+        {
+          type: "user",
+          uuid: "u1",
+          timestamp: "2026-01-01T00:00:00.000Z",
+          message: { role: "user", content: "go" },
+        },
+        {
+          type: "assistant",
+          uuid: "a1",
+          timestamp: "2026-01-01T00:00:05.000Z",
+          message: {
+            id: "m1",
+            role: "assistant",
+            model: "claude-opus-4-7",
+            content: ["constructor", "__proto__"].map((name, i) => ({
+              type: "tool_use",
+              id: `t${i}`,
+              name,
+              input: {},
+            })),
+            usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        },
+        {
+          type: "user",
+          uuid: "u2",
+          timestamp: "2026-01-01T00:00:06.000Z",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "t0", is_error: true, content: "no" }],
+          },
+        },
+      ]
+        .map((e) => JSON.stringify(e))
+        .join("\n"),
+    );
+    const a = analyzeSession(events, pricing);
+    expect(Object.entries(a.tools)).toEqual([
+      ["constructor", 1],
+      ["__proto__", 1],
+    ]);
+    expect(Object.entries(a.toolErrors)).toEqual([["constructor", 1]]);
+    expect(Object.values(a.turns[0]?.toolCounts ?? {})).toEqual([1, 1]);
+  });
+});
+
 describe("analyzeSession · sidechains", () => {
   test("a sidechain user prompt does not open a new turn", () => {
     const a = analyzeLines([
