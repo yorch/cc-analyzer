@@ -380,7 +380,8 @@ through the existing `computeCost`. The alternatives are always `WHATIF_MODELS`
 (the current model of each family), on every surface: the user's own models once
 made a session and the portfolio name different "cheapest" models. Both callers
 also pass the mix per session and hour (`ModelMix.groups`): a group's average
-prompt picks the long-prompt tier, and a model whose context window is smaller than
+prompt picks the long-prompt tier, a model already run is never offered to itself under
+another spelling (`isSameModel()`: Bedrock, Vertex, dated, `[1m]`), and a model whose context window is smaller than
 its largest single prompt (`maxPrompt`, stored as `session_usage.max_prompt`; no sum
 or average can show it) is left out (`excluded`). A model with no known window is
 kept and named (`unknownWindow`). `whatIfNotes()` words both and prints beside the caveat.

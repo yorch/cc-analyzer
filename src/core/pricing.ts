@@ -285,6 +285,14 @@ function parseClaudeId(id: string): ClaudeId | undefined {
   };
 }
 
+/** Do two ids name one model, whoever serves it (`us.anthropic.claude-opus-4-7-v1:0`,
+ *  `claude-opus-4-7`)? */
+export function isSameModel(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [x, y] = [parseClaudeId(a), parseClaudeId(b)];
+  return !!x && !!y && x.family === y.family && compareVersions(x.version, y.version) === 0;
+}
+
 /** Version of an id that did not parse: its short digit runs after `claude`
  * (runs of 6+ digits are dates). Empty when it carries none. */
 function looseVersion(id: string): number[] {

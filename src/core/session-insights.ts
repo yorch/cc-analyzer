@@ -14,6 +14,7 @@ import { PARSE_COVERAGE_MAX_UNPARSED_SHARE } from "./portfolio-diagnostics.ts";
 import {
   computeCost,
   effectivePricing,
+  isSameModel,
   type ModelPricing,
   type PricingTable,
   promptTokens,
@@ -107,10 +108,13 @@ export function repriceModelMixes(mixes: ModelMix[], pricing: PricingTable): Wha
     const resolved = resolveModel(pricing, model);
     if (!resolved) return [];
     const { key, pricing: p } = resolved;
-    // Its own calls show what it takes, whatever window the price list states.
-    const taken = Math.max(0, ...actual.filter((m) => m.own === key).map((m) => m.prompt));
+    // The mixes this model produced itself, under whatever name it was served. One
+    // that only borrows its price is no comparison either.
+    const own = new Set(actual.filter((m) => m.own === key || isSameModel(m.model, model)));
+    // They show what it takes, whatever window the price list states.
+    const taken = Math.max(0, ...[...own].map((m) => m.prompt));
     const window = p.maxInputTokens === undefined ? undefined : Math.max(p.maxInputTokens, taken);
-    return [{ model, key, pricing: p, window }];
+    return [{ model, own, pricing: p, window }];
   });
 
   const excluded = new Map<string, WhatIfExclusion>();
@@ -121,7 +125,7 @@ export function repriceModelMixes(mixes: ModelMix[], pricing: PricingTable): Wha
       cost: m.cost,
       alternatives: candidates
         .flatMap((c) => {
-          if (c.key === m.own) return [];
+          if (c.own.has(m)) return [];
           if (c.window !== undefined && m.prompt > c.window) {
             const prompt = Math.max(m.prompt, excluded.get(c.model)?.prompt ?? 0);
             excluded.set(c.model, { model: c.model, window: c.window, prompt });
