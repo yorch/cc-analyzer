@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
+import type { SetHashParam } from "./router.ts";
 
 export function ViewTabs<T extends string>({
   items,
@@ -10,7 +11,7 @@ export function ViewTabs<T extends string>({
 }: {
   items: readonly T[];
   value: T;
-  onChange: (value: T) => void;
+  onChange: SetHashParam<T>;
   label: string;
   id: string;
   /** Visual variant: `view-nav` (default) or the session page's `tabs`. */
@@ -26,9 +27,23 @@ export function ViewTabs<T extends string>({
     if (!strip || !tab) return;
     const offset = tab.getBoundingClientRect().left - strip.getBoundingClientRect().left;
     strip.scrollLeft += offset - (strip.clientWidth - tab.offsetWidth) / 2;
+    // Back changed the section while the keyboard was on the tab it left.
+    const focused = document.activeElement;
+    if (focused !== tab && strip.contains(focused)) tab.focus({ preventScroll: true });
   }, [id, value]);
+  // The tab the last arrow key selected. Arrowing on from it is one navigation:
+  // it adds a single history entry, so one Back returns to where it began.
+  const arrowed = useRef<T | null>(null);
   return (
-    <div ref={list} className={className} role="tablist" aria-label={label}>
+    <div
+      ref={list}
+      className={className}
+      role="tablist"
+      aria-label={label}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) arrowed.current = null;
+      }}
+    >
       {items.map((item, index) => (
         <button
           type="button"
@@ -40,8 +55,13 @@ export function ViewTabs<T extends string>({
           aria-controls={value === item ? `${id}-panel-${item}` : undefined}
           tabIndex={value === item ? 0 : -1}
           className={value === item ? "active" : ""}
-          onClick={() => onChange(item)}
+          onClick={() => {
+            arrowed.current = null;
+            onChange(item);
+          }}
           onKeyDown={(event) => {
+            // Alt+Left is the browser's Back.
+            if (event.altKey || event.ctrlKey || event.metaKey) return;
             let nextIndex: number;
             if (event.key === "ArrowRight") nextIndex = (index + 1) % items.length;
             else if (event.key === "ArrowLeft")
@@ -51,7 +71,8 @@ export function ViewTabs<T extends string>({
             else return;
             event.preventDefault();
             const next = items[nextIndex] as T;
-            onChange(next);
+            onChange(next, { replace: arrowed.current === value });
+            arrowed.current = next;
             document.getElementById(`${id}-tab-${next}`)?.focus();
           }}
         >

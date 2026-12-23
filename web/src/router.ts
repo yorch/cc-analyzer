@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { markFocus, restoreFocus } from "./focus-mark.ts";
 import { nextHash, paramAddsHistory, resolveHashParam } from "./hash-param.ts";
 import { createScrollHistory, type ScrollWindow } from "./scroll-history.ts";
 import { sessionRefOf } from "./session-ref.ts";
@@ -45,9 +46,15 @@ function parse(hash: string): Route {
   return { name: "notFound", path };
 }
 
-/** Owns every history write and the scroll position of every entry: a new page
- *  starts at the top, Back and Forward return to where the reader was. */
-export const scrollHistory = createScrollHistory(window as unknown as ScrollWindow);
+/** Owns every history write, and the scroll position and focus of every entry: a
+ *  new page starts at the top, Back and Forward return to where the reader was. */
+export const scrollHistory = createScrollHistory(window as unknown as ScrollWindow, {
+  mark: markFocus,
+  restore: restoreFocus,
+});
+
+/** `replace` rewrites the current history entry even for a section param. */
+export type SetHashParam<T> = (next: T, how?: { replace?: boolean }) => void;
 
 /** History writes emit no `hashchange`, so a write announces itself here and
  *  every other hook on the same key re-reads the URL. */
@@ -67,7 +74,7 @@ export function useHashParam<T extends string>(
   key: string,
   fallback: T,
   allowed?: readonly T[],
-): [T, (next: T) => void] {
+): [T, SetHashParam<T>] {
   const latest = useRef({ fallback, allowed });
   latest.current = { fallback, allowed };
   const read = useCallback(
@@ -93,10 +100,10 @@ export function useHashParam<T extends string>(
     };
   }, [read]);
   const update = useCallback(
-    (next: T) => {
+    (next: T, how?: { replace?: boolean }) => {
       const hash = nextHash(window.location.hash, key, next, latest.current.fallback);
       if (hash !== window.location.hash) {
-        if (paramAddsHistory(key)) scrollHistory.push(hash);
+        if (paramAddsHistory(key) && !how?.replace) scrollHistory.push(hash);
         else scrollHistory.replace(hash);
       }
       setValue(next);
