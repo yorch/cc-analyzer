@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { exportCommand, normalizeChoice, PRIVACY_LABELS } from "../../web/src/export-options.ts";
+import {
+  downloadName,
+  exportCommand,
+  exportNotes,
+  normalizeChoice,
+  PRIVACY_LABELS,
+} from "../../web/src/export-options.ts";
 
 const full = { privacy: "full", transcript: false } as const;
 
@@ -43,4 +49,19 @@ test("a single file cannot hold both variants", () => {
 
 test("the default says what it exposes", () => {
   expect(PRIVACY_LABELS.full).toContain("prompts and paths");
+});
+
+test("every choice says what it holds before the download", () => {
+  const notes = (privacy: "full" | "redacted" | "both") =>
+    exportNotes({ format: "all", privacy, transcript: false }).join(" ");
+  expect(notes("full")).toContain("contains prompts");
+  expect(notes("redacted")).toMatch(/dates and times.*are kept\..*are hidden/);
+  expect(notes("both")).toContain("send only the shareable/ folder");
+});
+
+test("a download is called what the server calls it", () => {
+  expect(downloadName('attachment; filename="cc-analyzer-export-portfolio-both.zip"')).toBe(
+    "cc-analyzer-export-portfolio-both.zip",
+  );
+  expect(downloadName(null)).toBe("cc-analyzer-export");
 });

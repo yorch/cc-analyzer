@@ -59,6 +59,7 @@ import { sessionCostRank } from "../../core/stats.ts";
 import {
   CONTEXT_GROWTH_CAVEAT,
   CORRECTION_CAVEAT,
+  FULL_EXPORT_NOTE,
   REDACTED_EXPORT_NOTE,
   SKILL_COST_CAVEAT,
   WHATIF_CAVEAT,
@@ -1581,7 +1582,7 @@ function ExportView({
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const filename = sessionExportFilename(sessionId, format);
+  const filename = sessionExportFilename(sessionId, format, redact);
 
   const write = async () => {
     if (busy) return;
@@ -1667,7 +1668,7 @@ function ExportView({
           <Text color={role.muted}> (t to toggle — off by default)</Text>
         </Text>
         <Text color={role.muted}>file {filename}</Text>
-        {redact && <Text color={role.muted}>{REDACTED_EXPORT_NOTE}</Text>}
+        <Text color={role.muted}>{redact ? REDACTED_EXPORT_NOTE : FULL_EXPORT_NOTE}</Text>
       </Box>
       <Box marginTop={1}>
         <Text color={busy ? role.muted : palette.amber}>

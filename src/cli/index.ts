@@ -52,7 +52,13 @@ import {
   sessionSourceAt,
   sessionTree,
 } from "../core/discover.ts";
-import { exportBundle, parseFormats, parseScope, writePrivateFile } from "../core/export.ts";
+import {
+  exportBundle,
+  exportName,
+  parseFormats,
+  parseScope,
+  writeReportFile,
+} from "../core/export.ts";
 import { freeExportName } from "../core/export-target.ts";
 import { INDEX_WAIT_MESSAGE, reindexWarnings } from "../core/index-refresh.ts";
 import { inspectIndexStatus, lastIndexScanAt } from "../core/index-status.ts";
@@ -110,6 +116,7 @@ import {
   sessionCostRank,
   whatIfRepricing,
 } from "../core/stats.ts";
+import { FULL_EXPORT_NOTE, REDACTED_EXPORT_NOTE, SPLIT_EXPORT_NOTE } from "../core/stats-types.ts";
 import {
   flushTelemetry,
   maybeShowFirstRunNotice,
@@ -158,17 +165,19 @@ Usage:
   cc-analyzer sessions <project> [--json]
                                        List sessions in a project (<project> is an
                                        id from \`projects\`, or its path)
-  cc-analyzer analyze <id|path> [--json|--md|--html] [--out <file>]
+  cc-analyzer analyze <id|path> [--json|--md|--html] [--out <file>] [--force]
                                        [--include-transcript] [--redact]
                                        [--with-claude] [--model <id>]
                                        Analyze a single session (--with-claude runs a
                                        Claude Code retrospective; --model overrides the default).
                                        --md/--html export full markdown/HTML; --out writes to a file
-                                       (directory auto-names cc-analyzer-<id>.md/.html/.json);
+                                       (directory auto-names cc-analyzer-<id>[-redacted].<ext>);
+                                       an existing file is refused, --force replaces an
+                                       earlier report;
                                        --include-transcript appends transcript (off by default);
-                                       --redact makes it shareable: costs, counts, dates,
-                                       session ids, public model and built-in tool names
-                                       stay; other text is hidden, other names numbered
+                                       --redact hides text for sharing: costs, counts, dates,
+                                       times, session ids, cost ranks, public model and
+                                       built-in tool names stay; other names are numbered
   cc-analyzer doctor <id|path> [--json]
                                        Check session health and recoverability
                                        (exit 0 healthy; 1 warning or damaged; 2 usage error)
@@ -205,7 +214,8 @@ Usage:
                                        Launch the local web app. --allow-host (repeatable)
                                        accepts one more host name, e.g. a reverse proxy's.
                                        --read-only turns off saving settings, Claude runs
-                                       and bulk export; use it behind any proxy
+                                       and ZIP export; transcripts and single-session
+                                       reports stay readable. Use it behind any proxy
   cc-analyzer pricing update           Refresh the pricing cache
   cc-analyzer update [--check]         Update to the latest release (or just check)
   cc-analyzer version                  Print the version
@@ -1042,6 +1052,7 @@ const KNOWN_FLAGS: Record<string, readonly string[]> = {
     "--md",
     "--html",
     "--out",
+    "--force",
     "--redact",
     "--include-transcript",
     "--with-claude",
@@ -1211,6 +1222,7 @@ async function cmdAnalyze(
   ref: string | undefined,
   json: boolean,
   opts: {
+    force?: boolean;
     withClaude?: boolean;
     model?: string;
     md?: boolean;
@@ -1285,15 +1297,20 @@ async function cmdAnalyze(
     }
 
     if (opts.out) {
-      const autoName = sessionExportFilename(analysis.sessionId ?? "session", format);
+      const autoName = sessionExportFilename(
+        analysis.sessionId ?? "session",
+        format,
+        opts.redact === true,
+      );
       const outPath = await resolveOutPath(opts.out, autoName, `.${format}`);
       try {
-        writePrivateFile(outPath, content);
+        writeReportFile(outPath, content, opts.force === true);
       } catch (e) {
         console.error(`error: cannot write ${outPath}: ${(e as Error).message}`);
         return 1;
       }
       console.log(`Wrote ${format} export to ${outPath}`);
+      console.error(opts.redact ? REDACTED_EXPORT_NOTE : FULL_EXPORT_NOTE);
     } else {
       console.log(format === "json" ? escapeJsonControls(content) : content);
     }
@@ -1329,6 +1346,8 @@ async function resolveOutPath(out: string, autoName: string, ext: string): Promi
     if (s.isDirectory()) {
       return join(out, autoName);
     }
+    // A device or pipe (/dev/stdout) is the target itself, extension or not.
+    if (!s.isFile()) return out;
   } catch {
     // not existing — check if parent is dir-like (trailing slash)
     if (out.endsWith("/")) {
@@ -1790,11 +1809,8 @@ async function cmdExport(rest: string[]): Promise<number> {
     return 2;
   }
   // Resolve out dir: folder is default; file not allowed for bulk scopes
-  const defaultName = `cc-analyzer-export-${new Date().toISOString().slice(0, 10)}`;
   const outRawTrimmed = outRaw?.trim() ?? "";
-  // The dated default is ours to pick, so a second export of the day gets its own
-  // name; a folder the user named is refused when used (`exportBundle`).
-  const outDir = outRawTrimmed.length > 0 ? outRawTrimmed : freeExportName(defaultName);
+  let outDir = outRawTrimmed;
   // `--out` path validation (and any root containment) lives in exportBundle
   // (export.ts); the CLI only rejects the obvious system roots here.
   if (isAbsolute(outDir) && (outDir === "/" || outDir === "/etc" || outDir.startsWith("/etc/"))) {
@@ -1836,6 +1852,10 @@ async function cmdExport(rest: string[]): Promise<number> {
       console.error(emptyIndexMessage(lastIndexScanAt(db) !== null));
       return 1;
     }
+    // The default name is ours to pick, so a second export of the day gets its own;
+    // a folder the user named is refused when used (`exportBundle`).
+    const contents = split ? "both" : redact ? "redacted" : "full";
+    if (outDir === "") outDir = freeExportName(exportName(db, scope, contents));
     const { table: pricing } = await loadPricing();
     const result = await exportBundle(db, pricing, {
       scope,
@@ -1847,11 +1867,11 @@ async function cmdExport(rest: string[]): Promise<number> {
       zip,
       force,
     });
-    const privacy = split ? "split (private/ + shareable/)" : redact ? "redacted" : "private";
+    const privacy = split ? "split (private/ + shareable/)" : contents;
     console.log(
       `Exported ${result.sessions} session${result.sessions === 1 ? "" : "s"} (${privacy}, ${[...formats].join(",")}) to ${result.zipPath ?? result.outDir}${result.skipped > 0 ? ` (${result.skipped} skipped)` : ""}`,
     );
-    if (split) console.log(`  private/ and shareable/ subfolders present.`);
+    console.error(split ? SPLIT_EXPORT_NOTE : redact ? REDACTED_EXPORT_NOTE : FULL_EXPORT_NOTE);
     return 0;
   } catch (e) {
     console.error(`export failed: ${(e as Error).message}`);
@@ -2001,8 +2021,13 @@ async function runCommand(command: string | undefined, rest: string[]): Promise<
         console.error("error: --out needs a file path.");
         return 2;
       }
+      if (rest.includes("--force") && out === undefined) {
+        console.error("error: --force requires --out.");
+        return 2;
+      }
       const args = rest2.filter((a) => !a.startsWith("--"));
       return cmdAnalyze(args[0], json, {
+        force: rest.includes("--force"),
         withClaude,
         model,
         md,

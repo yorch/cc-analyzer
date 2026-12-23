@@ -13,6 +13,7 @@ import { inspectIndexStatus } from "../core/index-status.ts";
 import { INDEX_AGE_WARNING_MS } from "../core/index-status-types.ts";
 import type { PricingTable } from "../core/pricing.ts";
 import { isIndexEmpty } from "../core/queries.ts";
+import { READ_ONLY_SCOPE } from "../core/read-only.ts";
 import { loadIndexPricing } from "../core/repricing.ts";
 import { injectSpaTelemetry, spaTelemetryConfig } from "../core/telemetry.ts";
 import { createApi } from "./api.ts";
@@ -224,10 +225,10 @@ export async function runServe(opts: ServeOptions = {}): Promise<number> {
   console.log(`cc-analyzer web UI: ${url}  (Ctrl-C to stop)`);
   if (!loopbackOnly) {
     console.error(
-      `warning: listening on ${hostname} — session transcripts are exposed to your network. Saving settings, Claude runs and bulk (ZIP) export are off; everything else, single-session reports included, can be read.`,
+      `warning: listening on ${hostname} — session transcripts are exposed to your network. ${READ_ONLY_SCOPE}`,
     );
   } else if (opts.readOnly) {
-    console.log("Read-only: saving settings, Claude runs and bulk (ZIP) export are off.");
+    console.log(`Read-only. ${READ_ONLY_SCOPE}`);
   }
   if (opts.open) {
     if (!loopbackOnly) {

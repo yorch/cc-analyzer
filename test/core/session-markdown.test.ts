@@ -207,7 +207,7 @@ describe("hostile text in the reports", () => {
     expect(cells[5]).toBe(
       PROMPT.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
     );
-    expect(html).toContain("<h1>Session: a|b `c` _d_</h1>");
+    expect(html).toContain("<h1>a|b `c` _d_</h1>");
     expect(html).toContain("<td>sk|ill\\</td>");
     expect(html).not.toContain("<b>");
   });
@@ -280,13 +280,47 @@ describe("buildSessionHtml", () => {
     expect(html).toContain("&lt;script&gt;");
   });
 
+  test("gives one cache hit rate, the one the charts show", () => {
+    const { analysis } = makeAnalysis([
+      promptEvent("u1", at(0), "hi"),
+      assistantEvent({
+        uuid: "a1",
+        timestamp: at(0, 5),
+        usage: { input_tokens: 100, output_tokens: 900, cache_read_input_tokens: 300 },
+      }),
+    ]);
+    const html = buildSessionHtml(analysis);
+    expect(html).toContain("Cache hit <strong>75%</strong>");
+    expect(html).toMatch(/Cache hit<\/div><div class="value">75%/);
+    expect(html).toContain("Cache hit: 75% token-weighted");
+  });
+
+  test("per-call tables are collapsed, every table can scroll, and there is no script", () => {
+    const { analysis } = makeAnalysis();
+    const html = buildSessionHtml(analysis);
+    expect(html.match(/<details><summary>Per-call table \(1 row\)<\/summary>/g)).toHaveLength(2);
+    expect(html.match(/<table>/g)?.length).toBe(
+      html.match(/<div class="tablewrap"><table>/g)?.length,
+    );
+    expect(html.match(/<h1>/g)).toHaveLength(1);
+    expect(html).not.toContain("<script");
+  });
+
+  test("a flat plan's report does not say the session cost money", () => {
+    const { analysis } = makeAnalysis();
+    const html = buildSessionHtml(analysis, { costBasis: "subscription" });
+    expect(html).toMatch(/This session is worth <strong>\$[\d.]+<\/strong> at API rates over/);
+    expect(html).not.toContain("Total cost");
+  });
+
   test("markdown and html are consistent (same sections)", () => {
     const { analysis } = makeAnalysis();
     const md = buildSessionMarkdown(analysis);
     const html = buildSessionHtml(analysis);
     // HTML wraps markdown
     expect(md).toContain("# Session:");
-    expect(html).toContain("Session:");
+    const sections = [...md.matchAll(/^## (.+)$/gm)].map((m) => `<h2>${m[1]}</h2>`);
+    for (const section of sections) expect(html).toContain(section);
   });
 });
 

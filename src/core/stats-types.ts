@@ -1100,9 +1100,19 @@ export const MAX_PROJECT_ROWS = 2000;
 /** What a redacted export still shows. Printed in the export itself and wherever
  *  one is chosen, so nobody has to guess what they are about to send. */
 export const REDACTED_EXPORT_NOTE =
-  "Redacted export: costs, counts, dates, session ids and the names of public models and " +
-  "built-in tools are kept. Prompts, results, paths and titles are hidden; other names are " +
+  "Redacted export: costs, counts, dates and times, session ids, cost ranks among your " +
+  "sessions, Claude Code versions and the names of public models and built-in tools are kept. " +
+  "Prompts, results, paths, titles, branches and commands are hidden; other names are " +
   "numbered (tool-1).";
+
+/** Its counterpart, wherever a full export is chosen or was just written. */
+export const FULL_EXPORT_NOTE =
+  "Full export: contains prompts, titles, file paths, branches, commands and the names of " +
+  "skills, agents and servers. Keep it private.";
+
+/** What `--split` and the web's "Both" produce. */
+export const SPLIT_EXPORT_NOTE =
+  "Holds both versions: send only the shareable/ folder, never the whole export.";
 
 /** One comparison cohort for a session's cost rank. */
 export interface CostRankCohort {

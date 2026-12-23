@@ -63,7 +63,7 @@ export DO_NOT_TRACK=1
 The web server binds to `127.0.0.1` by default. It checks the host name of every
 request, so a website you visit cannot reach it through its own domain name. A
 non-loopback `--host` exposes the unauthenticated dashboard and transcript routes to the network (preference
-writes, bulk ZIP export and the optional Claude handoff answer `403` on a
+writes, ZIP export and the optional Claude handoff answer `403` on a
 non-loopback host; single-session reports stay readable). Use a trusted network and add your
 own access control if you intentionally expose it. On such a server, open the UI
 by IP address or by the machine's hostname; `--allow-host=<name>` (repeatable)
@@ -75,7 +75,8 @@ with `ssh -L 4317:localhost:4317 <computer>` and open `http://localhost:4317`.
 ### Behind a reverse proxy
 
 Use `--read-only` behind any proxy. It closes preference writes, Claude runs and
-bulk export for every request, however the request looks:
+ZIP export for every request, however the request looks. It does not close
+transcripts or single-session reports:
 
 ```sh
 cc-analyzer serve --read-only --allow-host=cc.example.com

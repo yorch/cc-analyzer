@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { REDACTED_EXPORT_NOTE } from "../../src/core/stats-types.ts";
 import { api, errorText } from "./api.ts";
 import { copyText } from "./clipboard.ts";
 import {
@@ -7,6 +6,7 @@ import {
   type ExportPrivacy,
   type ExportScope,
   exportCommand,
+  exportNotes,
   FILE_FORMATS,
   normalizeChoice,
   PRIVACY_LABELS,
@@ -85,14 +85,14 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
   };
   const download = () =>
     run(async () => {
-      const suffix = redact ? "-redacted" : "";
       if (file && sessionId) {
         const report = api.sessionReport(sessionId, {
           format: file,
           redact,
           transcript: choice.transcript,
         });
-        saveBlob(await report.fetch(), `cc-analyzer-${sessionId}${suffix}.${file}`);
+        const { blob, name } = await report.fetch();
+        saveBlob(blob, name);
       } else {
         const bundle = api.bulkExport({
           format: choice.format,
@@ -102,8 +102,8 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
           split: choice.privacy === "both",
           transcript: choice.transcript,
         });
-        const day = new Date().toISOString().slice(0, 10);
-        saveBlob(await bundle.fetch(), `cc-analyzer-export-${day}${suffix}.zip`);
+        const { blob, name } = await bundle.fetch();
+        saveBlob(blob, name);
       }
       return "Download started.";
     });
@@ -161,7 +161,11 @@ export function ExportMenu({ projectId, sessionId }: ExportScope) {
               ))}
           </select>
         </label>
-        {choice.privacy !== "full" && <p className="muted export-hint">{REDACTED_EXPORT_NOTE}</p>}
+        {exportNotes(choice).map((note) => (
+          <p key={note} className="muted export-hint">
+            {note}
+          </p>
+        ))}
         <label className="export-check">
           <input
             type="checkbox"

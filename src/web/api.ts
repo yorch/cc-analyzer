@@ -27,7 +27,7 @@ import { indexErrorMessage } from "../core/db.ts";
 import { isDayString, lastCompleteWeek, weekPeriod, withoutRenderAids } from "../core/digest.ts";
 import { buildRedactedDigest, buildWeeklyDigest } from "../core/digest-signals.ts";
 import { sessionSourceAt, sessionTree } from "../core/discover.ts";
-import { exportBundle, parseFormats, zipExport } from "../core/export.ts";
+import { exportBundle, exportName, parseFormats, zipExport } from "../core/export.ts";
 import { inspectIndexStatus } from "../core/index-status.ts";
 import { parseSessionTree } from "../core/parser.ts";
 import { buildPortfolioDiagnostics } from "../core/portfolio-diagnostics.ts";
@@ -50,9 +50,12 @@ import {
   sessionRowById,
 } from "../core/queries.ts";
 import { type ReadOnlyReason, readOnlyText } from "../core/read-only.ts";
-import { type SessionExportFormat, sessionExporter } from "../core/session-export.ts";
+import {
+  type SessionExportFormat,
+  sessionExporter,
+  sessionExportFilename,
+} from "../core/session-export.ts";
 import { sessionWhatIf } from "../core/session-insights.ts";
-import { sanitizeFilename } from "../core/session-markdown.ts";
 import { sessionsBySignal, withTopSessions } from "../core/session-signal-query.ts";
 import { isSessionSignal } from "../core/session-signals.ts";
 import {
@@ -737,9 +740,14 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       redact,
       includeTranscript,
     })(type);
-    const base = sanitizeFilename(analysis.sessionId ?? id);
+    // Without an id in the transcript, only a full report may name the file.
+    const name = sessionExportFilename(
+      analysis.sessionId ?? (redact ? "session" : id),
+      type,
+      redact,
+    );
     c.header("Content-Type", REPORT_CONTENT_TYPE[type]);
-    c.header("Content-Disposition", `attachment; filename="cc-analyzer-${base}.${type}"`);
+    c.header("Content-Disposition", `attachment; filename="${name}"`);
     if (type === "html") {
       c.header(
         "Content-Security-Policy",
@@ -806,17 +814,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       return c.json(badBoolParam, 400);
     if (c.req.query("redact") && split)
       return c.json({ error: "redact and split are mutually exclusive" }, 400);
+    const name = exportName(db, scope, split ? "both" : redact ? "redacted" : "full");
     const setDownloadHeaders = (): void => {
-      const suffix =
-        scope.kind === "project"
-          ? `-${scope.projectId.slice(0, 8)}`
-          : scope.kind === "session"
-            ? `-${sanitizeFilename(sessionBasename(scope.idOrPath)).slice(0, 8)}`
-            : "";
-      const privacy = split ? "-split" : redact ? "-redacted" : "";
-      const name = `cc-analyzer-export${suffix}${privacy}-${new Date().toISOString().slice(0, 10)}.zip`;
       c.header("Content-Type", "application/zip");
-      c.header("Content-Disposition", `attachment; filename="${name}"`);
+      c.header("Content-Disposition", `attachment; filename="${name}.zip"`);
     };
     // Hono answers HEAD with this handler and drops the body, so the stream that
     // removes the temp files and frees the export slot would never run.
@@ -828,7 +829,7 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const { tmpdir } = await import("node:os");
     const { join: joinPath } = await import("node:path");
     const tmpBase = mkdtempSync(joinPath(tmpdir(), "cc-analyzer-export-"));
-    const outDir = joinPath(tmpBase, "export");
+    const outDir = joinPath(tmpBase, name);
     isExporting = true;
     try {
       await exportBundle(db, pricing, {
