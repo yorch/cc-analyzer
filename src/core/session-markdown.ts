@@ -28,7 +28,7 @@ import {
   formatSignedUSD,
   formatUSD,
   pct,
-  pctFloor,
+  pctParsed,
 } from "./format-shared.ts";
 import { escHtml, mdCode, mdFence, mdProse, mdTable, mdText, mdToHtml } from "./markdown.ts";
 import {
@@ -658,7 +658,7 @@ export function buildSessionMarkdown(
     out.push("## Parse coverage");
     out.push("");
     out.push(
-      `${formatCount(c.lines)} lines · ${c.parseErrors} unparseable · ${c.unknownEvents} unknown events · ${pctFloor(1 - share, 2)} clean.`,
+      `${formatCount(c.lines)} lines · ${c.parseErrors} unparseable · ${c.unknownEvents} unknown events · ${pctParsed(share)} clean.`,
     );
     if (share >= 0.01)
       out.push(`_Parser may be behind the Claude Code format — run \`cc-analyzer update\`._`);

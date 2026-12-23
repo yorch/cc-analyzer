@@ -72,7 +72,7 @@ import {
   formatUSD,
   pct,
   pctEstimated,
-  pctFloor,
+  pctParsed,
   table,
   truncate,
 } from "./format.ts";
@@ -898,7 +898,7 @@ export function renderWeeklyDigest(raw: WeeklyDigest, options: RenderOptions = {
  */
 export function renderParseCoverageLine(c: ParseCoverageSummary): string {
   if (c.lines === 0) return "Parse coverage: no indexed lines yet.";
-  const clean = pctFloor(1 - c.unparsedShare, 2);
+  const clean = pctParsed(c.unparsedShare);
   const tail =
     c.unparsedShare >= PARSE_COVERAGE_MAX_UNPARSED_SHARE
       ? " — run `cc-analyzer update`; the session format may have moved ahead of this parser."

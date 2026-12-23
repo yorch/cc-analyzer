@@ -13,6 +13,7 @@ import type { Database } from "bun:sqlite";
 import { scanInventories } from "./inventory.ts";
 import type { PortfolioSignals } from "./portfolio-diagnostics.ts";
 import type { PricingTable } from "./pricing.ts";
+import { isIndexEmpty } from "./queries.ts";
 import { buildSetupAudit } from "./setup-audit.ts";
 import {
   analyticsRollup,
@@ -64,6 +65,14 @@ export function assemblePortfolioSignals(
     contextTax: contextTax(db),
     whatIf: whatIfRepricing(db, pricing),
     parseCoverage: parseCoverage(db),
-    ...(opts.audit === false ? {} : { audit: buildSetupAudit(scanInventories(), rollup, today) }),
+    ...(opts.audit === false
+      ? {}
+      : {
+          audit: buildSetupAudit(
+            scanInventories(),
+            { ...rollup, anySessions: !isIndexEmpty(db) },
+            today,
+          ),
+        }),
   };
 }

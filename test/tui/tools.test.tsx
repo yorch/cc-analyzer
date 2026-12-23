@@ -156,7 +156,7 @@ describe("ToolsView", () => {
     expect(frame).toContain("interrupted mid-flight");
     // Mandatory caveat, verbatim (assert a fragment that fits one wrapped line).
     expect(frame).toContain("English-only keyword heuristic");
-    expect(frame).toContain("99.3% parsed"); // 1 − (2+5)/1000
+    expect(frame).toContain("99.30% parsed"); // 1 − (2+5)/1000
     expect(frame).toContain("newest 2.0.1");
     unmount();
     rel.close();

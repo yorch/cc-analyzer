@@ -11,6 +11,8 @@ import {
   PARSE_COVERAGE_MIN_LINES,
   type ParseCoverageStats,
   type PluginUsageRow,
+  pctParsed,
+  pctUnparsed,
   SETUP_AUDIT_CAVEAT,
   type SessionSignal,
   type SetupAudit,
@@ -469,7 +471,6 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
   }
   const q = query.trim().toLowerCase();
   const rows = data.byVersion.filter((r) => !q || r.version.toLowerCase().includes(q));
-  const share = (v: number) => `${(v * 100).toFixed(2)}%`;
   const newest = data.byVersion[0];
   const behind =
     newest !== undefined &&
@@ -478,7 +479,7 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
   return (
     <>
       <p className="muted">
-        <strong>{share(1 - s.unparsedShare)}</strong> of {count(s.lines)} indexed lines fully parsed
+        <strong>{pctParsed(s.unparsedShare)}</strong> of {count(s.lines)} indexed lines fully parsed
         across {plural(s.sessions, "session")} · {count(s.parseErrors)} unreadable ·{" "}
         {count(s.unknownEvents)} kept as unknown events
       </p>
@@ -494,7 +495,7 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
                 count(r.lines),
                 count(r.parseErrors),
                 count(r.unknownEvents),
-                share(r.unparsedShare),
+                pctUnparsed(r.unparsedShare),
               ])}
           />
           {rows.length > VERSION_ROW_LIMIT && (
@@ -506,7 +507,7 @@ function ParseCoverage({ data, query }: { data: ParseCoverageStats; query: strin
       )}
       <p className="muted spark-cap">
         {behind
-          ? `Claude Code ${newest?.version} sessions are ${share(newest?.unparsedShare ?? 0)} unparsed — run ` +
+          ? `Claude Code ${newest?.version} sessions are ${pctUnparsed(newest?.unparsedShare ?? 0)} unparsed — run ` +
             "`cc-analyzer update`; the session format may have moved ahead of this parser."
           : "Unparsed lines are excluded from every metric. A version is attributed per session " +
             "(the newest version the session ran under), so this is a best-effort split."}
@@ -633,14 +634,16 @@ function SetupAuditBody({ audit, query }: { audit: SetupAudit; query: string }) 
         {c.hookEvents === 1 ? "event" : "events"} · {c.permissionAllow} allow / {c.permissionDeny}{" "}
         deny / {c.permissionAsk} ask
       </p>
-      <PluginsTable rows={audit.plugins} />
+      {!audit.noSessions && <PluginsTable rows={audit.plugins} />}
       {findings.length === 0 ? (
         <EmptyNotice>
-          {audit.findings.length > 0
-            ? "No findings match this filter."
-            : c.skills + c.agents + c.plugins + c.mcpServers === 0
-              ? "No skills, subagents, plugins or MCP servers are installed, so there is nothing to check."
-              : "Everything installed is in use, and nothing crossed a threshold."}
+          {audit.noSessions
+            ? "No sessions are indexed yet, so there is no use to compare this setup with."
+            : audit.findings.length > 0
+              ? "No findings match this filter."
+              : c.skills + c.agents + c.plugins + c.mcpServers === 0
+                ? "No skills, subagents, plugins or MCP servers are installed, so there is nothing to check."
+                : "Everything installed is in use, and nothing crossed a threshold."}
         </EmptyNotice>
       ) : (
         <DiagnosticList items={findings} keyOf={(f) => `${f.code}:${f.subject}`} />

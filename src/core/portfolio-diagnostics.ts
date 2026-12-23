@@ -16,7 +16,7 @@
  */
 
 import { type CostBasis, costWords, unpricedNote } from "./cost-framing.ts";
-import { formatUSD, pct } from "./format-shared.ts";
+import { formatUSD, pct, pctUnparsed } from "./format-shared.ts";
 import { whatIfExclusions } from "./session-insights.ts";
 import type { EvidenceTarget } from "./session-signals.ts";
 import type { SetupAudit } from "./setup-audit.ts";
@@ -694,7 +694,7 @@ export function buildPortfolioDiagnostics(
         severity: "warning",
         title: "The newest Claude Code version's sessions don't fully parse",
         evidence:
-          `${(newest.unparsedShare * 100).toFixed(1)}% of the ${tok(newest.lines)} lines written by ` +
+          `${pctUnparsed(newest.unparsedShare)} of the ${tok(newest.lines)} lines written by ` +
           `Claude Code ${newest.version} (${plural(newest.sessions, "session")}) were not fully ` +
           `understood — ${tok(newest.parseErrors)} unreadable, ` +
           `${tok(newest.unknownEvents)} kept as unknown events.`,

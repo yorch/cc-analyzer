@@ -13,6 +13,7 @@ import { parseSessionTree } from "../../src/core/parser.ts";
 import { getCostBasis, setCostBasis } from "../../src/core/prefs.ts";
 import { projectIdParts } from "../../src/core/project-labels.ts";
 import { sessionExporter } from "../../src/core/session-export.ts";
+import type { SetupAudit } from "../../src/core/setup-audit.ts";
 import { sessionCostRank } from "../../src/core/stats.ts";
 import { createApi } from "../../src/web/api.ts";
 import { hostChecker } from "../../src/web/loopback.ts";
@@ -559,6 +560,14 @@ describe("web API", () => {
       unknownEvents: 1,
       bookkeepingEvents: 0,
     });
+  });
+
+  test("GET /api/audit accuses nothing while the index is empty", async () => {
+    const app = createApi(openDb(":memory:"), pricing);
+    const audit = (await (await app.request("/api/audit")).json()) as SetupAudit;
+    expect(audit.counts.skills + audit.counts.mcpServers).toBeGreaterThan(0);
+    expect(audit.findings).toEqual([]);
+    expect(audit.noSessions).toBe(true);
   });
 
   test("GET /api/audit cross-references the installed setup with usage", async () => {

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Box, useInput } from "ink";
 import { useMemo, useState } from "react";
-import { formatCount, formatUSD } from "../../cli/format.ts";
+import { formatCount, formatUSD, pctParsed } from "../../cli/format.ts";
 import {
   PARSE_COVERAGE_MAX_UNPARSED_SHARE,
   PARSE_COVERAGE_MIN_LINES,
@@ -440,7 +440,7 @@ function ReliabilityPanel({
       </Box>
       <Box marginTop={1} flexDirection="column">
         <Line label="parse cover">
-          <Text color={role.body}>{pct(1 - cov.unparsedShare)} parsed</Text>
+          <Text color={role.body}>{pctParsed(cov.unparsedShare)} parsed</Text>
           <Text color={role.muted}>
             {" "}
             of {formatCount(cov.lines)} lines · {formatCount(cov.parseErrors)} unreadable ·{" "}
@@ -450,7 +450,7 @@ function ReliabilityPanel({
         {newest && (
           <Line label="">
             <Text color={role.muted}>
-              newest {newest.version}: {pct(1 - newest.unparsedShare)} parsed of{" "}
+              newest {newest.version}: {pctParsed(newest.unparsedShare)} parsed of{" "}
               {formatCount(newest.lines)} lines
             </Text>
             {parserBehind && (

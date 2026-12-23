@@ -92,6 +92,8 @@ export interface SetupUsage {
   slashCommands?: SlashCommandRow[];
   subagents: NameUsageRow[];
   tools: ToolUsageRow[];
+  /** False when no session is indexed: then nothing can be called unused. */
+  anySessions?: boolean;
 }
 
 /** Flat counts for the one-line inventory summary each surface renders. */
@@ -140,6 +142,8 @@ export interface SetupAudit {
   findings: SetupAuditFinding[];
   /** The day (YYYY-MM-DD) staleness was measured against. */
   today: string;
+  /** Set when no session is indexed, which is why there are no findings. */
+  noSessions?: true;
 }
 
 /**
@@ -616,6 +620,10 @@ export function buildSetupAudit(
   // ("which MCP servers actually appear in the sessions?") of the same rows.
   const usedServers = observedMcpServers(usage.tools);
   const plugins = buildPluginUsage(inventory, usage, usedServers);
+  if (usage.anySessions === false) {
+    const counts = inventoryCounts(inventory);
+    return { inventory, counts, plugins, findings, today, noSessions: true };
+  }
   // The same normalized inputs `buildPluginUsage` matches with — every question
   // below goes through `attribute()`, so findings and numbers agree by
   // construction.

@@ -90,6 +90,12 @@ export const pctFloor = (value: number, digits = 0): string => {
   return `${(Math.floor(value * 100 * scale + 1e-9) / scale).toFixed(digits)}%`;
 };
 
+/** Parse coverage from the share of lines NOT understood: one rounding for every
+ *  surface, and a pair that always adds up to 100%. */
+export const pctParsed = (unparsedShare: number): string => pctFloor(1 - unparsedShare, 2);
+export const pctUnparsed = (unparsedShare: number): string =>
+  `${(100 - Number.parseFloat(pctParsed(unparsedShare))).toFixed(2)}%`;
+
 /** The estimated part of a cost. "0%" is a claim that every dollar was priced
  *  exactly, so a small share reads "<1%". */
 export const pctEstimated = (share: number): string =>
