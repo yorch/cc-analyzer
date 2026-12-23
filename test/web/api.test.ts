@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -287,6 +287,35 @@ describe("web API", () => {
     expect(body.insights.costBasis).toBe("api");
     // The session is indexed, so the rank exists and covers the whole index.
     expect(body.insights.rank?.portfolio.sessions).toBeGreaterThan(0);
+  });
+
+  test("a page that holds the current session gets only what can have changed", async () => {
+    const session = async (query = "") =>
+      (await (await api.request(`/api/sessions/sess-1${query}`)).json()) as {
+        version: string;
+        unchanged?: boolean;
+        turns?: unknown[];
+        insights: { rank: unknown; indexed: { lines?: number }; costBasis: string };
+      };
+    const full = await session();
+    expect(full.version).toBeString();
+    const refresh = await session(`?have=${full.version}`);
+    expect(refresh.unchanged).toBe(true);
+    expect(refresh.turns).toBeUndefined();
+    expect(refresh.insights.rank).toEqual(full.insights.rank);
+    expect(refresh.insights.indexed.lines).toBeGreaterThan(0);
+    expect((await session("?have=other")).turns).toHaveLength(2);
+
+    const transcript = await api.request("/api/sessions/sess-1/transcript");
+    expect(transcript.headers.get("x-session-version")).toBe(full.version);
+    const again = await api.request(`/api/sessions/sess-1/transcript?have=${full.version}`);
+    expect(again.status).toBe(204);
+
+    const path = db.query("SELECT path FROM sessions WHERE session_id = 'sess-1'").get() as {
+      path: string;
+    };
+    utimesSync(path.path, new Date(), new Date(Date.now() + 5000));
+    expect((await session(`?have=${full.version}`)).turns).toHaveLength(2);
   });
 
   test("GET /api/sessions/:id carries the project id, not just its path", async () => {

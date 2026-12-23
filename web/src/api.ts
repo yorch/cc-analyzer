@@ -14,6 +14,7 @@ import type {
   SessionInsightsPayload,
   SessionResolveResponse,
   SessionSignalsResponse,
+  SessionUnchanged,
   SessionWithProject as SessionWithProjectRow,
   StatsResponse,
   TrendsResponse,
@@ -136,9 +137,51 @@ export type SessionResponse = SessionAnalysis & {
    *  left, which is why it has a cost but no turns. */
   parentMissing?: boolean;
   insights?: SessionInsightsPayload;
+  /** Changes when the session's files do; see `api.session`. */
+  version?: string;
   /** Other sessions the requested id could mean; absent when it names one. */
   copies?: SessionWithProject[];
 };
+
+export interface TranscriptData {
+  items: TranscriptItem[];
+  /** The same as `SessionResponse.version`. */
+  version?: string;
+}
+
+/** What a refresh found, put into the payload on screen: the files are the same,
+ *  so everything derived from them is too. */
+export const mergeUnchanged = (
+  previous: SessionResponse,
+  { unchanged: _, insights, ...rest }: SessionUnchanged,
+): SessionResponse => {
+  const { indexed, ...fresh } = insights;
+  const { copies: _copies, insights: before, ...analysis } = previous;
+  return {
+    ...analysis,
+    ...rest,
+    ...(before
+      ? {
+          insights: {
+            whatIf: before.whatIf,
+            ...fresh,
+            ...(indexed
+              ? {
+                  indexed: {
+                    cost: indexed.cost,
+                    apiCalls: indexed.apiCalls,
+                    current: indexed.lines === previous.parseCoverage?.lines,
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+};
+
+const haveQuery = (version: string | undefined): string =>
+  version === undefined ? "" : `?have=${encodeURIComponent(version)}`;
 
 /** A download with the name the server gave it. */
 async function downloadOf(res: Response): Promise<{ blob: Blob; name: string }> {
@@ -269,10 +312,33 @@ export const api = {
     get<HotFileRow[]>(`/api/projects/${encodeURIComponent(projectId)}/files`, signal),
   projectTrends: (projectId: string, signal?: AbortSignal) =>
     get<ProjectTrends>(`/api/projects/${encodeURIComponent(projectId)}/trends`, signal),
-  session: (id: string, signal?: AbortSignal) =>
-    get<SessionResponse>(`/api/sessions/${encodeURIComponent(id)}`, signal),
-  transcript: (id: string, signal?: AbortSignal) =>
-    get<TranscriptItem[]>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal),
+  /** `previous`: this session as the page holds it. While its files are the same
+   *  the server does not read them again. */
+  session: async (
+    id: string,
+    signal?: AbortSignal,
+    previous?: SessionResponse | null,
+  ): Promise<SessionResponse> => {
+    const answer = await get<SessionResponse | SessionUnchanged>(
+      `/api/sessions/${encodeURIComponent(id)}${haveQuery(previous?.version)}`,
+      signal,
+    );
+    return previous && "unchanged" in answer
+      ? mergeUnchanged(previous, answer)
+      : (answer as SessionResponse);
+  },
+  transcript: async (
+    id: string,
+    signal?: AbortSignal,
+    previous?: TranscriptData | null,
+  ): Promise<TranscriptData> => {
+    const url = `/api/sessions/${encodeURIComponent(id)}/transcript${haveQuery(previous?.version)}`;
+    const res = await request(url, { signal });
+    if (!res.ok) throw new ApiError(res.status, url, await errorBody(res));
+    if (previous && res.status === 204) return previous;
+    const version = res.headers.get("x-session-version") ?? undefined;
+    return { items: await readJson<TranscriptItem[]>(res), version };
+  },
   searchSessions: async (q: string): Promise<SessionSearchResult> => {
     const url = `/api/sessions/search?q=${encodeURIComponent(q)}&limit=${SEARCH_LIMIT}`;
     const res = await request(url);

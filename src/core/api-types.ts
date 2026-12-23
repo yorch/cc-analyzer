@@ -160,3 +160,16 @@ export interface SessionInsightsPayload {
   indexed?: IndexedCost;
   costBasis?: CostBasis;
 }
+
+/** `/api/sessions/:id?have=<version>` while the files are still at that version:
+ * only what the index or a setting can have changed, without reading them again. */
+export interface SessionUnchanged {
+  unchanged: true;
+  ref?: string;
+  projectId?: string;
+  copies?: SessionWithProject[];
+  insights: Pick<SessionInsightsPayload, "rank" | "costBasis"> & {
+    /** `lines` is what the index read; the page knows how many there are. */
+    indexed?: Omit<IndexedCost, "current"> & { lines: number };
+  };
+}

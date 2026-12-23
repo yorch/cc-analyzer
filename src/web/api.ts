@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -13,6 +14,7 @@ import type {
   SessionInsightsPayload,
   SessionResolveResponse,
   SessionSignalsResponse,
+  SessionUnchanged,
   StatsResponse,
   TrendsResponse,
 } from "../core/api-types.ts";
@@ -644,6 +646,19 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
 
   // The index is a disposable cache, so an indexed path can be stale — a
   // deleted session file must 404 with a hint, not crash into a 500.
+  /** What a page already holds is current while this stays the same. A re-index
+   *  or a changed preference must not cost it a second read of a huge session. */
+  const treeVersion = async (path: string): Promise<string | undefined> => {
+    try {
+      const { parent, subagents } = sessionTree(await sessionSourceAt(path));
+      const files = [...(parent ? [parent] : []), ...subagents];
+      const stats = await Promise.all(files.map((file) => stat(file).catch(() => null)));
+      const parts = stats.map((s, i) => `${files[i]}|${s?.size}|${s?.mtimeMs}`);
+      return Bun.hash(parts.join("\n")).toString(36);
+    } catch {
+      return undefined;
+    }
+  };
   const readSession = async (path: string) => {
     try {
       // The whole tree: subagent transcripts live beside the parent file and
@@ -687,15 +702,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     // there are. A row's own `ref` names one, so links from lists never do.
     const copies = sessionRows(sessionMatches(db, id).filter((path) => path !== resolvedPath));
     const projectId = row.projectId;
-    const parsed = await readSession(resolvedPath);
-    if (!parsed) return c.json(staleIndex, 404);
-    const analysis = analyzeSession(parsed.events, pricing, {
-      coverage: parsed.coverage,
-      agentMeta: parsed.agentMeta,
-    });
-    // The rank depends only on the index, so it memoizes on the fingerprint —
-    // flipping between two sessions doesn't rescan the table. The what-if is
-    // a pure fold over the handful of models just analyzed; not worth a slot.
+    // The rank depends only on the index, so it memoizes on the fingerprint:
+    // flipping between two sessions doesn't rescan the table.
     const rank = memo(
       `rank:${row.path}`,
       fingerprint(),
@@ -703,13 +711,33 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     );
     capSlots("rank:", MAX_RANK_SLOTS);
     const indexed = indexedTotals(db, row.path);
-    return c.json({
-      ...analysis,
+    const shared = {
       projectId,
       ref: withRefs([row])[0]?.ref,
-      parentMissing: parsed.parentMissing,
       ...(copies.length > 0 ? { copies } : {}),
+    };
+    // Before the read, so a line written meanwhile makes the next answer differ.
+    const version = await treeVersion(resolvedPath);
+    if (version !== undefined && c.req.query("have") === version) {
+      return c.json({
+        unchanged: true,
+        ...shared,
+        insights: { rank, ...(indexed ? { indexed } : {}), costBasis: getCostBasis() },
+      } satisfies SessionUnchanged);
+    }
+    const parsed = await readSession(resolvedPath);
+    if (!parsed) return c.json(staleIndex, 404);
+    const analysis = analyzeSession(parsed.events, pricing, {
+      coverage: parsed.coverage,
+      agentMeta: parsed.agentMeta,
+    });
+    return c.json({
+      ...analysis,
+      ...shared,
+      version,
+      parentMissing: parsed.parentMissing,
       insights: {
+        // A pure fold over the handful of models just analyzed; not worth a slot.
         whatIf: sessionWhatIf(analysis, pricing),
         rank,
         ...(indexed
@@ -731,6 +759,11 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const rawId = c.req.param("id");
     const path = resolveSession(rawId)?.path;
     if (!path) return c.json(sessionNotFound, 404);
+    const version = await treeVersion(path);
+    if (version !== undefined) {
+      if (c.req.query("have") === version) return c.body(null, 204);
+      c.header("X-Session-Version", version);
+    }
     const parsed = await readSession(path);
     if (!parsed) return c.json(staleIndex, 404);
     return c.json(buildTranscript(parsed.events));

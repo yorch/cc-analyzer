@@ -1089,7 +1089,7 @@ export const Scatter = memo(function Scatter({
   const yOf = (v: number) => H - pad - Math.sqrt(v / maxY) * (H - pad * 2);
   // Nearest-point hit test: the reader only has to be closest, not dead-center
   // on a 3.5px dot. Hooks run before the empty-state early return.
-  const { hover, pinned, bind } = usePointerNearest(usable, x, y, W, H);
+  const { hover, pinned, bind } = usePointerNearest(usable, (p) => p.path, x, y, W, H);
   const hp = hover !== null ? usable[hover] : null;
   // Built once per series, not per hover; the active point is drawn on top.
   // biome-ignore lint/correctness/useExhaustiveDependencies: x/y are pure functions of these

@@ -43,6 +43,7 @@ import {
   SKILL_COST_CAVEAT,
   sessionOutcomes,
   shareOf,
+  type TranscriptData,
   type TranscriptItem,
   type Turn,
   type TurnStep,
@@ -81,6 +82,8 @@ import { ViewPanel, ViewTabs } from "../ViewTabs.tsx";
 
 type Tab = "summary" | "charts" | "timeline" | "turns" | "transcript" | "claude";
 const SESSION_TABS = ["summary", "charts", "timeline", "turns", "transcript", "claude"] as const;
+
+const NO_ITEMS: TranscriptItem[] = [];
 
 /** A turn the page was asked to reveal. The nonce makes a repeat request for
  *  the same turn a new event, so clicking the same anchor twice still scrolls. */
@@ -151,9 +154,24 @@ export function Session({ id }: { id: string }) {
   // — so this doesn't refetch the whole portfolio just to resolve one id. Only
   // the breadcrumb link reads it, so it never blocks the page.
   const projects = useProjects();
-  const analysis = useAsync((signal) => api.session(id, signal), [id]);
+  // What each request says it already has, so a refresh does not make the server
+  // read a huge session again only because something else was indexed.
+  const held = useRef<{ session?: SessionResponse; transcript?: TranscriptData }>({});
+  const analysis = useAsync(
+    async (signal) => {
+      const next = await api.session(id, signal, held.current.session);
+      held.current.session = next;
+      return next;
+    },
+    [id],
+  );
   const transcript = useAsync(
-    (signal) => (wanted ? api.transcript(id, signal) : Promise.resolve(null)),
+    async (signal) => {
+      if (!wanted) return null;
+      const next = await api.transcript(id, signal, held.current.transcript);
+      held.current.transcript = next;
+      return next;
+    },
     [id, wanted],
   );
   // Between the render that selects the tab and the effect that starts the
@@ -293,7 +311,7 @@ export function Session({ id }: { id: string }) {
             loading={transcriptLoading}
             error={transcript.error}
             retry={transcript.retry}
-            items={transcript.data ?? []}
+            items={transcript.data?.items ?? NO_ITEMS}
             focus={transcriptFocus}
             handled={handledTranscriptFocus}
             turns={a.turns}

@@ -156,6 +156,46 @@ test("a response cannot carry characters that reverse the text beside it", async
   }
 });
 
+test("a refresh of an unchanged session keeps its analysis and takes the new index figures", async () => {
+  const { api } = await import(`${WEB}/api.ts`);
+  const turns = [{ index: 0 }];
+  const held = {
+    turns,
+    version: "v1",
+    copies: [{ path: "/gone" }],
+    parseCoverage: { lines: 9 },
+    insights: { whatIf: "kept", rank: null, costBasis: "api" },
+  };
+  const urls: string[] = [];
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    urls.push(url);
+    if (url.includes("/transcript")) return new Response(null, { status: 204 });
+    const insights = {
+      rank: { cost: 2 },
+      costBasis: "subscription",
+      indexed: { cost: 2, apiCalls: 1, lines: 8 },
+    };
+    return new Response(JSON.stringify({ unchanged: true, projectId: "p", insights }));
+  }) as unknown as typeof fetch;
+  try {
+    const next = await api.session("x", undefined, held);
+    expect(next.turns).toBe(turns);
+    expect(next.copies).toBeUndefined();
+    expect(next.insights).toEqual({
+      whatIf: "kept",
+      rank: { cost: 2 },
+      costBasis: "subscription",
+      indexed: { cost: 2, apiCalls: 1, current: false },
+    });
+    const transcript = { items: [], version: "v1" };
+    expect(await api.transcript("x", undefined, transcript)).toBe(transcript);
+    expect(urls.every((url) => url.endsWith("?have=v1"))).toBe(true);
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
+
 test("a call's cache reads and writes are told apart", async () => {
   const { callTokens } = await import(`${WEB}/format.ts`);
   const tokens = { inputTokens: 1, outputTokens: 2, cacheWrite5mTokens: 0, cacheWrite1hTokens: 0 };
@@ -168,7 +208,10 @@ test("a call's cache reads and writes are told apart", async () => {
 describe("the numbers the session list ranks by", () => {
   const summary = async (cacheWaste: object, firstPromptTokens?: number) => {
     const { Summary } = await import(`${WEB}/views/Session.tsx`);
-    const a = analyzeSession([assistantEvent({ uuid: "a1", timestamp: "2026-07-01T10:00:00Z" })], {});
+    const a = analyzeSession(
+      [assistantEvent({ uuid: "a1", timestamp: "2026-07-01T10:00:00Z" })],
+      {},
+    );
     a.totals.cost.cacheWrite = 5;
     a.cacheWaste = { ...a.cacheWaste, ...cacheWaste };
     a.firstPromptTokens = firstPromptTokens;

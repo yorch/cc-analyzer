@@ -179,6 +179,7 @@ export function usePointerIndex(
  */
 export function usePointerNearest<T>(
   points: readonly T[],
+  keyOf: (p: T) => string,
   xOf: (p: T) => number,
   yOf: (p: T) => number,
   width: number,
@@ -250,11 +251,14 @@ export function usePointerNearest<T>(
     cancel();
     apply({ type: "dismiss" });
   };
-  // A new series under a pin would put it on an unrelated session.
+  // A new series: a pin stays on its own point, wherever that is now. An index
+  // left alone would name an unrelated session.
   const [prevPoints, setPrevPoints] = useState(points);
   if (points !== prevPoints) {
     setPrevPoints(points);
-    setTip(null);
+    const held = tip?.pinned ? prevPoints[tip.i] : undefined;
+    const i = held === undefined ? -1 : points.findIndex((p) => keyOf(p) === keyOf(held));
+    setTip(i < 0 ? null : { i, pinned: true });
   }
   useEscape(tip !== null, dismiss);
   useOutsideClick(tip?.pinned === true, setTip, dismiss);
