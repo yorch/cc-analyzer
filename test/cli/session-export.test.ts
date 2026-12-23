@@ -136,6 +136,47 @@ describe("analyze export", () => {
     expect(existsSync(join(dir, "cc-analyzer-sess-1.md"))).toBe(true);
   });
 
+  test("--out never replaces a file silently, and --force only an earlier report", async () => {
+    const dir = join(tmpDir, "overwrite");
+    mkdirSync(dir);
+    const session = join(tmpDir, "claude", "projects", "proj-a", "sess-1.jsonl");
+    const analyze = (...args: string[]) => run(["analyze", session, ...args]);
+
+    // Redacted and full never share a name.
+    const redacted = await analyze("--md", "--redact", "--out", dir);
+    expect(redacted.code).toBe(0);
+    expect(redacted.stderr).toContain("Redacted export:");
+    expect((await analyze("--md", "--out", dir)).stderr).toContain("contains prompts");
+    const shared = join(dir, "cc-analyzer-sess-1-redacted.md");
+    expect(readFileSync(shared, "utf8")).not.toContain("hello function");
+
+    const again = await analyze("--md", "--out", shared);
+    expect(again.code).toBe(1);
+    expect(again.stderr).toContain("already exists");
+    expect(readFileSync(shared, "utf8")).not.toContain("hello function");
+    // Any format of report is ours to replace.
+    for (const format of ["--html", "--json", "--md"])
+      expect((await analyze(format, "--out", shared, "--force")).code).toBe(0);
+    expect(readFileSync(shared, "utf8")).toContain("hello function");
+
+    const mine = join(dir, "notes.md");
+    writeFileSync(mine, "my notes");
+    const forced = await analyze("--md", "--out", mine, "--force");
+    expect(forced.code).toBe(1);
+    expect(forced.stderr).toContain("not an earlier cc-analyzer report");
+    expect(readFileSync(mine, "utf8")).toBe("my notes");
+
+    // Nothing to lose: an empty `mktemp` file, a device.
+    writeFileSync(mine, "");
+    expect((await analyze("--md", "--out", mine)).code).toBe(0);
+    if (process.platform !== "win32") {
+      const device = await analyze("--md", "--out", "/dev/null");
+      expect(device.code).toBe(0);
+      expect(device.stdout).toContain("to /dev/null\n");
+    }
+    expect((await analyze("--md", "--force")).code).toBe(2);
+  });
+
   test("analyze --md --json mutually exclusive", async () => {
     const r = await run([
       "analyze",

@@ -31,6 +31,7 @@ import type {
 import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { ApiError } from "./api-error.ts";
 import { signalUrl } from "./evidence-link.ts";
+import { downloadName } from "./export-options.ts";
 
 export type {
   ApiCall,
@@ -129,6 +130,11 @@ export type SessionResponse = SessionAnalysis & {
   /** Other sessions the requested id could mean; absent when it names one. */
   copies?: SessionWithProject[];
 };
+
+/** A download with the name the server gave it. */
+async function downloadOf(res: Response): Promise<{ blob: Blob; name: string }> {
+  return { blob: await res.blob(), name: downloadName(res.headers.get("content-disposition")) };
+}
 
 async function errorBody(res: Response): Promise<unknown> {
   try {
@@ -285,7 +291,7 @@ export const api = {
       fetch: () =>
         fetch(url).then(async (r) => {
           if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
-          return r.blob();
+          return downloadOf(r);
         }),
     };
   },
@@ -327,7 +333,7 @@ export const api = {
       fetch: () =>
         fetch(url).then(async (r) => {
           if (!r.ok) throw new ApiError(r.status, url, await errorBody(r));
-          return r.blob();
+          return downloadOf(r);
         }),
     };
   },

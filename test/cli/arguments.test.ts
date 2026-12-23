@@ -216,10 +216,15 @@ describe("export", () => {
   });
 
   test("a second default export of the day gets its own folder", async () => {
-    await run(["export", "sess-web"]);
-    const r = await run(["export", "sess-web", "--redact"]);
+    const first = await run(["export", "sess-web"]);
+    expect(first.stderr).toContain("contains prompts");
+    const r = await run(["export", "sess-web"]);
     expect(r.code, r.stderr).toBe(0);
     expect(written().sort()[1]).toEndWith("-2");
+    // The name says what is inside; a redacted one leaves out a private file name.
+    const redacted = await run(["export", "sess-web", "--redact"]);
+    expect(redacted.stderr).toContain("Redacted export:");
+    expect(redacted.stdout).toMatch(/cc-analyzer-export-session-redacted-\d{4}-\d\d-\d\d\n/);
   });
 
   test("--zip without a zip command fails and writes nothing", async () => {

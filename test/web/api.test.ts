@@ -1270,7 +1270,7 @@ describe("session references", () => {
     async () => {
       const res = await refApi.request(`/api/export?session=${CONT}&format=json&transcript=1`);
       expect(res.status).toBe(200);
-      expect(res.headers.get("content-disposition")).toContain("-bbbbbbbb-");
+      expect(res.headers.get("content-disposition")).toContain("-session-bbbbbbbb-full-");
       const zip = join(refClaude.dir, "out.zip");
       await Bun.write(zip, await res.arrayBuffer());
       const text = await new Response(Bun.spawn(["unzip", "-p", zip]).stdout).text();
@@ -1305,6 +1305,11 @@ describe("response hardening and id decoding", () => {
     const html = await api.request("/api/sessions/sess-1/report?format=html");
     expect(html.status).toBe(200);
     expect(html.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(html.headers.get("content-disposition")).toContain('"cc-analyzer-sess-1.html"');
+    const redacted = await api.request("/api/sessions/sess-1/report?format=md&redact=1");
+    expect(redacted.headers.get("content-disposition")).toContain(
+      '"cc-analyzer-sess-1-redacted.md"',
+    );
   });
 });
 
@@ -1317,7 +1322,7 @@ test("HEAD /api/export answers with the download's headers and starts no export"
       const head = await api.request("/api/export?format=csv&redact=1", { method: "HEAD" });
       expect(head.status).toBe(200);
       expect(head.headers.get("content-type")).toBe("application/zip");
-      expect(head.headers.get("content-disposition")).toContain("-redacted-");
+      expect(head.headers.get("content-disposition")).toContain("-export-portfolio-redacted-");
     }
     expect((await api.request("/api/export?format=pdf", { method: "HEAD" })).status).toBe(400);
     expect(readdirSync(temp)).toEqual([]);

@@ -558,7 +558,7 @@ describe("App: 62x15", () => {
     const t = start(62, 15);
     await openById(t, "efront-0");
     t.stdin.write("e");
-    await waitForFrame(t.lastFrame, "1–5 / 10");
+    await waitForFrame(t.lastFrame, "1–5 / 13");
     expect(t.lastFrame()).toContain("Export session");
     await settle();
     t.stdin.write("G");
