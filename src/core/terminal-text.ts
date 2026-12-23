@@ -25,15 +25,28 @@ const ESCAPE_SEQUENCES =
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
 const CONTROL_CHARS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
+/**
+ * Characters that change the direction of the text after them: embeddings,
+ * overrides and isolates. A right-to-left override makes `gpj.exe` read as
+ * `exe.jpg` and turns our own words around with it. Hebrew and Arabic text
+ * displays correctly without them, and plain direction marks are left alone.
+ */
+const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069]/g;
+
+/** `s` without the characters that reorder the text around them. */
+export const stripBidi = (s: string): string => s.replace(BIDI_CONTROLS, "");
+
 /** Cheap pre-check so clean text (nearly all of it) is returned untouched. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
-const ANY_CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+const ANY_CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
 
 /** Text safe to write to a terminal: newlines and tabs survive, a bare `\r`
  *  (which would overwrite the line already printed) becomes a newline. */
 export function stripControl(s: string): string {
   if (!ANY_CONTROL.test(s)) return s;
-  return s.replace(ESCAPE_SEQUENCES, "").replace(/\r\n?/g, "\n").replace(CONTROL_CHARS, "");
+  return stripBidi(
+    s.replace(ESCAPE_SEQUENCES, "").replace(/\r\n?/g, "\n").replace(CONTROL_CHARS, ""),
+  );
 }
 
 /** `stripControl` for text that must stay on one line (a title, a table cell). */
@@ -59,7 +72,8 @@ export function terminalSafe<T>(value: T): T {
 }
 
 /** Pretty JSON for stdout. JSON already escapes C0; DEL and C1 are legal in a
- *  JSON string but still live control codes to a terminal, so escape them too. */
+ *  JSON string but still live control codes to a terminal, and so are the
+ *  characters that reverse text, so escape them too. */
 export function terminalJson(value: unknown): string {
   return escapeJsonControls(JSON.stringify(value, null, 2));
 }
@@ -67,7 +81,7 @@ export function terminalJson(value: unknown): string {
 /** `terminalJson` for JSON text that is already serialized. */
 export function escapeJsonControls(json: string): string {
   return json.replace(
-    /[\x7f-\x9f]/g,
+    /[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
     (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 }
