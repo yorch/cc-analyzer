@@ -349,7 +349,8 @@ export function taken(path: string): boolean {
 }
 
 function refuseForeign(where: string, foreign: string[]): never {
-  const shown = foreign.slice(0, 5).map(singleLine).join(", ");
+  // Sorted: a folder lists its files in an order that differs between disks.
+  const shown = foreign.toSorted().slice(0, 5).map(singleLine).join(", ");
   const more = foreign.length > 5 ? ` and ${foreign.length - 5} more` : "";
   throw new Error(
     `${where} holds files that are not an earlier export's, or were changed since: ${shown}${more}. ` +
