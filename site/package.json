@@ -14,7 +14,7 @@
   "devDependencies": {
     "@fontsource/ibm-plex-mono": "5",
     "beasties": "^0.5.7",
-    "mermaid": "^11.17.2",
+    "mermaid": "^13.0.0",
     "vitepress": "^1.6.4"
   }
 }
