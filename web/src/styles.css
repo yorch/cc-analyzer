@@ -267,7 +267,7 @@ main {
 }
 .index-notice {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto 1fr auto;
   gap: 12px;
   align-items: start;
   margin: -12px 0 28px;
@@ -763,6 +763,7 @@ th.num {
 }
 .cost-basis-control {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 6px;
@@ -770,9 +771,6 @@ th.num {
 .cost-basis-error {
   font-size: 11px;
   color: var(--red);
-}
-.cost-basis-control:has(.read-only-note) {
-  flex-wrap: wrap;
 }
 .read-only-note {
   font-size: 11px;
@@ -798,6 +796,10 @@ th.num {
   overflow: hidden;
   margin: 0 4px;
   vertical-align: middle;
+}
+.cost-basis-control .seg {
+  flex: none;
+  margin: 0;
 }
 .seg button {
   background: transparent;
@@ -1661,15 +1663,20 @@ html:has(.view-nav) {
   margin: 6px 0 0;
   font-size: 12px;
 }
-.chart-hint .linklike {
+.linklike {
   all: unset;
   cursor: pointer;
   color: var(--signal-text);
   text-decoration: underline;
 }
-.chart-hint .linklike:focus-visible {
+.linklike:focus-visible {
   outline: 2px solid var(--signal);
   outline-offset: 2px;
+}
+/* A 24px target without a taller banner. */
+.index-notice .linklike {
+  margin: -4px 0;
+  padding: 4px 0;
 }
 .chart-data {
   margin-top: 12px;

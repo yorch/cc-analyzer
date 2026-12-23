@@ -435,7 +435,11 @@ export interface CacheSummary {
   totalCost: number;
 }
 
-export type CacheVerdict = "efficient" | "ok" | "leaky";
+export type CacheVerdict = "efficient" | "ok" | "leaky" | "unrated";
+
+/** Cache writes under this many dollars get no verdict: a first short session
+ * always writes more than it reads, and calling that leaky is noise. */
+export const CACHE_VERDICT_MIN_WRITE_COST = 0.5;
 
 /** A fifth of cache-write spend wasted is a leak whatever the ratio says; a
  * twentieth is still too much to call efficient. */
@@ -450,18 +454,21 @@ export const CACHE_WASTE_NOTE =
 /** What each verdict means, for the surfaces that explain it. */
 export const CACHE_VERDICT_NOTE =
   "efficient = reads at least 2× writes, under 5% of write $ wasted and less than one rewrite " +
-  "per session; leaky = reads below writes, or 20% or more of write $ wasted; ok = in between.";
+  "per session; leaky = reads below writes, or 20% or more of write $ wasted; ok = in between; " +
+  "unrated = under $0.50 of cache writes, too little to judge.";
 
 /**
  * Classify how well a session's or project's cache paid off. The read:write ratio
  * alone would call a session efficient while it keeps rewriting its cache, since
  * the reads in between hide it; so waste counts too, and a session with any
  * rewrite is never "efficient" (for a project, one per session on average).
+ * Too few writes to judge get no verdict at all.
  */
 export function cacheVerdict(
   row: Pick<CacheMetrics, "ratio" | "waste" | "writeCost" | "rewrites"> & { sessions?: number },
 ): CacheVerdict {
-  const wasted = row.writeCost > 0 ? row.waste / row.writeCost : 0;
+  if (row.writeCost < CACHE_VERDICT_MIN_WRITE_COST) return "unrated";
+  const wasted = row.waste / row.writeCost;
   if (row.ratio < 1 || wasted >= CACHE_WASTE_SHARE) return "leaky";
   if (
     row.ratio >= 2 &&
@@ -548,7 +555,7 @@ export const SKILL_COST_CAVEAT =
  * period appear together, because the two are dated differently.
  */
 export const ATTRIBUTION_NOTE =
-  "Spend, tokens, cache and session counts go by the day of each API call, so a session running " +
+  "Cost, tokens, cache and session counts go by the day of each API call, so a session running " +
   "past midnight is split and counts as active on both days; active time, turns, tools, " +
   "corrections and skills go by the day the session started.";
 

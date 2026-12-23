@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ApiError, errorText } from "../../web/src/api-error.ts";
+import { ApiError, errorText, reachable, UNREACHABLE } from "../../web/src/api-error.ts";
 import { distinctTails } from "../../web/src/format.ts";
 import { sessionProjectRow } from "../../web/src/project-label.ts";
 import { sessionRefFromInput, sessionRefOf } from "../../web/src/session-ref.ts";
@@ -13,6 +13,20 @@ describe("ApiError", () => {
   test("falls back to status and URL without a usable body", () => {
     for (const body of [undefined, null, "x", {}, { error: "" }, { error: 3 }])
       expect(new ApiError(404, "/api/x", body).message).toBe("404 /api/x");
+  });
+});
+
+describe("a server that is gone", () => {
+  test("is said in words, whether the browser or a proxy noticed", async () => {
+    const dropped = await reachable(Promise.reject(new TypeError("Failed to fetch"))).catch(String);
+    expect(dropped).toContain(UNREACHABLE);
+    expect(new ApiError(502, "/api/trends", undefined).message).toBe(`${UNREACHABLE} (502)`);
+    // The server's own 503 (no `claude` here) keeps its sentence.
+    expect(new ApiError(503, "/x", { error: "not found" }).message).toBe("not found");
+  });
+  test("a request the page gave up on is not one", async () => {
+    const aborted = new DOMException("aborted", "AbortError");
+    expect(await reachable(Promise.reject(aborted)).catch((e) => e)).toBe(aborted);
   });
 });
 

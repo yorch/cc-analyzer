@@ -64,7 +64,7 @@ export function ProjectPreview({
   // always kept; the chart block and the hot-files block are included only
   // when they still fit, charts first (they summarize, hot files itemize).
   const vitalsLines =
-    5 + // spend, sessions, tokens, cache, last active
+    5 + // cost, sessions, tokens, cache, last active
     (cache ? 1 : 0) +
     (project.compactions > 0 ? 1 : 0) +
     (findings.length > 0 ? 1 : 0);
@@ -85,7 +85,7 @@ export function ProjectPreview({
         )}
       </Text>
       <Box marginTop={1} flexDirection="column">
-        <Field label="spend">
+        <Field label="cost">
           <Text color={role.cost}>{formatUSD(project.cost)}</Text>
         </Field>
         <Field label="sessions">

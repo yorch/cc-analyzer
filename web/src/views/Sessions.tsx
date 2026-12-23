@@ -24,6 +24,7 @@ import { SearchField } from "../SearchField.tsx";
 import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 import { useWindowed } from "../useWindowed.tsx";
@@ -60,6 +61,7 @@ export function Sessions() {
     [by, projectId, tool, version, idle, from, to],
   );
 
+  usePageTitle(`Sessions by ${SIGNAL_INFO[by].name.toLowerCase()}`);
   const project = error ? projects.data?.find((p) => p.projectId === projectId) : data?.project;
   const projectName = project
     ? rootLabeller([project], projects.data)(project)

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeSession } from "../../src/core/analyze.ts";
+import type { LiveResponse } from "../../src/core/api-types.ts";
 import type { Spawner } from "../../src/core/claude-handoff.ts";
 import { openDb } from "../../src/core/db.ts";
 import type { WeeklyDigest } from "../../src/core/digest.ts";
@@ -225,6 +226,18 @@ describe("web API", () => {
       expect(after.costBasis).toBe("subscription");
     });
   });
+
+  test("GET /api/live moves with the index and with the cost basis", () =>
+    withStateDir(async () => {
+      const live = async () => (await api.request("/api/live")).json() as Promise<LiveResponse>;
+      const before = await live();
+      expect(await live()).toEqual(before);
+      expect(before.costBasis).toBe("api");
+      setCostBasis("subscription");
+      expect(await live()).toEqual({ ...before, costBasis: "subscription" });
+      db.exec("UPDATE sessions SET indexed_at = indexed_at + 1");
+      expect((await live()).revision).not.toBe(before.revision);
+    }));
 
   test("GET /api/index-status reports exact source freshness", async () => {
     const res = await api.request("/api/index-status");

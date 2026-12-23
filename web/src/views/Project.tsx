@@ -17,9 +17,11 @@ import {
 } from "../api.ts";
 import { ExportMenu } from "../ExportMenu.tsx";
 import { signalHref } from "../evidence-link.ts";
-import { plural, relTime, tokens, usd } from "../format.ts";
+import { plural, relTime, shortPath, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
+import { useCostWords } from "../live-store.ts";
 import { PathText } from "../PathText.tsx";
+import { tabTitle } from "../page-title.ts";
 import { rootText } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
@@ -27,6 +29,7 @@ import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { BurnPanel, ModelMix, ScatterPanel } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 import { ViewPanel, ViewTabs } from "../ViewTabs.tsx";
@@ -76,6 +79,10 @@ export function Project({ id }: { id: string }) {
   const allSessions = data ?? [];
   const hotFiles = filesState.data ?? [];
   const trends = trendsState.data;
+  const words = useCostWords();
+  const project = projects.data?.find((p) => p.projectId === id);
+  const name = projectDisplayName(project?.projectPath, id, project?.projectAlias);
+  usePageTitle(shortPath(name), tabTitle(view), "Project");
   const q = query.toLowerCase();
   const filtered = q
     ? allSessions.filter((s) => `${s.title ?? ""} ${s.sessionId ?? ""}`.toLowerCase().includes(q))
@@ -101,7 +108,6 @@ export function Project({ id }: { id: string }) {
   }
   if (!data) return null;
 
-  const project = projects.data?.find((p) => p.projectId === id);
   // Only worth naming when more than one Claude data dir is configured —
   // otherwise every project would carry the same redundant path.
   const { multiRoot } = labelProjects(
@@ -127,7 +133,7 @@ export function Project({ id }: { id: string }) {
         />
       )}
       <header className="top">
-        <h1>{projectDisplayName(project?.projectPath, id, project?.projectAlias)}</h1>
+        <h1>{name}</h1>
         <span className="muted">
           {q
             ? `${sessions.length} of ${plural(allSessions.length, "session")}`
@@ -171,7 +177,9 @@ export function Project({ id }: { id: string }) {
               <section className="trend-panel">
                 <div className="trend-head">
                   <h2>Session cost distribution</h2>
-                  <span className="muted">how spend spreads across this project’s sessions</span>
+                  <span className="muted">
+                    how {words.spend} spreads across this project’s sessions
+                  </span>
                 </div>
                 <CostDist d={trends.distribution} />
               </section>
@@ -280,7 +288,7 @@ export function Project({ id }: { id: string }) {
                 <section className="trend-panel">
                   <div className="trend-head">
                     <h2>Model mix</h2>
-                    <span className="muted">daily spend per model in this project</span>
+                    <span className="muted">daily {words.spend} per model in this project</span>
                   </div>
                   <ModelMix rows={trends.modelMix} />
                 </section>
@@ -320,13 +328,14 @@ export function Project({ id }: { id: string }) {
 }
 
 function CostDist({ d }: { d: CostDistribution }) {
+  const words = useCostWords();
   if (d.sessions === 0) return <EmptyNotice>No costed sessions yet.</EmptyNotice>;
   return (
     <>
       <p className="muted">
         {plural(d.sessions, "session")} · median {usd(d.p50)} · p90 {usd(d.p90)} · max {usd(d.max)}
         {d.topDecileShare !== null &&
-          ` · top 10% of sessions carry ${(d.topDecileShare * 100).toFixed(0)}% of spend`}
+          ` · top 10% of sessions carry ${(d.topDecileShare * 100).toFixed(0)}% of ${words.spend}`}
       </p>
       <Histogram rows={d.buckets.map((b) => ({ label: b.label, count: b.count }))} />
     </>

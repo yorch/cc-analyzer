@@ -8,7 +8,13 @@ import {
   turnCostShape,
   turnFlags,
 } from "../core/chart-series.ts";
-import { type CostBasis, costFramingNote, costNoun, unpricedNote } from "../core/cost-framing.ts";
+import {
+  type CostBasis,
+  costFramingNote,
+  costNoun,
+  costWords,
+  unpricedNote,
+} from "../core/cost-framing.ts";
 import {
   digestPrivacyNote,
   digestSummaryRows,
@@ -942,6 +948,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   const ioTokens = s.inputTokens + s.outputTokens;
   const cacheTokens = s.cacheWriteTokens + s.cacheReadTokens;
   const costBasis = options.costBasis ?? "api";
+  const words = costWords(costBasis);
   lines.push(
     reportTitle(
       options.projectPath ? `cc-analyzer · ${options.projectPath}` : "cc-analyzer · portfolio",
@@ -1023,9 +1030,9 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
           `median ${formatUSD(dist.p50)} · p90 ${formatUSD(dist.p90)} · p99 ${formatUSD(dist.p99)}`,
         ],
         [
-          "spend concentration",
+          `${words.spend} concentration`,
           dist.topDecileShare !== null
-            ? `top 10% of sessions carry ${pct(dist.topDecileShare)} of spend`
+            ? `top 10% of sessions carry ${pct(dist.topDecileShare)} of ${words.spend}`
             : "n/a (fewer than 10 sessions)",
         ],
         [
@@ -1047,7 +1054,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
       ["signal", "value"],
       [
         [
-          "subagent spend",
+          `subagent ${words.spend}`,
           sc.cost > 0
             ? `${formatUSD(sc.cost)} (${pct(sc.share)} of total, ${formatCount(sc.calls)} calls)`
             : "none",
@@ -1106,7 +1113,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   }
 
   if (v.byMonth.length) {
-    lines.push(`\n${section("Spend by month", options)}`);
+    lines.push(`\n${section(`${words.Spend} by month`, options)}`);
     lines.push(
       table(
         ["month", "cost", "sessions", "tokens"],
@@ -1157,7 +1164,7 @@ export function renderStats(raw: PortfolioView, rawOptions: RenderOptions = {}):
   }
 
   if (v.byModel.length) {
-    lines.push(`\n${section("Spend by model", options)}`);
+    lines.push(`\n${section(`${words.Spend} by model`, options)}`);
     lines.push(
       table(
         ["model", "calls", "cost", "tokens"],

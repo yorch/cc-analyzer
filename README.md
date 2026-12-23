@@ -68,7 +68,8 @@ pay-as-you-go API billing, those numbers are API-equivalent *value*, not a
 bill. Run `cc-analyzer cost-basis subscription` to frame them that way across
 the CLI, TUI, and web app (`cc-analyzer cost-basis` shows the current setting;
 `api` is the default) — or, in the web app, flip the toggle beside the
-Dashboard's cost figure.
+Dashboard's cost figure. Labels follow it: "Spend by month" reads "Usage by month"
+on a flat plan. The numbers stay the same.
 
 **What the numbers aren't.** cc-analyzer never reads the deprecated
 pre-computed `costUSD` field some older Claude Code JSONL files carry — it
@@ -700,7 +701,8 @@ The views:
   cache-write spend: an estimate of what it cost to write an already cached prefix
   again (after an idle gap, or because the prompt kept changing), plus writes
   nothing read back. Each row has a verdict that counts both, not only the
-  read:write ratio, drilling into the leakiest sessions. Its header opens with
+  read:write ratio, or "unrated" under $0.50 of cache writes, drilling into the
+  leakiest sessions. Its header opens with
   the top **portfolio insight** findings (`→` lists all of them, `↵` opens
   one: its text, where the terminal is too small to show it beside the list, then the
   sessions behind it, then a session), plus the portfolio **context tax** (median/p90
@@ -807,6 +809,11 @@ A request that carries a proxy's headers (`Forwarded`, `X-Forwarded-*`,
 is read-only anyway. But a proxy that rewrites `Host` and adds no header looks
 exactly like a local program and cannot be detected, so only `--read-only` is
 certain. The server has no login of its own; add one in the proxy.
+
+An open page keeps itself current: after `cc-analyzer index` or a cost-basis change
+on the command line, every view refreshes within half a minute, or as soon as you
+return to the tab. When there are sessions the index does not hold yet, a banner
+says so.
 
 The UI's pages:
 

@@ -7,7 +7,7 @@ import {
   pctEstimated,
 } from "../../cli/format.ts";
 import type { CostBasis } from "../../core/cost-framing.ts";
-import { costFramingNote, unpricedNote } from "../../core/cost-framing.ts";
+import { costFramingNote, costWords, unpricedNote } from "../../core/cost-framing.ts";
 import type {
   CostDistribution,
   DurationSummary,
@@ -55,7 +55,7 @@ function ledeLines(
         `active) · median ${formatUSD(distribution.p50)} / p90 ${formatUSD(distribution.p90)} per ` +
         `session${
           distribution.topDecileShare !== null
-            ? ` · top 10% = ${(distribution.topDecileShare * 100).toFixed(0)}% of spend`
+            ? ` · top 10% = ${(distribution.topDecileShare * 100).toFixed(0)}% of ${costWords(costBasis).spend}`
             : ""
         } · streak ${streaks.currentStreak}d (best ${streaks.longestStreak}d)`,
       width,
@@ -86,7 +86,9 @@ export function PortfolioLede({
   const cache = summary.cacheWriteTokens + summary.cacheReadTokens;
   const range =
     summary.firstDay && summary.lastDay ? `${summary.firstDay} → ${summary.lastDay}` : "—";
-  const est = pctEstimated(summary.estimatedShare);
+  // Nothing to say when every call was priced exactly.
+  const est =
+    summary.estimatedShare > 0 ? ` · ${pctEstimated(summary.estimatedShare)} estimated` : "";
   // ascending by month → L=old, R=new
   const spark = sparkline(
     months.map((m) => m.cost),
@@ -102,7 +104,8 @@ export function PortfolioLede({
       </Text>
       {!compact && (
         <Text color={role.muted} wrap="truncate-end">
-          {range} · {est} estimated
+          {range}
+          {est}
           {spark ? (
             <Text>
               {" · "}

@@ -4,14 +4,16 @@ import {
   type MouseEvent,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useRef,
+  useState,
 } from "react";
-import { api } from "./api.ts";
 import { IndexFreshness, IndexNotice } from "./IndexNotice.tsx";
+import { checkLive, useLiveState } from "./live-store.ts";
+import { pageTitle } from "./page-title.ts";
 import { link, useHashRoute } from "./router.ts";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 import { trackView } from "./telemetry.ts";
-import { useAsync } from "./useAsync.ts";
 import { Dashboard } from "./views/Dashboard.tsx";
 import { Insights, InsightsProject } from "./views/Insights.tsx";
 import { Project } from "./views/Project.tsx";
@@ -81,20 +83,30 @@ export function App() {
     main?.focus({ preventScroll: true });
     main?.scrollIntoView?.({ block: "start" });
   };
-  // Per-route document title, and — after the first paint — move focus to the
-  // main landmark so keyboard and screen-reader users land on the new view
-  // rather than on the link they just activated. The scroll position is the
-  // router's: the top for a new page, the old spot for Back and Forward.
+  // The plain route name until the view says what it shows (`usePageTitle`,
+  // whose effect runs after this one).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: routeKey (name + id) is the navigation trigger
+  useLayoutEffect(() => {
+    document.title = pageTitle(ROUTE_TITLES[route.name]);
+  }, [route.name, routeKey]);
+  // After the first paint, move focus to the main landmark so keyboard and
+  // screen-reader users land on the new view rather than on the link they just
+  // activated. The scroll position is the router's: the top for a new page, the
+  // old spot for Back and Forward.
   // biome-ignore lint/correctness/useExhaustiveDependencies: routeKey (name + id) is the navigation trigger
   useEffect(() => {
-    document.title = `${ROUTE_TITLES[route.name] ?? "cc-analyzer"} · cc-analyzer`;
     if (firstRoute.current) {
       firstRoute.current = false;
       return;
     }
     document.getElementById("main-content")?.focus({ preventScroll: true });
   }, [route.name, routeKey]);
-  const indexStatus = useAsync(api.indexStatus, []);
+  const indexStatus = useLiveState().status;
+  const [noticeHidden, setNoticeHidden] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: every navigation asks whether the index moved
+  useEffect(() => {
+    void checkLive("navigation");
+  }, [routeKey]);
   // Report a sanitized pageview whenever the route changes. Depending on the
   // complete route counts navigation between two records of the same type, but
   // only the route name is passed through so ids are never sent.
@@ -164,7 +176,7 @@ export function App() {
         <ThemeToggle />
         <span className="masthead-blink" aria-hidden="true" />
       </header>
-      <IndexNotice status={indexStatus.data} />
+      {!noticeHidden && <IndexNotice status={indexStatus} onHide={() => setNoticeHidden(true)} />}
       <main id="main-content" tabIndex={-1}>
         <ErrorBoundary key={routeKey}>
           {route.name === "dashboard" && <Dashboard />}
@@ -182,8 +194,8 @@ export function App() {
       <footer className="site-footer">
         <div className="site-footer-copy">
           <span className="site-footer-label">cc-analyzer · open source</span>
-          <p>Data is read from your local Claude Code sessions and stays on this machine.</p>
-          <IndexFreshness status={indexStatus.data} />
+          <p>Claude Code sessions are read on the computer that runs cc-analyzer and stay there.</p>
+          <IndexFreshness status={indexStatus} />
         </div>
         <nav aria-label="Project links">
           <a href="https://github.com/yorch/cc-analyzer" target="_blank" rel="noreferrer">

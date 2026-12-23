@@ -128,6 +128,15 @@ export interface AnalyticsResponse extends AnalyticsRollup {
   parseCoverage: ParseCoverageStats;
 }
 
+/** `/api/live`: what an open page compares to notice that the index or the cost
+ *  basis changed. Cheap enough to ask for every few seconds. */
+export interface LiveResponse {
+  /** Changes whenever an indexed row does. */
+  revision: string;
+  lastRefreshedAt: string | null;
+  costBasis: CostBasis;
+}
+
 /** `/api/prefs` response shape — same for GET and the PUT echo. */
 export interface PrefsResponse {
   costBasis: CostBasis;

@@ -492,6 +492,22 @@ describe("renderStats · root column judged over the whole index", () => {
     });
   };
 
+  test("a flat plan changes the money words and none of the numbers", () => {
+    const db = openDb(":memory:");
+    seed(db);
+    const render = (costBasis: "api" | "subscription") =>
+      renderStats(view(db), { color: false, costBasis });
+    const api = render("api");
+    const sub = render("subscription");
+    db.close();
+    expect(api).toContain("Spend by month");
+    expect(sub).toContain("Usage by month");
+    expect(sub).toContain("subagent usage");
+    expect(sub).not.toMatch(/\b(spen[dt]|spending|paid|real money)\b/i);
+    const dollars = (text: string) => text.match(/\$[\d.,]+/g);
+    expect(dollars(sub)).toEqual(dollars(api));
+  });
+
   test("top projects and context tax keep the column when the slice holds one root", () => {
     const db = openDb(":memory:");
     seed(db);
