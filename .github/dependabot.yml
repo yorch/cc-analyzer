@@ -15,6 +15,12 @@ updates:
       - "/site"
     schedule:
       interval: "weekly"
+    # The types follow the Bun that CI and the release build with (`bun-version` in
+    # the workflows), so newer ones cannot approve an API it does not have. Move
+    # both together, by hand.
+    ignore:
+      - dependency-name: "@types/bun"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types:
