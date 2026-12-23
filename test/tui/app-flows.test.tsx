@@ -1,8 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../../src/core/db.ts";
+import type { Spawner } from "../../src/core/claude-handoff.ts";
+import { bumpGeneration, openDb } from "../../src/core/db.ts";
 import { reindex } from "../../src/core/indexer.ts";
 import { App } from "../../src/tui/App.tsx";
 import { cells } from "../../src/tui/text.ts";
@@ -157,7 +159,7 @@ async function goTo(t: Term, key: string, shows: string): Promise<void> {
 
 /** Open a session by id through the search box, from anywhere. */
 async function openById(t: Term, id: string): Promise<void> {
-  await writeUntil(t.stdin, "/", t.lastFrame, "Open session by ID", { retryEvery: 300 });
+  await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
   t.stdin.write(id);
   await waitForFrame(t.lastFrame, `❯ ${id}`);
   t.stdin.write("\r");
@@ -234,7 +236,7 @@ describe("App: opening and closing a session", () => {
     t.stdin.write("x");
     await waitForFrame(t.lastFrame, "parse cover");
     t.stdin.write("/");
-    await waitForFrame(t.lastFrame, "Open session by ID");
+    await waitForFrame(t.lastFrame, "Open or find a session");
     t.stdin.write(ESC);
     await waitForFrame(t.lastFrame, "parse cover");
     t.unmount();
@@ -554,15 +556,51 @@ describe("App: 62x15", () => {
     t.unmount();
   });
 
+  test("what w did shows on the first screen of the export tab", async () => {
+    const before = process.cwd();
+    const out = mkdtempSync(join(tmpdir(), "cc-analyzer-export-flow-"));
+    process.chdir(out);
+    try {
+      const t = start(62, 15);
+      await openById(t, "efront-0");
+      t.stdin.write("e");
+      await waitForFrame(t.lastFrame, "press w to write");
+      await settle();
+      t.stdin.write("w");
+      await waitForFrame(t.lastFrame, "Wrote");
+      expectFits(t, 62, 15);
+      t.unmount();
+    } finally {
+      process.chdir(before);
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  test("the portfolio list keeps its rows, and says where the totals went", async () => {
+    const t = start(62, 15);
+    await waitForFrame(t.lastFrame, "totals need a taller terminal");
+    const listed = t.lastFrame().match(/\$\d+\.\d\d /g) ?? [];
+    expect(listed.length).toBeGreaterThanOrEqual(5);
+    // No total without the notes that belong to it.
+    expect(t.lastFrame()).not.toContain(" total ·");
+    expectFits(t, 62, 15);
+    t.resize(80, 24);
+    await waitForFrame(t.lastFrame, " total ·");
+    expect(t.lastFrame()).toContain("Indexed costs count each real API call once");
+    t.unmount();
+  });
+
   test("the export tab scrolls instead of printing rows over each other", async () => {
     const t = start(62, 15);
     await openById(t, "efront-0");
     t.stdin.write("e");
-    await waitForFrame(t.lastFrame, "1–5 / 13");
-    expect(t.lastFrame()).toContain("Export session");
+    await waitForFrame(t.lastFrame, "↑↓ scroll");
+    // The action is on the first screen, in the pane and in the key bar.
+    expect(t.lastFrame()).toContain("Export session · press w to write");
+    expect(t.lastFrame()).toContain("w write · f format");
     await settle();
     t.stdin.write("G");
-    await waitForFrame(t.lastFrame, "press w to write");
+    await waitForFrame(t.lastFrame, "byte-identical");
     expectFits(t, 62, 15);
     t.unmount();
   });
@@ -607,7 +645,7 @@ describe("App: sessions with nothing usual to show", () => {
 
   test("? is an ordinary character in the search box", async () => {
     const t = start();
-    await writeUntil(t.stdin, "/", t.lastFrame, "Open session by ID", { retryEvery: 300 });
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
     t.stdin.write("a");
     await waitForFrame(t.lastFrame, "❯ a█");
     t.stdin.write("?");
@@ -755,5 +793,271 @@ describe("App: the findings at small sizes", () => {
     await writeUntil(t.stdin, "shopfront", t.lastFrame, "/ shopfront");
     expect(selectedRow(t)).toContain("cache writes was");
     t.unmount();
+  });
+});
+
+/** A `claude` that says one thing and then runs until told to end. */
+function fakeClaude() {
+  const runs: { killed: boolean; finish: (failure?: string) => void }[] = [];
+  const spawn: Spawner = () => {
+    let out!: ReadableStreamDefaultController<Uint8Array>;
+    let exit!: (code: number) => void;
+    let err = "";
+    const exited = new Promise<number>((r) => {
+      exit = r;
+    });
+    const send = (o: unknown) => out.enqueue(new TextEncoder().encode(`${JSON.stringify(o)}\n`));
+    const run = {
+      killed: false,
+      finish: (failure?: string) => {
+        if (failure) err = failure;
+        else send({ type: "result", result: "all of it", total_cost_usd: 0.5 });
+        out.close();
+        exit(failure ? 1 : 0);
+      },
+    };
+    runs.push(run);
+    const stdout = new ReadableStream<Uint8Array>({
+      start: (c) => {
+        out = c;
+        send({
+          type: "stream_event",
+          event: { delta: { type: "text_delta", text: "first words" } },
+        });
+      },
+    });
+    const stderr = new ReadableStream<Uint8Array>({
+      pull: async (c) => {
+        await exited;
+        c.enqueue(new TextEncoder().encode(err));
+        c.close();
+      },
+    });
+    return {
+      stdout,
+      stderr,
+      exited,
+      kill: () => {
+        if (run.killed) return;
+        run.killed = true;
+        out.close();
+        exit(143);
+      },
+    };
+  };
+  return { runs, seams: { resolve: () => "/fake/claude", spawn } };
+}
+
+describe("App: a Claude run", () => {
+  async function running(columns = 80, rows = 24) {
+    const claude = fakeClaude();
+    const t = renderTerminal(
+      <App db={db} pricing={pricing} claudeSeams={claude.seams} />,
+      columns,
+      rows,
+    );
+    await openById(t, "efront-0");
+    t.stdin.write("a");
+    await waitForFrame(t.lastFrame, "press r to run");
+    await writeUntil(t.stdin, "r", t.lastFrame, "first words", { retryEvery: 500 });
+    await settle();
+    return { t, claude };
+  }
+
+  test("a failed run is not called done", async () => {
+    const { t, claude } = await running();
+    claude.runs[0]?.finish("Invalid API key");
+    await waitForFrame(t.lastFrame, "failed (r to retry)");
+    expect(t.lastFrame()).toContain("Invalid API key");
+    expect(t.lastFrame()).not.toContain("done (r to re-run)");
+    t.unmount();
+  });
+
+  test("it goes on behind the other tabs, and the key bar says so", async () => {
+    const { t, claude } = await running(62, 15);
+    t.stdin.write("c");
+    await waitForFrame(t.lastFrame, "claude running (5)");
+    expectFits(t, 62, 15);
+    await settle();
+    t.stdin.write("a");
+    // The answer is on screen, not only the words about what a run is.
+    await waitForFrame(t.lastFrame, "analyzing…");
+    await waitForFrame(t.lastFrame, "first words");
+    expectFits(t, 62, 15);
+    await settle();
+    t.stdin.write("e");
+    await waitForFrame(t.lastFrame, "Export session");
+    await settle();
+    t.stdin.write("u");
+    await waitForFrame(t.lastFrame, "claude running, esc ends it");
+    expect(claude.runs[0]?.killed).toBe(false);
+    claude.runs[0]?.finish();
+    await waitForFrameGone(t.lastFrame, "claude running");
+    await settle();
+    t.stdin.write("a");
+    await waitForFrame(t.lastFrame, "run cost $0.50");
+    expect(claude.runs.length).toBe(1);
+    t.unmount();
+  });
+
+  test("esc on its tab cancels it", async () => {
+    const { t, claude } = await running();
+    t.stdin.write(ESC);
+    await waitForFrame(t.lastFrame, "cancelled (r to re-run)");
+    expect(claude.runs[0]?.killed).toBe(true);
+    t.unmount();
+  });
+
+  test("leaving the session ends it, and so does quitting", async () => {
+    const closed = await running();
+    closed.t.stdin.write("u");
+    await waitForFrame(closed.t.lastFrame, "esc ends it");
+    await settle();
+    closed.t.stdin.write(ESC);
+    await waitFor(() => closed.claude.runs[0]?.killed === true);
+    closed.t.unmount();
+
+    const quit = await running();
+    quit.t.stdin.write("c");
+    await settle();
+    quit.t.unmount();
+    await waitFor(() => quit.claude.runs[0]?.killed === true);
+  });
+});
+
+describe("App: without colour", () => {
+  for (const [name, value] of [
+    ["NO_COLOR", "1"],
+    ["FORCE_COLOR", "0"],
+  ] as const) {
+    test(`${name}=${value}: the selected tab and view are still marked`, async () => {
+      const before = process.env[name];
+      process.env[name] = value;
+      try {
+        const t = start(120, 30);
+        await waitForFrame(t.lastFrame, "› ▤ portfolio");
+        await openById(t, "efront-0");
+        expect(t.lastFrame()).toContain("[turns]");
+        t.stdin.write("c");
+        await waitForFrame(t.lastFrame, "[charts]");
+        t.unmount();
+      } finally {
+        if (before === undefined) delete process.env[name];
+        else process.env[name] = before;
+      }
+    });
+  }
+
+  test("NO_COLOR drops every colour and keeps the selection inverse", () => {
+    const script = `
+      import { renderToString } from "ink";
+      import { createElement } from "react";
+      import { Text } from "./src/tui/components/Text.tsx";
+      process.stdout.write(renderToString(
+        createElement(Text, { color: "#ff0000", backgroundColor: "#00ff00" }, "row")));
+    `;
+    const run = Bun.spawnSync([process.execPath, "-e", script], {
+      cwd: join(import.meta.dir, "../.."),
+      env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "3" },
+    });
+    expect(run.stdout.toString()).toBe("\u001b[7mrow\u001b[27m");
+  });
+});
+
+describe("App: finding a session by what it is called", () => {
+  async function search(t: Term, text: string) {
+    await writeUntil(t.stdin, "/", t.lastFrame, "Open or find a session", { retryEvery: 300 });
+    t.stdin.write(text);
+    await waitForFrame(t.lastFrame, `❯ ${text}`);
+    t.stdin.write("\r");
+  }
+
+  for (const [columns, rows] of [
+    [62, 15],
+    [130, 40],
+  ] as const) {
+    test(`a title lists the matches to pick from (${columns}x${rows})`, async () => {
+      const t = start(columns, rows);
+      await search(t, "part");
+      await waitForFrame(t.lastFrame, '2 sessions matching "part"');
+      expect(t.lastFrame()).toContain("continued part");
+      expectFits(t, columns, rows);
+      await settle();
+      t.stdin.write(DOWN);
+      await waitForFrame(t.lastFrame, (f) => /❯.*original part/.test(f));
+      t.stdin.write(ESC);
+      await waitForFrame(t.lastFrame, "❯ part");
+      await settle();
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "2 sessions matching");
+      await settle();
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "charts");
+      expect(t.lastFrame()).toContain("continued part");
+      t.unmount();
+    });
+  }
+
+  test("a project path typed with its slash finds its sessions", async () => {
+    const t = start();
+    // The first `/` opens the box, which is why the rest arrives without it.
+    await search(t, "home/dev/cont");
+    await waitForFrame(t.lastFrame, '2 sessions matching "home/dev/cont"');
+    t.unmount();
+  });
+
+  test("an alias is searched, and no match says so", async () => {
+    db.run("UPDATE sessions SET project_alias = 'Shop Web' WHERE path LIKE '%cont-a.jsonl'");
+    try {
+      const t = start();
+      await search(t, "shop web");
+      await waitForFrame(t.lastFrame, '1 session matching "shop web"');
+      t.stdin.write(ESC);
+      await waitForFrame(t.lastFrame, "❯ shop web");
+      await settle();
+      t.stdin.write(" nowhere");
+      await waitForFrame(t.lastFrame, "❯ shop web nowhere");
+      t.stdin.write("\r");
+      await waitForFrame(t.lastFrame, "No session matches: shop web nowhere");
+      t.unmount();
+    } finally {
+      db.run("UPDATE sessions SET project_alias = NULL");
+    }
+  });
+});
+
+describe("App: the index is refreshed while it is open", () => {
+  test("header, list and project agree on the new session", async () => {
+    const own = openDb(":memory:");
+    const row = (i: number) => ({
+      path: `/nowhere/p/s${i}.jsonl`,
+      project_id: "p",
+      project_path: "/home/dev/live",
+      session_id: `s${i}`,
+      title: `live ${i}`,
+      cost_total: 1,
+      mtime_ms: Date.UTC(2026, 0, i),
+    });
+    insertSession(own, row(1));
+    insertSession(own, row(2));
+    const t = renderTerminal(<App db={own} pricing={pricing} />, 100, 24);
+    await waitForFrame(t.lastFrame, "2 sessions / 1 projects");
+    insertSession(own, row(3));
+    bumpGeneration(own);
+    await waitForFrame(t.lastFrame, "3 sessions / 1 projects", { timeout: 5000 });
+    await settle();
+    t.stdin.write("\r");
+    await waitForFrame(t.lastFrame, "live 3");
+    await settle();
+    // The selection stays on its session when a newer one is read above it.
+    t.stdin.write(DOWN);
+    await waitForFrame(t.lastFrame, (f) => /❯.*live 2/.test(f));
+    insertSession(own, row(4));
+    bumpGeneration(own);
+    await waitForFrame(t.lastFrame, (f) => f.includes("live 4") && /❯.*live 2/.test(f), {
+      timeout: 5000,
+    });
+    t.unmount();
+    own.close();
   });
 });

@@ -88,11 +88,11 @@ describe("App (smoke render)", () => {
     await writeUntil(stdin, "\r", lastFrame, "t read turn"); // open the session (detail footer)
     await writeUntil(stdin, "t", lastFrame, "esc turns"); // transcript mode
     stdin.write("/");
-    await waitForFrame(lastFrame, "Open session by ID or path");
+    await waitForFrame(lastFrame, "Open or find a session");
     expect(lastFrame() ?? "").not.toContain("esc turns");
     stdin.write("\u001b"); // esc closes the overlay only
     await waitForFrame(lastFrame, "esc turns");
-    expect(lastFrame() ?? "").not.toContain("Open session by ID");
+    expect(lastFrame() ?? "").not.toContain("Open or find a session");
     unmount();
   });
 

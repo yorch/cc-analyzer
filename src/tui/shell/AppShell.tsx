@@ -4,7 +4,7 @@ import { VERSION } from "../../core/version.ts";
 import { Text } from "../components/Text.tsx";
 import { KeyBar } from "../components/ui.tsx";
 import { cells, truncateStart } from "../text.ts";
-import { palette } from "../theme.ts";
+import { palette, plain, tint } from "../theme.ts";
 import { type LayoutMode, layoutMode } from "../useTermSize.ts";
 
 export interface NavEntry {
@@ -131,7 +131,7 @@ function NavRail({
       flexShrink={0}
       width={RAIL_WIDTH[mode] - 1}
       borderStyle="single"
-      borderColor={focused ? palette.amber : palette.line}
+      borderColor={tint(focused ? palette.amber : palette.line)}
       borderTop={false}
       borderBottom={false}
       borderLeft={false}
@@ -141,7 +141,8 @@ function NavRail({
       {entries.map((e) => {
         const on = e.key === active;
         const fg = on ? palette.bg : palette.ink2;
-        const marker = on && focused ? "❯" : " ";
+        // Without colour the marker is the only sign of the active view.
+        const marker = on && focused ? "❯" : on && plain() ? "›" : " ";
         return (
           <Text
             key={e.key}

@@ -64,11 +64,16 @@ function ledeLines(
   };
 }
 
-/** Rows the lede takes, so the App can budget the list under it exactly.
- *  `compact` keeps the total and the mandatory notes only. */
-export function ledeRows(props: LedeProps, width: number, compact: boolean): number {
+/** How much of the lede there is room for. `compact` keeps the total and the
+ *  mandatory notes. `count` is one line with no money in it, because the total
+ *  must not appear without those notes. */
+export type LedeDensity = "full" | "compact" | "count";
+
+/** Rows the lede takes, so the App can budget the list under it exactly. */
+export function ledeRows(props: LedeProps, width: number, density: LedeDensity): number {
+  if (density === "count") return 1;
   const { vitals, notes } = ledeLines(props, width);
-  return 1 + (compact ? 0 : 1 + vitals.length) + notes.length;
+  return 1 + (density === "compact" ? 0 : 1 + vitals.length) + notes.length;
 }
 
 /** The full-width portfolio band under the title bar: big total + a months
@@ -76,10 +81,18 @@ export function ledeRows(props: LedeProps, width: number, compact: boolean): num
  * shell's `lede` slot on the portfolio view. */
 export function PortfolioLede({
   width,
-  compact,
+  density,
   ...props
-}: LedeProps & { width: number; compact: boolean }) {
+}: LedeProps & { width: number; density: LedeDensity }) {
   const { summary } = props;
+  if (density === "count")
+    return (
+      <Text color={role.muted} wrap="truncate-end">
+        {formatCount(summary.sessions)} sessions / {summary.projects} projects · totals need a
+        taller terminal
+      </Text>
+    );
+  const compact = density === "compact";
   const months = fillMonthGaps(props.months);
   const { vitals, notes } = ledeLines(props, width);
   const io = summary.inputTokens + summary.outputTokens;

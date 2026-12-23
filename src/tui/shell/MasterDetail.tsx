@@ -1,7 +1,7 @@
 import { Box } from "ink";
 import type { ReactNode } from "react";
 import { Text } from "../components/Text.tsx";
-import { palette } from "../theme.ts";
+import { palette, tint } from "../theme.ts";
 import { layoutMode } from "../useTermSize.ts";
 
 interface Props {
@@ -56,7 +56,7 @@ export function MasterDetail({
         width={masterWidth(columns, masterPct)}
         flexShrink={0}
         borderStyle="single"
-        borderColor={palette.line}
+        borderColor={tint(palette.line)}
         borderTop={false}
         borderBottom={false}
         borderLeft={false}
