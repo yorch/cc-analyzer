@@ -52,6 +52,9 @@ export function useOutsideClick(open: boolean, setter: unknown, close: () => voi
   useEffect(() => {
     if (!open) return;
     const onClick = (e: MouseEvent) => {
+      // Following the tooltip's own link: closing it now would take the link away
+      // before the page changes, and with it the place Back returns the focus to.
+      if ((e.target as Element | null)?.closest?.(".chart-tip a")) return;
       if (chartClicks.get(e) !== setter) latest.current();
     };
     window.addEventListener("click", onClick);

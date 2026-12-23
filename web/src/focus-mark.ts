@@ -24,6 +24,8 @@ export function markFocus(): FocusMark | undefined {
   if (el.getAttribute("role") === "tab") {
     el = el.parentElement?.querySelector('[role="tab"][aria-selected="true"]') ?? el;
   }
+  // A tooltip is gone by then: a link in one belongs to its grid.
+  el = el.closest(".chart-tip")?.parentElement?.querySelector('[role="grid"]') ?? el;
   const tag = el.tagName.toLowerCase();
   const key = keyOf(el);
   return { tag, key, nth: lookalikes(tag, key).indexOf(el as HTMLElement) };

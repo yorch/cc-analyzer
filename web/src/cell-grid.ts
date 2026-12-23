@@ -96,7 +96,8 @@ export function useCellGrid<E extends Element>({
         if (e.key === "Enter" || e.key === " ") {
           // As a click: hold the tooltip, so Tab reaches the link in it.
           e.preventDefault();
-          if (from) apply({ type: "tap", at: { col: from.col, row: from.row } });
+          const { col, row } = from ?? resume();
+          apply({ type: "tap", at: { col, row } });
           return;
         }
         const next = stepCell(from ?? resume(), e.key, cols, rowsIn);
