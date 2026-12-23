@@ -417,9 +417,10 @@ h1.name,
 
 /* ---- Rendered mermaid diagrams: inset terminal figures ------------------- */
 
-.vp-doc .mermaid {
+/* Not `.mermaid`: Mermaid puts that class on its own SVG, which would then get
+   a frame inside this one. */
+.vp-doc .cc-mermaid {
   display: flex;
-  justify-content: center;
   margin: 28px 0;
   padding: 22px 20px;
   background: var(--cc-bg-1);
@@ -428,44 +429,28 @@ h1.name,
   overflow-x: auto;
   box-shadow: inset 0 0 50px rgba(0, 0, 0, 0.22);
 }
-.vp-doc .mermaid svg {
-  max-width: 100%;
+/* Fill the frame, but never shrink 14px labels below about 11px: a wide diagram
+   scrolls sideways instead. */
+.vp-doc .cc-mermaid > div {
+  flex: none;
+  width: 100%;
+  min-width: calc(var(--diagram-width) * 0.8);
+}
+.vp-doc .cc-mermaid svg {
+  display: block;
   height: auto;
+  margin: 0 auto;
 }
 
-/* The component supplies explicit high-contrast palettes when Mermaid renders.
-   Keep these dark-mode rules as a defensive presentation layer for SVG shapes
-   emitted by different diagram renderers and Mermaid releases. */
-.dark .vp-doc .mermaid .node rect,
-.dark .vp-doc .mermaid .node polygon,
-.dark .vp-doc .mermaid .node path,
-.dark .vp-doc .mermaid .node ellipse {
+/* LazyMermaid.vue passes a full high-contrast palette for each theme. These only
+   make the dark boxes stand out a little more. */
+.dark .vp-doc .cc-mermaid .node rect,
+.dark .vp-doc .cc-mermaid .node polygon,
+.dark .vp-doc .cc-mermaid .node path,
+.dark .vp-doc .cc-mermaid .node ellipse {
   fill: var(--cc-panel-2) !important;
   stroke: var(--cc-amber) !important;
   stroke-width: 1.4px;
-}
-.dark .vp-doc .mermaid .cluster rect {
-  fill: transparent !important;
-  stroke: var(--cc-line-strong) !important;
-}
-.dark .vp-doc .mermaid .nodeLabel,
-.dark .vp-doc .mermaid .nodeLabel * {
-  color: var(--cc-ink) !important;
-  fill: var(--cc-ink) !important;
-}
-.dark .vp-doc .mermaid .edgeLabel .labelBkg {
-  background: var(--cc-bg-1) !important;
-}
-.dark .vp-doc .mermaid .edgeLabel,
-.dark .vp-doc .mermaid .edgeLabel span,
-.dark .vp-doc .mermaid .edgeLabel p {
-  background-color: transparent !important;
-  color: var(--cc-ink-2) !important;
-}
-.dark .vp-doc .mermaid .edgePath .path,
-.dark .vp-doc .mermaid marker path {
-  stroke: var(--cc-ink-3) !important;
-  fill: var(--cc-ink-3) !important;
 }
 
 /* ---- Landing page (layout: page) ----------------------------------------- */

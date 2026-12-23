@@ -42,7 +42,7 @@ flowchart LR
 
     Theme[.vitepress/theme] -.enhanceApp.-> Landing
     Config[.vitepress/config.ts] -.sidebar+nav.-> Build
-    Fixtures[gen-fixtures.ts] -.synthetic ~/.claude.-> Shots[public/screenshots]
+    Fixtures[gen-fixtures.ts] -.->|synthetic ~/.claude| Shots[public/screenshots]
 ```
 
 Content flows in one direction. `sync-wiki.ts` reads the wiki, transforms it into `site/docs/`, and VitePress bundles that alongside the hand-authored landing page into a static `dist/` that `deploy-site.yml` uploads to Pages ([site/package.json:L7-L11](https://github.com/yorch/cc-analyzer/blob/51ce1a4/site/package.json#L7-L11), [.github/workflows/deploy-site.yml:L38-L45](https://github.com/yorch/cc-analyzer/blob/51ce1a4/.github/workflows/deploy-site.yml#L38-L45)). The theme layer and the hand-defined sidebar in `config.ts` shape presentation; `gen-fixtures.ts` is an offline aid that produces a synthetic dataset for privacy-safe screenshots and never participates in the build.
