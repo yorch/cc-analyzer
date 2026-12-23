@@ -26,16 +26,18 @@ import {
   type WhatIfSummary,
 } from "../../core/stats.ts";
 import { WHATIF_CAVEAT } from "../../core/stats-types.ts";
+import { useActiveList } from "../activeList.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { CachePreview } from "../components/previews.tsx";
 import { Text } from "../components/Text.tsx";
 import { Lines } from "../components/ui.tsx";
+import { hints, listHints, useHints } from "../hints.ts";
 import { shellBodyWidth } from "../shell/AppShell.tsx";
 import { MasterDetail, masterRowWidth } from "../shell/MasterDetail.tsx";
 import { cells, truncate, truncateLabel, wrapText } from "../text.ts";
 import { gutter, palette, role, selection, VERDICT_COLOR } from "../theme.ts";
 import { type SortField, useSort } from "../useSort.ts";
-import { type FindingsStep, FindingsView } from "./FindingsView.tsx";
+import { FindingsView } from "./FindingsView.tsx";
 
 const PROJECT_SORT: SortField<ProjectCacheRow>[] = [
   { key: "waste", label: "waste", value: (r) => r.waste },
@@ -72,12 +74,11 @@ interface Props {
   onOpenSession: (path: string) => void;
   /** Called on esc from the top-level project list (focus the rail). */
   onBack: () => void;
-  /** Reports what is open, so the App can name the keys that work there. */
-  onLevel?: (level: InsightsLevel) => void;
+  /** Says which keys work now, for the key bar. */
+  onHints?: (hints: string) => void;
+  /** Changes when the indexed rows do: what is on screen is read again. */
+  revision?: string;
 }
-
-/** The hit-list itself, a project's sessions, or a step of the findings. */
-export type InsightsLevel = "projects" | "drilled" | `finding-${FindingsStep}`;
 
 /**
  * Cache-efficiency hit-list: projects ranked by wasted cache-write $,
@@ -85,15 +86,17 @@ export type InsightsLevel = "projects" | "drilled" | `finding-${FindingsStep}`;
  * detail screen) so App only routes to it.
  */
 export function InsightsView(props: Props) {
-  const { db, pricing } = props;
+  const { db, pricing, revision } = props;
   // One assembly at the screen boundary, deferred past first paint: it scans
   // the index and the filesystem inventory, which froze the UI with no frame.
+  // After a reindex the old signals stay on screen until the new ones are there.
   const [signals, setSignals] = useState<ReturnType<typeof assemblePortfolioSignals>>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
   useEffect(() => {
-    setSignals(undefined);
     const timer = setTimeout(() => setSignals(assemblePortfolioSignals(db, pricing)), 0);
     return () => clearTimeout(timer);
-  }, [db, pricing]);
+  }, [db, pricing, revision]);
+  useHints(props.onHints, signals ? undefined : "esc menu · / search");
   // The body registers its own input once loaded; until then esc must still
   // leave the screen (global quit is ctrl-c, which Ink handles itself).
   useInput(
@@ -114,7 +117,7 @@ function InsightsBody({
   isActive,
   onOpenSession,
   onBack,
-  onLevel,
+  onHints,
   signals,
 }: Props & { signals: ReturnType<typeof assemblePortfolioSignals> }) {
   // The portfolio signals carry every number this screen shows (cache summary,
@@ -126,8 +129,10 @@ function InsightsBody({
   // default top slice (limit 50), but this screen filters and sorts
   // client-side, so it needs every cache-active project — a top-N slice would
   // make a low-waste project unreachable by the filter box. Same carve-out
-  // the web /api/insights route makes for the same reason.
-  const projects = useMemo(() => cacheWasteByProject(db, MAX_PROJECT_ROWS), [db]);
+  // the web /api/insights route makes for the same reason. Read again with the
+  // signals, never apart from them, so the header and the list agree.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
+  const projects = useMemo(() => cacheWasteByProject(db, MAX_PROJECT_ROWS), [db, signals]);
   const tax = signals.contextTax;
   const whatIf = signals.whatIf;
   const diagnostics = useMemo(
@@ -135,24 +140,34 @@ function InsightsBody({
     [signals, costBasis],
   );
   const [browsing, setBrowsing] = useState(false);
-  const [findingsStep, setFindingsStep] = useState<FindingsStep>("list");
   const [drilled, setDrilled] = useState<ProjectCacheRow | null>(null);
   const isDrilled = drilled !== null || browsing;
-  const level = browsing ? (`finding-${findingsStep}` as const) : drilled ? "drilled" : "projects";
-  useEffect(() => {
-    onLevel?.(level);
-    return () => onLevel?.("projects");
-  }, [level, onLevel]);
+  const list = useActiveList();
+  useHints(
+    onHints,
+    browsing
+      ? undefined // FindingsView says its own
+      : drilled
+        ? listHints(list, { esc: "back" })
+        : hints(
+            // Last hints go first on a small terminal, and nothing else there says
+            // that the findings exist.
+            diagnostics.length > 0 && "→ findings",
+            projects.length > 0 ? listHints(list, { esc: "menu" }) : "esc menu · / search",
+          ),
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read again with the signals
   const sessions = useMemo(
     () => (drilled ? cacheWasteBySession(db, drilled.projectId) : []),
-    [db, drilled],
+    [db, drilled, signals],
   );
   // Two Claude roots can each hold a project for the same working directory,
   // so the labels would be byte-identical — qualify only the ones that
   // actually collide, same rule ProjectsView applies.
   // `known` = every indexed project: the hit-list and the context-tax rows are
   // capped slices, so a twin in another root may be absent from them.
-  const known = useMemo(() => knownLabelPairs(knownProjectLabels(db)), [db]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read again with the signals
+  const known = useMemo(() => knownLabelPairs(knownProjectLabels(db)), [db, signals]);
   const { label: projectLabel } = useMemo(
     () =>
       labelProjects(
@@ -202,7 +217,12 @@ function InsightsBody({
   const header = (
     <Box flexDirection="column">
       {showFindings && (
-        <FindingLines findings={shownFindings} overflow={overflow} columns={columns} />
+        <FindingLines
+          findings={shownFindings}
+          overflow={overflow}
+          columns={columns}
+          isActive={isActive}
+        />
       )}
       <Text color={role.muted} wrap="truncate-end">
         cache: <Text color={role.body}>{formatUSD(summary.writeCost)}</Text> written ·{" "}
@@ -243,7 +263,7 @@ function InsightsBody({
       pageSize={pageSize}
       isActive={isActive}
       onOpenSession={onOpenSession}
-      onStep={setFindingsStep}
+      onHints={onHints}
       onBack={() => setBrowsing(false)}
     />
   );
@@ -267,6 +287,7 @@ function InsightsBody({
       <Box flexDirection="column" display={isDrilled ? "none" : "flex"}>
         <CacheHitList
           items={projects}
+          itemKey={(r) => r.projectId}
           columns={columns}
           pageSize={listSize}
           isActive={isActive && !isDrilled}
@@ -283,6 +304,7 @@ function InsightsBody({
         <CacheHitList
           key={drilled.projectId}
           items={sessions}
+          itemKey={(s) => s.path}
           columns={columns}
           pageSize={listSize}
           isActive={isActive}
@@ -313,10 +335,12 @@ function FindingLines({
   findings,
   overflow,
   columns,
+  isActive,
 }: {
   findings: PortfolioDiagnostic[];
   overflow: number;
   columns: number;
+  isActive: boolean;
 }) {
   if (findings.length === 0) return null;
   return (
@@ -332,7 +356,7 @@ function FindingLines({
       ))}
       {overflow > 0 && (
         <Text color={role.muted}>
-          {"  "}…{overflow} more · → opens them all
+          {"  "}…{overflow} more{isActive ? " · → opens them all" : ""}
         </Text>
       )}
     </Box>
@@ -396,6 +420,7 @@ function WhatIfLine({ summary, caveatLines }: { summary: WhatIfSummary; caveatLi
 /** Shared ranked-by-waste master list + cache preview, for projects or sessions. */
 function CacheHitList<T extends CacheMetrics>({
   items,
+  itemKey,
   columns,
   pageSize,
   isActive,
@@ -408,6 +433,7 @@ function CacheHitList<T extends CacheMetrics>({
   onBack,
 }: {
   items: T[];
+  itemKey: (item: T) => string;
   columns: number;
   pageSize: number;
   isActive: boolean;
@@ -438,6 +464,7 @@ function CacheHitList<T extends CacheMetrics>({
           onSelect={onOpen}
           onBack={onBack}
           onHighlight={setHighlighted}
+          itemKey={itemKey}
           sortLabel={sort.label}
           onCycleSort={sort.cycle}
           onReverseSort={sort.reverse}

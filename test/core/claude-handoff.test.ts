@@ -280,6 +280,14 @@ describe("runClaudeAnalysis stream parsing", () => {
     expect(events).toEqual([{ type: "error", message: "boom" }]);
   });
 
+  test("a failed run still says what it cost", async () => {
+    const failed = { type: "result", is_error: true, result: "boom", total_cost_usd: 0.05 };
+    const events = await collect(
+      runClaudeAnalysis(opts, { spawn: fakeSpawn([`${JSON.stringify(failed)}\n`]) }),
+    );
+    expect(events as unknown[]).toEqual([{ type: "error", message: "boom", costUsd: 0.05 }]);
+  });
+
   test("reports a non-zero exit with no result as an error, using stderr", async () => {
     const events = (await collect(
       runClaudeAnalysis(opts, { spawn: fakeSpawn([], 1, "not logged in") }),

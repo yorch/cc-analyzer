@@ -170,7 +170,8 @@ export function buildAnalysisPrompt(
 export type AnalysisEvent =
   | { type: "text"; delta: string }
   | { type: "result"; text: string; costUsd?: number; model: string }
-  | { type: "error"; message: string };
+  /** `costUsd`: what the run cost before it failed, when Claude Code said so. */
+  | { type: "error"; message: string; costUsd?: number };
 
 /** The subset of a spawned process this module consumes — injectable for tests. */
 export interface SpawnedProcess {
@@ -424,15 +425,16 @@ export async function* runClaudeAnalysis(
       }
       if (obj.type === "result") {
         sawResult = true;
+        const costUsd = typeof obj.total_cost_usd === "number" ? obj.total_cost_usd : undefined;
         if (obj.is_error === true || typeof obj.result !== "string") {
           const msg =
             typeof obj.result === "string" ? obj.result : (obj.subtype as string) || "run failed";
-          yield { type: "error", message: msg };
+          yield { type: "error", message: msg, costUsd };
         } else {
           yield {
             type: "result",
             text: obj.result,
-            costUsd: typeof obj.total_cost_usd === "number" ? obj.total_cost_usd : undefined,
+            costUsd,
             model: opts.model,
           };
         }

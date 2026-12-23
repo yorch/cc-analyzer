@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { Box, useInput } from "ink";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { type CostBasis, costFramingNote } from "../../core/cost-framing.ts";
 import type { PortfolioDiagnostic } from "../../core/portfolio-diagnostics.ts";
 import { type KnownLabel, labelProjects, projectDisplayName } from "../../core/project-labels.ts";
@@ -17,11 +17,13 @@ import {
   signalDetail,
   signalSummary,
 } from "../../core/session-signals.ts";
+import { useActiveList } from "../activeList.ts";
 import { FilterableList } from "../components/FilterableList.tsx";
 import { SessionPreview } from "../components/previews.tsx";
 import { ScrollView } from "../components/ScrollView.tsx";
 import { Text } from "../components/Text.tsx";
 import { Lines } from "../components/ui.tsx";
+import { hints, listHints, useHints } from "../hints.ts";
 import { shellBodyWidth } from "../shell/AppShell.tsx";
 import { MasterDetail, masterRowWidth, masterWidth } from "../shell/MasterDetail.tsx";
 import { plural, truncate, wrapText } from "../text.ts";
@@ -41,9 +43,6 @@ const MIN_LIST_ROWS = 3;
 /** Filter line, margin and range line of a list, which its `pageSize` leaves out. */
 const LIST_CHROME_ROWS = 3;
 
-/** What fills the screen: the findings, one finding's text, or its sessions. */
-export type FindingsStep = "list" | "text" | "sessions";
-
 interface Props {
   db: Database;
   findings: PortfolioDiagnostic[];
@@ -55,10 +54,12 @@ interface Props {
   pageSize: number;
   isActive: boolean;
   onOpenSession: (path: string) => void;
-  /** Reports the step, whose keys the App labels. */
-  onStep?: (step: FindingsStep) => void;
+  /** Says which keys work now, for the key bar. */
+  onHints?: (hints: string) => void;
   onBack: () => void;
 }
+
+const findingKey = (d: PortfolioDiagnostic): string => `${d.code}:${d.projectId ?? ""}`;
 
 const sessionsTarget = (d: PortfolioDiagnostic): SessionsEvidence | undefined =>
   d.evidenceTargets?.find((t): t is SessionsEvidence => t.kind === "sessions");
@@ -91,13 +92,18 @@ export function FindingsView({
   pageSize,
   isActive,
   onOpenSession,
-  onStep,
+  onHints,
   onBack,
 }: Props) {
   const [highlighted, setHighlighted] = useState<PortfolioDiagnostic | undefined>(findings[0]);
-  const [open, setOpen] = useState<{ finding: PortfolioDiagnostic; step: "text" | "sessions" }>();
-  const step = open?.step ?? "list";
-  useEffect(() => onStep?.(step), [step, onStep]);
+  const [opened, setOpen] = useState<{ finding: PortfolioDiagnostic; step: "text" | "sessions" }>();
+  // A reindex words the findings again. One that no longer holds stays as it was
+  // read, rather than closing under the reader.
+  const open = useMemo(() => {
+    if (!opened) return undefined;
+    const key = findingKey(opened.finding);
+    return { ...opened, finding: findings.find((d) => findingKey(d) === key) ?? opened.finding };
+  }, [opened, findings]);
 
   const width = shellBodyWidth(columns);
   const narrow = layoutMode(columns) === "narrow";
@@ -117,11 +123,13 @@ export function FindingsView({
     [findings, known],
   );
   const target = open && sessionsTarget(open.finding);
+  // `findings` changes identity only when the index is read again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   const report = useMemo(() => {
     if (!target) return undefined;
     const { kind: _kind, signal, ...scope } = target;
     return sessionsBySignal(db, signal, scope);
-  }, [db, target]);
+  }, [db, target, findings]);
 
   const text = (d: PortfolioDiagnostic, at: number): string[] => {
     const section = d.evidenceTargets?.find((t) => t.kind === "section");
@@ -143,6 +151,20 @@ export function FindingsView({
     if (lines.length + next.length <= paneRows) return { lines: [...lines, ...next], cut: false };
     return { lines: [...lines.slice(0, Math.max(0, paneRows - 1)), "… ↵ reads it all"], cut: true };
   };
+  const opens = (d: PortfolioDiagnostic) =>
+    narrow || pane(d).cut || sessionsTarget(d) !== undefined;
+  const [scrolls, setScrolls] = useState(false);
+  const list = useActiveList();
+  useHints(
+    onHints,
+    open?.step === "text"
+      ? hints(scrolls && "↑↓ scroll", report && "↵ sessions", "esc back", "/ search")
+      : listHints(list, {
+          esc: "back",
+          sort: open !== undefined,
+          opens: open !== undefined || (highlighted !== undefined && opens(highlighted)),
+        }),
+  );
   const shown = narrow || !highlighted ? undefined : pane(highlighted);
 
   // Room for the list's own explanation above it, once the heading has its row.
@@ -158,6 +180,7 @@ export function FindingsView({
           master={
             <FilterableList
               items={findings}
+              itemKey={findingKey}
               isActive={isActive && !open}
               pageSize={pageSize}
               filterText={(d) => `${d.title} ${d.projectId ? label(d) : ""} ${d.projectPath ?? ""}`}
@@ -188,6 +211,7 @@ export function FindingsView({
           sessions={report?.sessions}
           rows={paneRows}
           isActive={isActive}
+          onOverflow={setScrolls}
           onOpen={() => setOpen({ ...open, step: "sessions" })}
           onBack={() => setOpen(undefined)}
         />
@@ -220,6 +244,7 @@ function FindingText({
   sessions,
   rows,
   isActive,
+  onOverflow,
   onOpen,
   onBack,
 }: {
@@ -228,6 +253,7 @@ function FindingText({
   sessions: number | undefined;
   rows: number;
   isActive: boolean;
+  onOverflow: (overflows: boolean) => void;
   onOpen: () => void;
   onBack: () => void;
 }) {
@@ -240,7 +266,11 @@ function FindingText({
   );
   return (
     <Box flexDirection="column">
-      <ScrollView height={sessions === undefined ? rows : rows - 1} isActive={isActive}>
+      <ScrollView
+        height={sessions === undefined ? rows : rows - 1}
+        isActive={isActive}
+        onOverflow={onOverflow}
+      >
         <Lines lines={lines} />
       </ScrollView>
       {sessions !== undefined && (
@@ -286,6 +316,7 @@ function EvidenceSessions({
         master={
           <FilterableList
             items={rows}
+            itemKey={(s) => s.path}
             isActive={isActive}
             pageSize={listSize}
             filterText={(s) =>

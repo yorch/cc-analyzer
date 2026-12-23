@@ -154,7 +154,7 @@ test("terminal output carries no control code from a transcript", async () => {
   }
 });
 
-test("text streamed from Claude Code is sanitized too", async () => {
+test("text streamed from Claude Code is sanitized, and a failed run says its cost", async () => {
   const bin = join(tmp, "bin");
   mkdirSync(bin);
   const event = (text: string) =>
@@ -165,6 +165,15 @@ test("text streamed from Claude Code is sanitized too", async () => {
     PATH: `${bin}:${process.env.PATH}`,
   });
   expect(r.stdout.trim()).toBe("before after");
+
+  const failed = { type: "result", is_error: true, result: "out of turns", total_cost_usd: 0.05 };
+  writeFileSync(join(bin, "events"), `${JSON.stringify(failed)}\n`);
+  const f = await run(["analyze", "sess-web", "--with-claude"], {
+    PATH: `${bin}:${process.env.PATH}`,
+  });
+  expect(f.code).toBe(1);
+  expect(f.stderr).toContain("error: out of turns");
+  expect(f.stderr).toContain("$0.05");
 });
 
 describe.skipIf(process.platform === "win32")("a signal during analyze --with-claude", () => {

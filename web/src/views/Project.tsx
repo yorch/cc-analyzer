@@ -13,8 +13,8 @@ import {
   errorText,
   type HotFileRow,
   type IndexedSession,
+  matchesQuery,
   SIGNAL_INFO,
-  searchable,
   type ToolUsageRow,
   type TurnDepthStats,
 } from "../api.ts";
@@ -86,9 +86,9 @@ export function Project({ id }: { id: string }) {
   const project = projects.data?.find((p) => p.projectId === id);
   const name = projectDisplayName(project?.projectPath, id, project?.projectAlias);
   usePageTitle(shortPath(name), tabTitle(view), "Project");
-  const q = searchable(query);
+  const q = query.trim();
   const filtered = q
-    ? allSessions.filter((s) => searchable(`${s.title ?? ""} ${s.sessionId ?? ""}`).includes(q))
+    ? allSessions.filter((s) => matchesQuery(q, `${s.title ?? ""} ${s.sessionId ?? ""}`))
     : allSessions;
   const sort = useSort(filtered, SESSION_SORT, "modified");
   const sessions = sort.sorted;

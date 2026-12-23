@@ -2,6 +2,7 @@ import { projectDisplayName } from "../../../src/core/project-labels.ts";
 import {
   EmptyNotice,
   ErrorNotice,
+  GoneNotice,
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
@@ -18,11 +19,11 @@ import {
   type IdleCacheBucket,
   INDEXED_COST_CAVEAT,
   type IndexedProject,
+  matchesQuery,
   PORTFOLIO_DIAGNOSTIC_CODES,
   type PortfolioDiagnostic,
   type ProjectCacheRow,
   type SessionCacheRow,
-  searchable,
   WHATIF_CAVEAT,
   type WhatIfRepricing,
   whatIfNotes,
@@ -402,7 +403,7 @@ export function InsightsProject({ id }: { id: string }) {
   // Only needed for the ambiguous-id notice's candidate labels below — shared
   // with Project/Session so it's a no-op fetch once either has loaded it.
   const projects = useProjects();
-  const { data, error, errorCause, loading, retry } = useAsync(
+  const { data, error, errorCause, loading, retry, staleCause } = useAsync(
     (signal) => api.insightsSessions(id, signal),
     [id],
   );
@@ -412,10 +413,10 @@ export function InsightsProject({ id }: { id: string }) {
   const project = projects.data?.find((row) => row.projectId === id);
   const name = shortPath(projectDisplayName(project?.projectPath, id, project?.projectAlias));
   usePageTitle(name, "Insights");
-  const q = searchable(query);
+  const q = query.trim();
   const all = data ?? [];
   const filtered = q
-    ? all.filter((s) => searchable(`${s.title ?? ""} ${s.sessionId ?? ""}`).includes(q))
+    ? all.filter((s) => matchesQuery(q, `${s.title ?? ""} ${s.sessionId ?? ""}`))
     : all;
   const sort = useSort(filtered, SESSION_SORT, "waste");
   const rows = sort.sorted;
@@ -453,6 +454,7 @@ export function InsightsProject({ id }: { id: string }) {
           with cache activity, ranked by waste
         </span>
       </header>
+      <GoneNotice what="project" cause={staleCause} />
       <div className="cards compact-cards">
         <div className="card">
           <div className="label">Total Waste</div>

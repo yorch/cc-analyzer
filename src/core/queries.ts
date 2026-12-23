@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import type { IndexedProject, IndexedSession, SessionWithProject } from "./api-types.ts";
 import { ownCompactions } from "./compactions.ts";
 import { type ProjectRefMatch, resolveProjectRef } from "./project-labels.ts";
-import { searchable } from "./terminal-text.ts";
+import { foldText, hasTerms, words } from "./search-words.ts";
 
 /** SQL fragments summing the two token buckets shown next to cost. */
 const IO_TOKENS = "input_tokens + output_tokens";
@@ -67,6 +67,7 @@ const SESSION_COLUMNS = `session_id AS sessionId,
   path,
   title,
   project_path AS projectPath,
+  project_alias AS projectAlias,
   cost_total AS cost,
   cost_estimated AS costEstimated,
   (${IO_TOKENS}) AS ioTokens,
@@ -282,36 +283,54 @@ export function indexRevision(db: Database): string {
 /** Escape LIKE wildcards so user input matches literally (used with ESCAPE '\'). */
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
-/** The SQL half of `searchable()`; LIKE already ignores case. */
-const WITHOUT_JOINERS = (column: string): string =>
-  `replace(replace(${column}, char(8204), ''), char(8205), '')`;
-
-/** Takes the pattern as `?1`; a project is found by its path and by its alias. */
-const SEARCH_WHERE = `(${["title", "session_id", "project_path", "project_alias"]
-  .map((column) => `${WITHOUT_JOINERS(column)} LIKE ?1 ESCAPE '\\'`)
-  .join(" OR ")})`;
-
-/** How many sessions `searchSessions` would match without its limit, so a
- *  capped result list can say so. `exceptPath` leaves one row out. */
-export function countSearchSessions(db: Database, q: string, exceptPath = ""): number {
-  const like = `%${escapeLike(searchable(q))}%`;
-  const row = db
-    .query(`SELECT COUNT(*) AS n FROM sessions WHERE ${SEARCH_WHERE} AND path <> ?2`)
-    .get(like, exceptPath) as { n: number };
-  return row.n;
+export interface SessionSearchOptions {
+  limit?: number;
+  /** Narrows the matches of `q` further; the same rule applies to its words. */
+  narrow?: string;
+  /** Leaves this row out of the matches and the total. */
+  exceptPath?: string;
 }
 
-/** Sessions across all projects matching a query on title / session id / project path or alias. */
-export function searchSessions(db: Database, q: string, limit = 100): SessionWithProject[] {
-  const like = `%${escapeLike(searchable(q))}%`;
+/**
+ * Sessions across all projects that hold every word of `q` somewhere in their
+ * title, session id, project path or project alias, most recent first, and how
+ * many match without the limit. The one rule behind the TUI's `/` and the web
+ * search (see `search-words.ts`).
+ *
+ * Matched here rather than with LIKE: that folds case for ASCII only, so
+ * "übersicht" would miss "Übersicht", and a pasted text of a thousand words
+ * is more expression than SQLite parses.
+ */
+export function searchSessions(
+  db: Database,
+  q: string,
+  { limit = 100, narrow = "", exceptPath }: SessionSearchOptions = {},
+): { sessions: SessionWithProject[]; total: number } {
+  const all = db
+    .query(
+      `SELECT path, project_path, title, session_id, project_alias FROM sessions
+      ORDER BY ${LAST_ACTIVITY_MS} DESC, path`,
+    )
+    .values() as [string, ...(string | null)[]][];
+  // A typed path that has spaces means that path, not its pieces.
+  const isPath = /^(?:[/\\]|[A-Za-z]:[\\/])/.test(q.trim()) && /\s/.test(q.trim());
+  const path = foldText(q.trim());
+  const wanted = isPath && all.some((r) => foldText(r[1] ?? "").includes(path)) ? [path] : words(q);
+  const terms = [...wanted, ...words(narrow)];
+  if (wanted.length === 0) return { sessions: [], total: 0 };
+  const paths: string[] = [];
+  let total = 0;
+  for (const [rowPath, ...fields] of all) {
+    if (rowPath === exceptPath || !hasTerms(fields.join("\n"), terms)) continue;
+    if (total++ < limit) paths.push(rowPath);
+  }
   const rows = db
     .query(
       `SELECT ${SESSION_COLUMNS} FROM sessions
-      WHERE ${SEARCH_WHERE}
-      ORDER BY mtimeMs DESC LIMIT ?2`,
+      WHERE path IN (SELECT value FROM json_each(?)) ORDER BY mtimeMs DESC, path`,
     )
-    .all(like, limit) as RawSessionWithProject[];
-  return rows.map(toSessionWithProject);
+    .all(JSON.stringify(paths)) as RawSessionWithProject[];
+  return { sessions: rows.map(toSessionWithProject), total };
 }
 
 export function isIndexEmpty(db: Database): boolean {

@@ -30,7 +30,7 @@ import type {
   ProjectTrends,
   SessionCacheRow,
 } from "../../src/core/stats-types.ts";
-import { searchable, stripBidi } from "../../src/core/terminal-text.ts";
+import { stripBidi } from "../../src/core/terminal-text.ts";
 import type { TranscriptItem } from "../../src/core/transcript.ts";
 import { ApiError, reachable } from "./api-error.ts";
 import { signalUrl } from "./evidence-link.ts";
@@ -78,6 +78,7 @@ export * from "../../src/core/format-shared.ts";
 export * from "../../src/core/portfolio-diagnostics.ts";
 export type { CostBreakdown, TokenCounts } from "../../src/core/pricing.ts";
 export { ownValue } from "../../src/core/records.ts";
+export { matchesQuery } from "../../src/core/search-words.ts";
 export * from "../../src/core/session-diagnostics.ts";
 // Session-scoped cost insights: the outcome ratios are bun-free and computed
 // client-side off the session payload; the what-if shapes ride on the same
@@ -104,7 +105,6 @@ export * from "../../src/core/stats-types.ts";
 export type { StepKind, TurnStep } from "../../src/core/steps.ts";
 export type { TranscriptItem } from "../../src/core/transcript.ts";
 export { ApiError, errorText } from "./api-error.ts";
-export { searchable };
 
 /** Listing rows as the API sends them: each carries its link-safe `ref`. */
 export type IndexedSession = IndexedSessionRow & { ref?: string };
@@ -126,7 +126,7 @@ export interface SessionSearchResult {
 export type AnalysisEvent =
   | { type: "text"; delta: string }
   | { type: "result"; text: string; costUsd?: number; model: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; costUsd?: number };
 
 /** The session payload: the full analysis plus the insights sibling.
  * `insights` stays optional so a cached/older server response still renders. */

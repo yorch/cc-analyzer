@@ -80,6 +80,7 @@ export interface IndexedSession extends TokenSplit {
 /** A session row that also carries its project path, for cross-project listings. */
 export interface SessionWithProject extends IndexedSession {
   projectPath: string | null;
+  projectAlias?: string | null;
   /** The Claude root its project lives under. Absent for an unindexed session. */
   claudeDir?: string;
 }

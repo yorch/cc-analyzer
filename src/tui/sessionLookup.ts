@@ -3,13 +3,7 @@ import { homedir } from "node:os";
 import { listArchiveRoots } from "../core/archive.ts";
 import { claudeRoots } from "../core/claude-roots.ts";
 import { findSessionById, sessionSourceAt } from "../core/discover.ts";
-import {
-  countSearchSessions,
-  type IndexedSession,
-  indexedSessionById,
-  type SessionWithProject,
-  searchSessions,
-} from "../core/queries.ts";
+import { type IndexedSession, indexedSessionById, searchSessions } from "../core/queries.ts";
 
 export type SessionLookup =
   | { ok: true; session: IndexedSession }
@@ -117,12 +111,13 @@ export async function lookupSession(
 
 export type SessionSearch =
   | Extract<SessionLookup, { ok: true }>
-  | { ok: false; matches: SessionWithProject[]; total: number; query: string }
+  | { ok: false; query: string }
   | { ok: false; message: string };
 
 /**
  * The whole search box: an exact id or path opens directly (`lookupSession`);
- * anything else is looked for in titles, ids, project paths and aliases.
+ * anything else is looked for in titles, ids, project paths and aliases, and
+ * comes back as the `query` to list the matches of.
  */
 export async function findSessions(
   db: Database,
@@ -138,9 +133,7 @@ export async function findSessions(
     const rooted = await lookupSession(db, `/${query}`, deps);
     if (rooted.ok) return rooted;
   }
-  const matches = searchSessions(db, query);
-  if (matches.length > 0)
-    return { ok: false, matches, total: countSearchSessions(db, query), query };
+  if (searchSessions(db, query, { limit: 1 }).total > 0) return { ok: false, query };
   if (file || exact.reason === "unreadable") return exact;
   return { ok: false, message: `No session matches: ${query}` };
 }

@@ -26,6 +26,7 @@ import {
 } from "../charts.ts";
 import { ScrollView } from "../components/ScrollView.tsx";
 import { Text } from "../components/Text.tsx";
+import { hints, useHints } from "../hints.ts";
 import { shellBodyRows } from "../shell/AppShell.tsx";
 import { padCells, truncate } from "../text.ts";
 import { palette, role, selection, tab } from "../theme.ts";
@@ -83,6 +84,10 @@ interface Props {
   rows: number;
   isActive: boolean;
   onBack: () => void;
+  /** Says which keys work now, for the key bar. */
+  onHints?: (hints: string) => void;
+  /** Changes when the indexed rows do: what is on screen is read again. */
+  revision?: string;
 }
 
 const fmt = (metric: BurnMetric | HeatMetric, v: number): string =>
@@ -90,11 +95,17 @@ const fmt = (metric: BurnMetric | HeatMetric, v: number): string =>
 
 /** Trends: a four-panel dashboard of time-series charts (burn, activity
  * heatmap, contribution calendar, and per-model spend). */
-export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
+export function TrendsView({ db, columns, rows, isActive, onBack, onHints, revision }: Props) {
   // Quiet days included, so the density fit below counts what the chart draws.
-  const daily = useMemo(() => fillDailyGaps(spendByDay(db)), [db]);
-  const heat = useMemo(() => activityHeatmap(db), [db]);
-  const modelMix = useMemo(() => modelMixByDay(db), [db]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` says the tables changed
+  const { daily, heat, modelMix } = useMemo(
+    () => ({
+      daily: fillDailyGaps(spendByDay(db)),
+      heat: activityHeatmap(db),
+      modelMix: modelMixByDay(db),
+    }),
+    [db, revision],
+  );
 
   const [panel, setPanel] = useState<Panel>("burn");
   const [burnMetric, setBurnMetric] = useState<BurnMetric>("cost");
@@ -109,6 +120,19 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
   const granularity = granularityOverride ?? fitGranularity(daily.length, burnPlotWidth(columns));
   const [heatMetric, setHeatMetric] = useState<HeatMetric>("sessions");
   const [calMetric, setCalMetric] = useState<HeatMetric>("cost");
+
+  const [scrolls, setScrolls] = useState(false);
+  useHints(
+    onHints,
+    hints(
+      "1-4/tab panel",
+      panel !== "models" && "m metric",
+      panel === "burn" && "g granularity",
+      scrolls && "↑↓ scroll",
+      "esc menu",
+      "/ search",
+    ),
+  );
 
   const PANELS: Panel[] = ["burn", "heatmap", "calendar", "models"];
   useInput(
@@ -150,7 +174,7 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
             {tab(p, p === panel)}
           </Text>
         ))}
-        <Text color={role.muted}> tab · 1/2/3/4 · esc menu</Text>
+        {isActive && <Text color={role.muted}> tab · 1/2/3/4 · esc menu</Text>}
       </Text>
       <Box marginTop={1} flexDirection="column">
         {panel === "burn" ? (
@@ -160,15 +184,26 @@ export function TrendsView({ db, columns, rows, isActive, onBack }: Props) {
             granularity={granularity}
             columns={columns}
             rows={rows}
+            isActive={isActive}
           />
         ) : (
           // The burn chart shrinks to the terminal. These do not (seven weekdays,
           // a caveat that wraps), so a short terminal scrolls them.
-          <ScrollView key={panel} height={shellBodyRows(rows) - 2} isActive={isActive}>
+          <ScrollView
+            key={panel}
+            height={shellBodyRows(rows) - 2}
+            isActive={isActive}
+            onOverflow={setScrolls}
+          >
             {panel === "heatmap" ? (
-              <HeatPanel cells={heat} metric={heatMetric} />
+              <HeatPanel cells={heat} metric={heatMetric} isActive={isActive} />
             ) : panel === "calendar" ? (
-              <CalendarPanel daily={daily} metric={calMetric} columns={columns} />
+              <CalendarPanel
+                daily={daily}
+                metric={calMetric}
+                columns={columns}
+                isActive={isActive}
+              />
             ) : (
               <ModelsPanel mix={modelMix} columns={columns} />
             )}
@@ -262,12 +297,14 @@ function BurnPanel({
   granularity,
   columns,
   rows,
+  isActive,
 }: {
   daily: ReturnType<typeof spendByDay>;
   metric: BurnMetric;
   granularity: Granularity;
   columns: number;
   rows: number;
+  isActive: boolean;
 }) {
   const series = useMemo(() => bucketSeries(daily, granularity), [daily, granularity]);
   const values = series.map((p) => metricValue(p, metric));
@@ -305,7 +342,7 @@ function BurnPanel({
       <Text color={role.muted}>
         burn · <Text color={role.accent}>{metric}</Text> ·{" "}
         <Text color={role.accent}>{granularity}</Text>
-        {"   "}m metric · g granularity
+        {isActive ? "   m metric · g granularity" : ""}
       </Text>
       <Text>
         <Text color={role.cost}>{fmt(metric, total)}</Text>
@@ -347,10 +384,12 @@ function CalendarPanel({
   daily,
   metric,
   columns,
+  isActive,
 }: {
   daily: ReturnType<typeof spendByDay>;
   metric: HeatMetric;
   columns: number;
+  isActive: boolean;
 }) {
   const weeks = Math.max(8, Math.min(52, columns - 8));
   const {
@@ -365,7 +404,8 @@ function CalendarPanel({
   return (
     <Box flexDirection="column">
       <Text color={role.muted}>
-        calendar · <Text color={role.accent}>{metric}</Text> · one column per week{"   "}m metric
+        calendar · <Text color={role.accent}>{metric}</Text> · one column per week
+        {isActive ? "   m metric" : ""}
       </Text>
       <Text color={role.muted}>
         {firstDay} → {lastDay}
@@ -388,9 +428,11 @@ function CalendarPanel({
 function HeatPanel({
   cells,
   metric,
+  isActive,
 }: {
   cells: ReturnType<typeof activityHeatmap>;
   metric: HeatMetric;
+  isActive: boolean;
 }) {
   const { rows: grid, max } = useMemo(() => heatGrid(cells, metric), [cells, metric]);
   if (cells.length === 0) {
@@ -399,7 +441,8 @@ function HeatPanel({
   return (
     <Box flexDirection="column">
       <Text color={role.muted}>
-        heatmap · <Text color={role.accent}>{metric}</Text> · local time{"   "}m metric
+        heatmap · <Text color={role.accent}>{metric}</Text> · local time
+        {isActive ? "   m metric" : ""}
       </Text>
       <Text color={role.muted}>{HEATMAP_HOUR_AXIS}</Text>
       {grid.map((line, i) => (
