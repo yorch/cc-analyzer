@@ -100,11 +100,13 @@ export const STEP_COLOR: Record<StepKind, string> = {
   tool: palette.ink3,
 };
 
-/** Cache-efficiency verdict → color: green ok / amber marginal / red leaky. */
+/** Cache-efficiency verdict → color: green ok / amber marginal / red leaky,
+ *  muted where there is too little to judge. */
 export const VERDICT_COLOR: Record<CacheVerdict, string> = {
   efficient: palette.green,
   ok: palette.amberDim,
   leaky: palette.red,
+  unrated: palette.ink3,
 };
 
 export const KIND_COLOR: Record<TranscriptKind, string> = {

@@ -230,7 +230,7 @@ function ModelsPanel({ mix, columns }: { mix: ModelDayRow[]; columns: number }) 
   return (
     <Box flexDirection="column">
       <Text color={role.muted}>
-        models · <Text color={role.accent}>weekly spend</Text> per model, ranked by total
+        models · <Text color={role.accent}>weekly cost</Text> per model, ranked by total
       </Text>
       {span && (
         <Text color={role.muted}>
