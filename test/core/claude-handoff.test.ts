@@ -326,10 +326,23 @@ describe("DEFAULT_ANALYSIS_MODEL", () => {
 describe.skipIf(process.platform === "win32")("a signal that ends cc-analyzer", () => {
   const source = `${import.meta.dir}/../../src/core/claude-handoff.ts`;
 
+  interface Run {
+    /** Code of the process around the run. */
+    before?: string;
+    after?: string;
+    /** What the stub does after it wrote its pid. */
+    claude?: string;
+    /** Shell put in front of the process, as `nohup` is. */
+    shell?: string;
+  }
+
   /** A process running an analysis against a stub `claude` that never answers. */
-  async function startRun(dir: string, extra = "") {
+  async function startRun(
+    dir: string,
+    { before = "", after = "", claude = "exec sleep 60", shell = "" }: Run = {},
+  ) {
     const stub = join(dir, "claude");
-    await Bun.write(stub, `#!/bin/sh\necho $$ > "${dir}/pid"\nexec sleep 60\n`);
+    await Bun.write(stub, `#!/bin/sh\necho $$ > "${dir}/pid"\n${claude}\n`);
     chmodSync(stub, 0o755);
     const opts = {
       claudeBin: stub,
@@ -339,12 +352,19 @@ describe.skipIf(process.platform === "win32")("a signal that ends cc-analyzer", 
     };
     await Bun.write(
       join(dir, "run.ts"),
-      `import { runClaudeAnalysis } from ${JSON.stringify(source)};
-${extra}
-for await (const _ of runClaudeAnalysis(${JSON.stringify(opts)})) {}
-console.log("after the run");`,
+      `import { existsSync } from "node:fs";
+import { runClaudeAnalysis, stopClaudeRuns } from ${JSON.stringify(source)};
+const abort = new AbortController();
+const file = async (name) => { while (!existsSync(${JSON.stringify(dir)} + "/" + name)) await Bun.sleep(10); };
+${before}
+for await (const _ of runClaudeAnalysis({ ...${JSON.stringify(opts)}, signal: abort.signal })) {}
+console.log("after the run");
+${after}`,
     );
-    const proc = Bun.spawn([process.execPath, join(dir, "run.ts")], { stdout: "pipe" });
+    const proc = Bun.spawn(
+      ["/bin/sh", "-c", `${shell}\nexec "$@"`, "sh", process.execPath, join(dir, "run.ts")],
+      { stdout: "pipe", cwd: dir },
+    );
     const pid = () => (existsSync(join(dir, "pid")) ? readFileSync(join(dir, "pid"), "utf8") : "");
     while (!pid().trim()) await Bun.sleep(20);
     return { proc, child: Number(pid()) };
@@ -373,7 +393,7 @@ console.log("after the run");`,
     }
   }
 
-  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) {
+  for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"] as const) {
     test(`${signal} stops the claude it started and still ends the process`, () =>
       inTempDir(async (dir) => {
         const { proc, child } = await startRun(dir);
@@ -386,10 +406,99 @@ console.log("after the run");`,
 
   test("another handler of the signal still decides how the process ends", () =>
     inTempDir(async (dir) => {
-      const { proc, child } = await startRun(dir, 'process.on("SIGTERM", () => {});');
+      const { proc, child } = await startRun(dir, { before: 'process.on("SIGTERM", () => {});' });
       proc.kill("SIGTERM");
       expect(await proc.exited).toBe(0);
       expect(await new Response(proc.stdout).text()).toContain("after the run");
       expect(await ends(child)).toBe(true);
     }));
+
+  // `nohup cc-analyzer serve` has to outlive its terminal, whether it ran Claude or not.
+  for (const signal of ["SIGHUP", "SIGINT", "SIGQUIT"] as const) {
+    test(`${signal} stays ignored during and after a run when it was ignored at the start`, () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir, {
+          shell: `trap '' ${signal.slice(3)}`,
+          claude: `while [ ! -e "${dir}/finish" ]; do sleep 0.02; done`,
+          after: 'await Bun.write("ran", ""); await file("quit"); console.log("alive");',
+        });
+        proc.kill(signal);
+        await Bun.sleep(100);
+        expect(() => process.kill(child, 0)).not.toThrow();
+        await Bun.write(join(dir, "finish"), "");
+        while (proc.exitCode === null && !existsSync(join(dir, "ran"))) await Bun.sleep(10);
+        proc.kill(signal);
+        await Bun.sleep(100);
+        await Bun.write(join(dir, "quit"), "");
+        expect(await proc.exited).toBe(0);
+        expect(await new Response(proc.stdout).text()).toContain("alive");
+      }));
+  }
+
+  // The grandchild keeps the pipe open after the child is killed.
+  const stubborn = "trap '' TERM\nsleep 8 &\nwhile :; do sleep 0.1; done";
+
+  test(
+    "a claude that ignores the request to end is killed",
+    () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir, { claude: stubborn });
+        proc.kill("SIGTERM");
+        await proc.exited;
+        expect(proc.signalCode).toBe("SIGTERM");
+        expect(await ends(child)).toBe(true);
+      }),
+    15_000,
+  );
+
+  test(
+    "a second signal does not wait for it",
+    () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir, { claude: stubborn });
+        const start = performance.now();
+        proc.kill("SIGTERM");
+        await Bun.sleep(100);
+        proc.kill("SIGTERM");
+        await proc.exited;
+        expect(performance.now() - start).toBeLessThan(2500);
+        expect(await ends(child)).toBe(true);
+      }),
+    15_000,
+  );
+
+  test(
+    "a cancelled run ends although claude ignores it",
+    () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir, {
+          claude: stubborn,
+          before: 'void file("pid").then(() => setTimeout(() => abort.abort(), 200));',
+        });
+        const start = performance.now();
+        expect(await proc.exited).toBe(0);
+        expect(performance.now() - start).toBeLessThan(6000);
+        expect(await ends(child)).toBe(true);
+      }),
+    15_000,
+  );
+
+  test(
+    "leaving cc-analyzer waits until it is gone",
+    () =>
+      inTempDir(async (dir) => {
+        const { proc, child } = await startRun(dir, {
+          claude: stubborn,
+          before: `void file("pid").then(async () => {
+  await Bun.sleep(200);
+  abort.abort();
+  await stopClaudeRuns();
+  process.exit(7);
+});`,
+        });
+        expect(await proc.exited).toBe(7);
+        expect(() => process.kill(child, 0)).toThrow();
+      }),
+    15_000,
+  );
 });

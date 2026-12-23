@@ -1310,8 +1310,12 @@ because the web route accepts it from the client; it must also not start with `-
 The child never outlives its consumer: `SpawnedProcess.kill` plus
 `RunAnalysisOptions.signal` terminate it on abort, client disconnect, or early
 stop of the iterator, and the CLI/TUI abort on SIGINT / Esc / quit. SIGTERM, SIGHUP (a
-closed terminal) and SIGINT reach only cc-analyzer itself, so the default spawner listens while a
-run is going on, kills the child, and raises the signal again for whoever ends the process.
+closed terminal), SIGQUIT and SIGINT can reach cc-analyzer alone, so the default spawner listens
+while a run is going on, stops the child, and raises the signal again for whoever ends the process.
+A child that ignores SIGTERM is killed after `STOP_GRACE_MS`; `stopClaudeRuns()` waits for that
+before `process.exit()`. Take the signals to listen for from `endingSignals()` (`ending-signals.ts`),
+never a literal: it leaves out what was ignored at startup (`nohup`, a script's `&`), because
+adding a listener loses the ignore even once it is removed.
 On the web the run belongs to the session page (`useClaudeRun`), not to its
 Claude tab: it survives tab switches, and Stop or leaving the page aborts it. The TUI's run belongs to the session screen the same way: it goes on behind the other tabs, and esc on its tab, leaving the session or quitting aborts it.
 The default model is

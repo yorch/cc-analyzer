@@ -28,6 +28,7 @@ import {
   isValidModel,
   resolveClaudeBinary,
   runClaudeAnalysis,
+  stopClaudeRuns,
 } from "../core/claude-handoff.ts";
 import {
   type ClaudeRootSource,
@@ -65,6 +66,7 @@ import {
   sessionSourceAt,
   sessionTree,
 } from "../core/discover.ts";
+import { type EndingSignal, endingSignals, signalExitCode } from "../core/ending-signals.ts";
 import {
   exportBundle,
   exportName,
@@ -1118,17 +1120,12 @@ async function cmdAnalyzeWithClaude(
   let errored = false;
   // Ctrl-C, SIGTERM or a closed terminal cancels the run and says so.
   const abort = new AbortController();
-  let interrupted: NodeJS.Signals | undefined;
+  let interrupted: EndingSignal | undefined;
   const onSignal = (sig: NodeJS.Signals) => {
-    interrupted = sig;
+    interrupted = sig as EndingSignal;
     abort.abort();
   };
-  const onInt = () => onSignal("SIGINT");
-  const onTerm = () => onSignal("SIGTERM");
-  const onHup = () => onSignal("SIGHUP");
-  process.on("SIGINT", onInt);
-  process.on("SIGTERM", onTerm);
-  process.on("SIGHUP", onHup);
+  for (const s of endingSignals()) process.on(s, onSignal);
   try {
     for await (const event of runClaudeAnalysis({
       claudeBin,
@@ -1152,14 +1149,14 @@ async function cmdAnalyzeWithClaude(
       }
     }
   } finally {
-    process.off("SIGINT", onInt);
-    process.off("SIGTERM", onTerm);
-    process.off("SIGHUP", onHup);
+    // Kept when interrupted: the handoff raises the signal again once the child is
+    // gone, and that must not cut off the message and the exit code below.
+    if (!interrupted) for (const s of endingSignals()) process.off(s, onSignal);
   }
   process.stdout.write("\n");
   if (interrupted) {
     process.stderr.write("Interrupted; the Claude run was cancelled.\n");
-    return interrupted === "SIGINT" ? 130 : interrupted === "SIGTERM" ? 143 : 129;
+    return signalExitCode(interrupted);
   }
   if (cost !== undefined) process.stderr.write(`\nRun cost: ${formatUSD(cost)}\n`);
   return errored ? 1 : 0;
@@ -2185,4 +2182,6 @@ async function main(): Promise<number> {
   return code;
 }
 
-process.exit(await main());
+const exitCode = await main();
+await stopClaudeRuns(); // quitting the TUI cancels one without waiting for it
+process.exit(exitCode);
