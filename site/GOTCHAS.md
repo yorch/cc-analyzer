@@ -39,8 +39,10 @@ initial application graph.
 `LazyMermaid.vue` dynamically imports `mermaid` only after a diagram mounts,
 selects an explicit high-contrast dark or light palette itself, and rerenders
 when the theme changes. Both flowchart and sequence-diagram colors are set at
-render time; the CSS rules are a defensive layer for renderer-specific SVG
-shapes, not the primary source of contrast. The global `darkreader-lock` meta
+render time, not by CSS. The frame around a diagram is `.cc-mermaid`, never
+`.mermaid`: Mermaid 13 puts that class on its own SVG, which would get a second
+frame. A diagram fills the frame but shrinks to no less than 80% of its natural
+width, and scrolls sideways beyond that. The global `darkreader-lock` meta
 tag prevents color-rewriting extensions from independently changing SVG fills
 and labels after Mermaid renders them.
 The large Mermaid chunks remain asynchronous:

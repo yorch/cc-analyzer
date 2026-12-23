@@ -4,6 +4,7 @@ import { onMounted, onUnmounted, ref } from "vue";
 const props = defineProps<{ id: string; graph: string }>();
 
 const svg = ref("");
+const naturalWidth = ref("0px");
 let observer: MutationObserver | undefined;
 let renderNumber = 0;
 
@@ -82,6 +83,9 @@ async function renderChart() {
     `${props.id}-${renderNumber++}`,
     decodeURIComponent(props.graph),
   );
+  // The stylesheet needs it to keep the text of a wide diagram readable.
+  const width = /viewBox="\S+ \S+ ([\d.]+)/.exec(result.svg)?.[1];
+  naturalWidth.value = `${width ?? 0}px`;
   svg.value = result.svg;
 }
 
@@ -100,7 +104,9 @@ onUnmounted(() => observer?.disconnect());
 
 <template>
   <div
-    class="mermaid"
+    class="cc-mermaid"
+    :style="{ '--diagram-width': naturalWidth }"
+    tabindex="0"
     role="img"
     aria-label="Architecture diagram"
     :aria-busy="svg ? 'false' : 'true'"
