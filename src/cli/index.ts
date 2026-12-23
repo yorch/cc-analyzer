@@ -118,6 +118,7 @@ import {
   sessionExportFilename,
 } from "../core/session-export.ts";
 import {
+  evidenceText,
   inspectSessionHealth,
   type SessionHealthFinding,
   type SessionHealthReport,
@@ -1347,7 +1348,7 @@ function renderHealthReport(ref: string, report: SessionHealthReport): string {
     lines.push("");
     for (const finding of report.findings) {
       lines.push(`${finding.severity === "error" ? "✗" : "!"} ${finding.title}`);
-      lines.push(`  ${finding.evidence}`);
+      lines.push(`  ${evidenceText(finding)}`);
       if (finding.lines) {
         const total = finding.code === "schema-drift" ? report.unknownEvents : report.parseErrors;
         lines.push(`  ${lineList(finding.lines, total)}`);

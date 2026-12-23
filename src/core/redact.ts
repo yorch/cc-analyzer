@@ -155,6 +155,7 @@ const PREFIXES = {
   tools: "tool-",
   models: "model-",
   files: "file-",
+  transcripts: "subagent-",
   // Names a sentence uses.
   projects: "Project ",
   roots: "Root ",
@@ -184,6 +185,7 @@ function emptyNames(models: ModelNames = modelNames()): Names {
     agents: new Map(),
     tools: new Map(),
     files: new Map(),
+    transcripts: new Map(),
     projects: new Map(),
     roots: new Map(),
     ...models,
@@ -255,6 +257,14 @@ const SESSION_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ["permissionMode", oneOf(KNOWN_PERMISSION_MODES)],
 ]);
 
+/** Strings of a health report. Its sentences are ours (`SessionHealthFinding`). */
+const HEALTH_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  ...["status", "code", "severity", "title", "evidence", "action"].map(
+    (key) => [key, keep] as const,
+  ),
+  ["file", (v, names) => alias(names, "transcripts", v)],
+]);
+
 /** Records whose keys are names or enum values, by the record's key. */
 const RECORD_RULES: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ["models", redactModel],
@@ -310,6 +320,7 @@ function namesOf(analysis: SessionAnalysis, models: ModelNames): Names {
 export interface SessionParts {
   analysis: SessionAnalysis;
   whatIf?: WhatIfRepricing;
+  health?: SessionHealthReport;
   transcript?: readonly TranscriptItem[];
 }
 
@@ -323,7 +334,11 @@ export function redactSession<T extends SessionParts>(
   parts: T,
   models: ModelNames = modelNames(),
 ): T {
-  return scrub(parts, "", namesOf(parts.analysis, models)) as T;
+  const { health, ...rest } = parts;
+  const names = namesOf(parts.analysis, models);
+  const out = scrub(rest, "", names) as T;
+  if (health) out.health = scrub(health, "", names, HEALTH_RULES) as SessionHealthReport;
+  return out;
 }
 
 /** `redactSession` for the analysis alone. */
@@ -469,6 +484,7 @@ export function buildSessionJsonPayload(
   const parts: SessionParts = {
     analysis,
     whatIf: opts.whatIf,
+    health: opts.health,
     ...(opts.includeTranscript && opts.transcript
       ? { transcript: capTranscript(opts.transcript) }
       : {}),
@@ -477,7 +493,7 @@ export function buildSessionJsonPayload(
   const payload: Record<string, unknown> = {
     ...shown.analysis,
     parseErrors: opts.parseErrors ?? 0,
-    health: opts.health,
+    health: shown.health,
     whatIf: shown.whatIf,
     rank: opts.rank,
     costBasis: opts.costBasis,

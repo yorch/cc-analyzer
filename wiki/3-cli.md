@@ -95,7 +95,7 @@ session and event identity, local parent/leaf continuity, tool-call/result pairi
 unanswered human prompts, and sessions ending after Claude Code's machine-written
 interruption marker. Each includes observed evidence and a next action; findings about
 unreadable or unfamiliar records also list their line numbers (`lines` in `--json`, the
-first 100), with the file name for a subagent's transcript. The command
+first 100), with the file name for a subagent's transcript (`subagent-1` in a redacted export). The command
 never repairs or rewrites the source.
 
 Human and `--json` output are both scriptable: exit code `0` means healthy, `1`

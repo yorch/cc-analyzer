@@ -1141,7 +1141,9 @@ possible.
 `redactSession()` is an **allowlist** deep walk (numbers/booleans/structure
 survive; a string or a record key survives only if a rule for its key passes its
 *value*; command-text records are emptied), so a string field added to
-`SessionAnalysis` later is redacted by default. Names people chose are numbered,
+`SessionAnalysis` later is redacted by default. The health report takes the same walk with
+`HEALTH_RULES`: its sentences are kept, so they may hold counts but never a name, which goes in a
+field of its own (`sessionIds`, `lines[].file`). Names people chose are numbered,
 1:1, so no row merges: `toolName()` keeps only `BUILTIN_TOOLS` (add new Claude Code
 tools there) and hides both halves of an MCP name; `redactModel()` keeps only
 `isPublicModel()` ids (a strict published-Claude pattern, or a key of the pricing
