@@ -389,7 +389,8 @@ only — it never `--resume`s the reviewed session. Because this starts a normal
 Claude Code process, session content may be sent to the model provider and your
 normal hooks/configuration may run. It uses your normal Claude Code login (no API
 key needed), and each run is a real, billable Claude Code session, so it only
-starts when you ask. Default model is `sonnet`; override per run, or set a default with
+starts when you ask. Ending cc-analyzer (Ctrl-C, `kill`, closing the terminal) also
+ends the run; started with `nohup`, cc-analyzer ignores the closed terminal. Default model is `sonnet`; override per run, or set a default with
 `cc-analyzer analyze … --model` / the web picker. Requires the `claude` CLI on
 your `PATH`.
 

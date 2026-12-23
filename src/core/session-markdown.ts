@@ -43,7 +43,7 @@ import {
   TRANSCRIPT_MAX_ITEMS,
 } from "./redact.ts";
 import { buildSessionDiagnostics } from "./session-diagnostics.ts";
-import type { SessionHealthReport } from "./session-health.ts";
+import { evidenceText, type SessionHealthReport } from "./session-health.ts";
 import {
   OUTCOME_CAVEAT,
   outcomeRows,
@@ -123,15 +123,17 @@ export function buildSessionMarkdown(
   const redact = opts.redact === true;
   // Redaction happens once, up front, through the shared allowlist redactor:
   // everything below reads the redacted copy, so a field a renderer forgets to
-  // guard cannot leak. Only the diagnostics are computed from `original`
+  // guard cannot leak. Only the session diagnostics are computed from `original`
   // (their thresholds read real values) and then have their evidence replaced.
   const items = opts.transcript ?? [];
   const parts = {
     analysis: original,
     whatIf: opts.whatIf,
+    health: opts.health,
     transcript: opts.includeTranscript ? items.slice(0, TRANSCRIPT_MAX_ITEMS) : [],
   };
-  const { analysis: a, whatIf, transcript } = redact ? redactSession(parts, opts.models) : parts;
+  const shown = redact ? redactSession(parts, opts.models) : parts;
+  const { analysis: a, whatIf, transcript } = shown;
   const costBasis = opts.costBasis ?? "api";
   const framing = costFramingNote(costBasis);
 
@@ -237,8 +239,8 @@ export function buildSessionMarkdown(
   out.push("");
 
   // Health
-  if (opts.health) {
-    const h = opts.health;
+  if (shown.health) {
+    const h = shown.health;
     const symbol = h.status === "healthy" ? "✓" : h.status === "damaged" ? "✗" : "!";
     out.push("## Health");
     out.push("");
@@ -251,7 +253,7 @@ export function buildSessionMarkdown(
     } else {
       for (const f of h.findings) {
         out.push(
-          `- **${f.severity === "error" ? "✗" : "!"} ${mdProse(f.title)}** — ${mdText(f.evidence)}`,
+          `- **${f.severity === "error" ? "✗" : "!"} ${mdProse(f.title)}** — ${mdText(evidenceText(f))}`,
         );
         out.push(`  - Next: ${mdProse(f.action)}`);
       }

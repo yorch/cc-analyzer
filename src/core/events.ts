@@ -399,16 +399,26 @@ export function promptTitle(e: UserEvent): string | undefined {
   return shortTitle(texts.join(" ")) || undefined;
 }
 
+const titleCharacters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /** One clean line of at most `PROMPT_TITLE_CHARS`, cut at a word when it can be. */
 function shortTitle(text: string): string {
   const line = singleLine(text.trimStart().slice(0, PROMPT_TITLE_WINDOW))
     // Invisible formatting (direction overrides, zero-width) has no place in a name.
-    .replace(/[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "")
+    // Not the two joiners (200C, 200D): they hold emoji and Persian or Indic words
+    // together. At either end they join nothing.
+    .replace(/[\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "")
     .replace(/\s+/g, " ")
-    .trim();
-  const chars = [...line];
-  if (chars.length <= PROMPT_TITLE_CHARS) return line.toWellFormed();
-  const cut = chars.slice(0, PROMPT_TITLE_CHARS - 1).join("");
+    .replace(/^[ \u200c\u200d]+|[ \u200c\u200d]+$/g, "");
+  if ([...line].length <= PROMPT_TITLE_CHARS) return line.toWellFormed();
+  let cut = "";
+  let length = 0;
+  // By what a reader sees as one character, so a joined emoji is kept or dropped whole.
+  for (const { segment } of titleCharacters.segment(line)) {
+    length += [...segment].length;
+    if (length >= PROMPT_TITLE_CHARS) break;
+    cut += segment;
+  }
   const space = cut.lastIndexOf(" ");
   return `${(space > PROMPT_TITLE_CHARS / 2 ? cut.slice(0, space) : cut).toWellFormed()}…`;
 }

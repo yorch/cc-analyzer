@@ -132,7 +132,7 @@ export interface AnalyticsResponse extends AnalyticsRollup {
 /** `/api/live`: what an open page compares to notice that the index or the cost
  *  basis changed. Cheap enough to ask for every few seconds. */
 export interface LiveResponse {
-  /** Changes whenever an indexed row does. */
+  /** Changes whenever an indexed row or the price list does. */
   revision: string;
   lastRefreshedAt: string | null;
   costBasis: CostBasis;

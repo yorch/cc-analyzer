@@ -2,6 +2,7 @@ import { labelProjects, projectDisplayName } from "../../../src/core/project-lab
 import {
   EmptyNotice,
   ErrorNotice,
+  GoneNotice,
   LoadingNotice,
   ProjectFetchErrorNotice,
 } from "../AsyncNotice.tsx";
@@ -12,6 +13,7 @@ import {
   errorText,
   type HotFileRow,
   type IndexedSession,
+  matchesQuery,
   SIGNAL_INFO,
   type ToolUsageRow,
   type TurnDepthStats,
@@ -69,7 +71,7 @@ export function Project({ id }: { id: string }) {
   const projects = useProjects();
   // Three independent fetches: the sessions list gates the page, while the
   // (slower) trends and hot-file queries fill their own panels when they land.
-  const { data, error, errorCause, loading, retry } = useAsync(
+  const { data, error, errorCause, staleCause, loading, retry } = useAsync(
     (signal) => api.sessions(id, signal),
     [id],
   );
@@ -84,9 +86,9 @@ export function Project({ id }: { id: string }) {
   const project = projects.data?.find((p) => p.projectId === id);
   const name = projectDisplayName(project?.projectPath, id, project?.projectAlias);
   usePageTitle(shortPath(name), tabTitle(view), "Project");
-  const q = query.toLowerCase();
+  const q = query.trim();
   const filtered = q
-    ? allSessions.filter((s) => `${s.title ?? ""} ${s.sessionId ?? ""}`.toLowerCase().includes(q))
+    ? allSessions.filter((s) => matchesQuery(q, `${s.title ?? ""} ${s.sessionId ?? ""}`))
     : allSessions;
   const sort = useSort(filtered, SESSION_SORT, "modified");
   const sessions = sort.sorted;
@@ -150,6 +152,7 @@ export function Project({ id }: { id: string }) {
         </span>
         <ExportMenu projectId={id} />
       </header>
+      <GoneNotice what="project" cause={staleCause} />
 
       <ViewTabs
         id="project"

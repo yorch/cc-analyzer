@@ -1766,6 +1766,10 @@ html:has(.view-nav) {
   background: var(--panel);
 }
 
+.summary-note {
+  margin: 12px 0 0;
+}
+
 /* A name and its value: both wrap, so a phone needs no sideways scrolling. */
 .kv-key,
 .kv-key + td {
@@ -1826,7 +1830,8 @@ html:has(.view-nav) {
 .diagnostic p + p {
   margin-top: 5px;
 }
-.summary-group:last-child {
+/* A box without a neighbour takes the whole row. */
+.summary-group:last-child:nth-child(odd) {
   grid-column: 1 / -1;
 }
 .analysis-intro {
@@ -1919,7 +1924,7 @@ html:has(.view-nav) {
   .summary-grid {
     grid-template-columns: 1fr;
   }
-  .summary-group:last-child {
+  .summary-group:last-child:nth-child(odd) {
     grid-column: auto;
   }
   .view-nav,

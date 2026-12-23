@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { SessionAnalysis } from "./analyze.ts";
+import { endingSignals } from "./ending-signals.ts";
 import { formatCount, formatUSD, pct } from "./format-shared.ts";
 import { cacheTokens, ioTokens } from "./pricing.ts";
 import type { WhatIfRepricing } from "./stats-types.ts";
@@ -183,31 +184,65 @@ export interface SpawnedProcess {
 
 export type Spawner = (cmd: string[], cwd: string) => SpawnedProcess;
 
+/** How long a child may take to end when asked, before it is killed. Shorter than
+ *  what service managers and `docker stop` give cc-analyzer itself. */
+const STOP_GRACE_MS = 3000;
+
+interface Child {
+  kill(signal?: NodeJS.Signals): void;
+  exited: Promise<number>;
+}
+
 /** The children of runs in progress, for `stopWithUs`. */
-const running = new Set<{ kill(): void }>();
-const FATAL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const running = new Set<Child>();
+/** Set while `stopWithUs` waits for them. */
+let ending = false;
+
+/** Ask a child to end, and kill it when it does not. */
+function stop(child: Child): void {
+  child.kill();
+  const timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+  const done = () => clearTimeout(timer);
+  void child.exited.then(done, done);
+}
+
+/** Stop every run and wait until each is gone. For just before `process.exit()`,
+ *  which would leave a child that was only asked to end, and does not. */
+export async function stopClaudeRuns(): Promise<void> {
+  for (const child of running) stop(child);
+  // A run that starts while `stopWithUs` waits is stopped by `track`.
+  while (running.size > 0) await Promise.allSettled([...running].map((c) => c.exited));
+}
 
 /**
  * A signal that ends this process ends its Claude runs: they cost money and have
  * nobody left to read them. A closed terminal or `kill` reaches only this process,
- * and a signal nothing listens for runs no cleanup at all. After the children are
- * stopped the signal is raised again without this listener, so whoever else
+ * and a signal nothing listens for runs no cleanup at all. Once the children are
+ * gone the signal is raised again without this listener, so whoever else
  * handles it (the CLI, Ink restoring the terminal) or the default action decides
- * how the process exits.
+ * how the process exits. A second signal does not wait for them.
  */
 function stopWithUs(signal: NodeJS.Signals): void {
-  for (const child of running) child.kill();
-  running.clear();
-  for (const s of FATAL_SIGNALS) process.off(s, stopWithUs);
-  process.kill(process.pid, signal);
+  if (ending) {
+    for (const child of running) child.kill("SIGKILL");
+    return;
+  }
+  ending = true;
+  void (async () => {
+    await stopClaudeRuns();
+    for (const s of endingSignals()) process.off(s, stopWithUs);
+    ending = false;
+    process.kill(process.pid, signal);
+  })();
 }
 
-function track(child: { kill(): void; exited: Promise<number> }): void {
-  if (running.size === 0) for (const s of FATAL_SIGNALS) process.on(s, stopWithUs);
+function track(child: Child): void {
+  if (running.size === 0 && !ending) for (const s of endingSignals()) process.on(s, stopWithUs);
   running.add(child);
+  if (ending) stop(child);
   const done = () => {
-    if (running.delete(child) && running.size === 0) {
-      for (const s of FATAL_SIGNALS) process.off(s, stopWithUs);
+    if (running.delete(child) && running.size === 0 && !ending) {
+      for (const s of endingSignals()) process.off(s, stopWithUs);
     }
   };
   void child.exited.then(done, done);
@@ -220,13 +255,7 @@ const defaultSpawner: Spawner = (cmd, cwd) => {
     stdout: child.stdout,
     stderr: child.stderr,
     exited: child.exited,
-    kill: () => {
-      try {
-        child.kill();
-      } catch {
-        // already gone
-      }
-    },
+    kill: () => stop(child),
   };
 };
 
@@ -278,8 +307,13 @@ export function analysisArgv(opts: RunAnalysisOptions): string[] {
   ];
 }
 
-async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+/** The lines of `stream`, until it closes or `ended` resolves. */
+async function* readLines(
+  stream: ReadableStream<Uint8Array>,
+  ended: Promise<void>,
+): AsyncGenerator<string> {
   const reader = stream.getReader();
+  void ended.then(() => reader.cancel().catch(() => {}));
   const decoder = new TextDecoder();
   let buf = "";
   try {
@@ -324,11 +358,21 @@ export async function* runClaudeAnalysis(
       exited = true;
     },
   );
-  const onAbort = () => proc.kill?.();
+  // A cancelled run is over when the child is: something it started can still
+  // hold the pipe open.
+  const cancelled = Promise.withResolvers<void>();
+  const onAbort = () => {
+    proc.kill?.();
+    const done = () => {
+      cancelled.resolve();
+      void proc.stderr?.cancel().catch(() => {});
+    };
+    void proc.exited.then(done, done);
+  };
   if (opts.signal?.aborted) onAbort();
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    for await (const line of readLines(proc.stdout)) {
+    for await (const line of readLines(proc.stdout, cancelled.promise)) {
       const trimmed = line.trim();
       if (trimmed.length === 0) continue;
       let obj: Record<string, unknown>;
@@ -373,7 +417,7 @@ export async function* runClaudeAnalysis(
   const code = await proc.exited;
   if (!sawResult) {
     let stderr = "";
-    if (proc.stderr) {
+    if (proc.stderr && !opts.signal?.aborted) {
       try {
         stderr = await new Response(proc.stderr).text();
       } catch {

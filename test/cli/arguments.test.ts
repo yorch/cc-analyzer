@@ -59,8 +59,15 @@ beforeAll(async () => {
 
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-async function run(args: string[], env: Record<string, string> = {}) {
-  const proc = Bun.spawn([process.execPath, cliPath, ...args], {
+async function run(
+  args: string[],
+  env: Record<string, string> = {},
+  /** Shell put in front of the process, and what to do while it runs. */
+  opts: { shell?: string; started?: (proc: Bun.Subprocess) => Promise<void> } = {},
+) {
+  const argv = [process.execPath, cliPath, ...args];
+  const wrapped = opts.shell ? ["/bin/sh", "-c", `${opts.shell}\nexec "$@"`, "sh", ...argv] : argv;
+  const proc = Bun.spawn(wrapped, {
     cwd: work,
     env: {
       ...process.env,
@@ -78,6 +85,7 @@ async function run(args: string[], env: Record<string, string> = {}) {
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
+    opts.started?.(proc),
   ]);
   return { code, stdout, stderr };
 }
@@ -166,6 +174,52 @@ test("text streamed from Claude Code is sanitized, and a failed run says its cos
   expect(f.code).toBe(1);
   expect(f.stderr).toContain("error: out of turns");
   expect(f.stderr).toContain("$0.05");
+});
+
+describe.skipIf(process.platform === "win32")("a signal during analyze --with-claude", () => {
+  /** Signal a run in progress; the stub answers once `finish` exists. */
+  async function signalled(signal: NodeJS.Signals, shell = "") {
+    const bin = mkdtempSync(join(tmp, "signal-"));
+    const at = (name: string) => join(bin, name);
+    const answer = JSON.stringify({ type: "result", result: "the answer", total_cost_usd: 0 });
+    writeFileSync(
+      at("claude"),
+      `#!/bin/sh\ntouch '${at("started")}'\nwhile [ ! -e '${at("finish")}' ]; do sleep 0.02; done\necho '${answer}'\n`,
+      { mode: 0o755 },
+    );
+    return await run(
+      ["analyze", "sess-web", "--with-claude"],
+      { PATH: `${bin}:${process.env.PATH}` },
+      {
+        shell,
+        started: async (proc) => {
+          while (proc.exitCode === null && !existsSync(at("started"))) await Bun.sleep(10);
+          proc.kill(signal);
+          await Bun.sleep(200);
+          writeFileSync(at("finish"), "");
+        },
+      },
+    );
+  }
+
+  for (const [signal, code] of [
+    ["SIGINT", 130],
+    ["SIGQUIT", 131],
+    ["SIGHUP", 129],
+    ["SIGTERM", 143],
+  ] as const) {
+    test(`${signal} cancels it, says so and exits ${code}`, async () => {
+      const r = await signalled(signal);
+      expect(r.stderr).toContain("Interrupted; the Claude run was cancelled.");
+      expect(r.code).toBe(code);
+    });
+  }
+
+  test("under nohup a hangup does not cancel it", async () => {
+    const r = await signalled("SIGHUP", "trap '' HUP");
+    expect(r.stdout.trim()).toBe("the answer");
+    expect(r.code).toBe(0);
+  });
 });
 
 test("arguments that are not understood exit 2 instead of being ignored", async () => {

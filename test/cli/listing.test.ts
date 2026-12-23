@@ -40,14 +40,16 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
-async function run(args: string[], env: Record<string, string | undefined> = {}) {
+async function run(args: string[], env: Record<string, string | undefined> = {}, cwd = tmp) {
   const proc = Bun.spawn([process.execPath, cliPath, ...args], {
+    cwd,
     env: {
       ...process.env,
       CC_ANALYZER_CLAUDE_DIR: join(tmp, "claude"),
       CC_ANALYZER_STATE_DIR: join(tmp, "state"),
       CC_ANALYZER_NO_UPDATE_CHECK: "1",
       CC_ANALYZER_TELEMETRY: "0",
+      PWD: cwd,
       ...env,
     },
     stdin: "ignore",
@@ -192,9 +194,7 @@ test("an index that was never built, or that an update emptied, says so", async 
   expect((await run(["stats"])).stderr).toContain("Index is empty. Run `cc-analyzer index` first.");
 
   await run(["index"]);
-  const db = new Database(join(tmp, "state", "index.db"));
-  db.run("UPDATE meta SET value = '25' WHERE key = 'schema_version'");
-  db.close();
+  outdateIndex();
   for (const command of ["stats", "insights", "report", "audit"]) {
     const r = await run([command]);
     expect(r.code).toBe(1);
@@ -204,6 +204,119 @@ test("an index that was never built, or that an update emptied, says so", async 
   await run(["index"]);
   expect((await run(["stats"])).code).toBe(0);
   expect((await run(["index", "--check"])).stdout).toContain("Index is current");
+});
+
+/** The CLI's index as another version left it: opening it empties it. */
+function outdateIndex() {
+  const db = new Database(join(tmp, "state", "index.db"));
+  db.run("UPDATE meta SET value = '25' WHERE key = 'schema_version'");
+  db.close();
+}
+
+test("after an update, no command blames the reference for what only the index knows", async () => {
+  const project = join(tmp, "real", "app");
+  mkdirSync(project, { recursive: true });
+  const dir = project.replaceAll(/[^A-Za-z0-9]/g, "-");
+  const file = put(dir, "one", project, "2026-03-01");
+  await run(["archive", "set", join(tmp, "archive")]);
+  await run(["archive", "run"]);
+  expect((await run(["archive", "alias", "set", project, "shared"])).code).toBe(0);
+  await run(["index"]);
+  const current = await run(["stats", "--current"], {}, project);
+  expect(current.code, current.stderr).toBe(0);
+  outdateIndex();
+
+  const rebuild = "The index needs a rebuild after the update of cc-analyzer";
+  for (const args of [
+    ["stats", "--current"],
+    ["sessions", "shared"],
+    ["export", "--project", "shared"],
+    ["export", "--project", dir],
+    ["export", "--session", "one"],
+    ["analyze", "one~abc"],
+  ]) {
+    const r = await run(args, {}, project);
+    expect({ args, code: r.code }).toEqual({ args, code: 1 });
+    expect(r.stderr).toContain(`${rebuild}. Run \`cc-analyzer index\` once.`);
+    expect(r.stderr).not.toContain("cc-analyzer projects");
+  }
+  for (const args of [["projects"], ["projects", "--json"]]) {
+    const listed = await run(args);
+    expect(listed.code).toBe(0);
+    expect(listed.stderr).toContain(rebuild);
+  }
+  // What is on disk needs no index.
+  expect(ids((await run(["sessions", project, "--json"])).stdout)).toEqual(["one"]);
+  const out = join(tmp, "out");
+  expect((await run(["export", "--session", file, "--out", out])).code).toBe(0);
+
+  renameSync(join(tmp, "archive"), join(tmp, "elsewhere"));
+  const away = await run(["archive", "alias", "list"]);
+  expect(away.stderr).toContain(rebuild);
+  expect(away.stderr + away.stdout).not.toMatch(/last built with|No indexed session/);
+  renameSync(join(tmp, "elsewhere"), join(tmp, "archive"));
+
+  await run(["index"]);
+  expect(ids((await run(["sessions", "shared", "--json"])).stdout)).toEqual(["one"]);
+  expect((await run(["projects"])).stderr).not.toContain(rebuild);
+});
+
+test("two aliases of one project directory are two rows, as in stats", async () => {
+  // Both paths encode to `-w-my-app`.
+  put("-w-my-app", "dash-1", "/w/my-app", "2026-03-01");
+  put("-w-my-app", "dash-2", "/w/my-app", "2026-03-02");
+  put("-w-my-app", "slash", "/w/my/app", "2026-03-03");
+  put("-w-other", "other", "/w/other", "2026-03-04");
+  await run(["archive", "set", join(tmp, "archive")]);
+  await run(["archive", "run"]);
+  const alias = async (path: string, name?: string) => {
+    const args = name ? ["set", path, name] : ["remove", path];
+    expect((await run(["archive", "alias", ...args])).code).toBe(0);
+    await run(["index"]);
+  };
+  type Listed = { name: string; sessions: number; path: string };
+  const counts = async () => {
+    const listed = JSON.parse((await run(["projects", "--json"])).stdout) as Listed[];
+    const stats = JSON.parse((await run(["stats", "--json"])).stdout) as {
+      byProject: { projectPath: string; projectAlias: string | null; sessions: number }[];
+    };
+    const sorted = (rows: [string, number][]) => Object.fromEntries(rows.sort());
+    const shown = sorted(listed.map((p) => [p.name, p.sessions]));
+    expect(shown).toEqual(
+      sorted(stats.byProject.map((p) => [p.projectAlias ?? p.projectPath, p.sessions])),
+    );
+    return shown;
+  };
+  const sessions = async (ref: string) => ids((await run(["sessions", ref, "--json"])).stdout);
+
+  await alias("/w/my-app", "Dash");
+  // Only one of the two paths has an alias: the other stays a project of its own.
+  expect(await counts()).toEqual({ Dash: 2, "/w/my/app": 1, "/w/other": 1 });
+  expect(await sessions("Dash")).toEqual(["dash-2", "dash-1"]);
+  expect(await sessions("/w/my/app")).toEqual(["slash"]);
+  expect(await sessions("-w-my-app")).toEqual(["slash"]);
+  expect((await run(["sessions", "-w-my-app"])).stderr).toContain("  cc-analyzer sessions Dash");
+
+  await alias("/w/my/app", "Slash");
+  expect(await counts()).toEqual({ Dash: 2, Slash: 1, "/w/other": 1 });
+  expect((await run(["projects"])).stdout).toContain("3 projects");
+  expect(await sessions("Dash")).toEqual(["dash-2", "dash-1"]);
+  expect(await sessions("Slash")).toEqual(["slash"]);
+  expect(await sessions("/w/my-app")).toEqual(["dash-2", "dash-1"]);
+  // The directory itself, when no session of it is without an alias.
+  expect(await sessions("-w-my-app")).toEqual(["slash", "dash-2", "dash-1"]);
+  // One that is not indexed yet goes by where it ran.
+  put("-w-my-app", "fresh", "/w/my/app", "2026-03-05");
+  expect(await sessions("Slash")).toEqual(["fresh", "slash"]);
+  expect(await sessions("Dash")).toEqual(["dash-2", "dash-1"]);
+  await run(["index"]);
+
+  // A group of one of them and another project.
+  await alias("/w/other", "Slash");
+  expect((await run(["projects"])).stdout).toMatch(/ 3 {2}Slash /);
+  expect(await sessions("Slash")).toEqual(["fresh", "other", "slash"]);
+  const member = await run(["sessions", "/w/my/app"]);
+  expect(member.stderr).toContain("cc-analyzer sessions Slash");
 });
 
 test("doctor names the lines it means", async () => {

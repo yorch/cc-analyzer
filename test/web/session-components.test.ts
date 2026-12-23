@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { analyzeSession } from "../../src/core/analyze.ts";
-import { CACHE_WASTE_NOTE } from "../../src/core/stats-types.ts";
+import { OUTCOME_CAVEAT } from "../../src/core/session-insights.ts";
+import { CACHE_WASTE_NOTE, CORRECTION_CAVEAT } from "../../src/core/stats-types.ts";
 import { assistantEvent } from "../helpers/events.ts";
 
 // The components belong to the browser typecheck graph (web/tsconfig.json), so
@@ -231,6 +232,73 @@ describe("the numbers the session list ranks by", () => {
     expect(html).not.toContain(CACHE_WASTE_NOTE);
     expect(html).not.toContain("First-call tokens");
   });
+});
+
+describe("the summary's caveats", () => {
+  const summary = async (over: object) => {
+    const { Summary } = await import(`${WEB}/views/Session.tsx`);
+    const a = analyzeSession(
+      [assistantEvent({ uuid: "a1", timestamp: "2026-07-01T10:00:00Z" })],
+      {},
+    );
+    a.totals.turns = 10;
+    a.totals.cost.total = 5;
+    a.totals.cost.cacheWrite = 5;
+    a.cacheWaste = { ...a.cacheWaste, rewriteCost: 1, rewrites: 3 };
+    return renderToStaticMarkup(
+      createElement(Summary, { a: { ...a, ...over }, onGoToTurn() {} }),
+    ).replaceAll("&quot;", '"');
+  };
+  const times = (html: string, text: string) => html.split(text).length - 1;
+  /** One summary box: from its heading to the next one. */
+  const box = (html: string, title: string) =>
+    html.split("<h2>").find((part) => part.startsWith(title)) ?? "";
+
+  test("each stands once, in the box whose rows it explains", async () => {
+    const html = await summary({ correctionTurns: 1 });
+    for (const [title, row, note] of [
+      ["Cost &amp; Tokens", "Cache waste", CACHE_WASTE_NOTE],
+      ["Execution", "Corrections", CORRECTION_CAVEAT],
+      ["Cost per outcome", "per turn", OUTCOME_CAVEAT],
+    ] as const) {
+      expect(times(html, note)).toBe(1);
+      expect(box(html, title)).toContain(note);
+      expect(box(html, title).toLowerCase()).toContain(row.toLowerCase());
+    }
+  });
+
+  test("the one a finding already carries is not repeated", async () => {
+    const html = await summary({ correctionTurns: 6 });
+    expect(html).toContain("Many prompts corrected the previous turn");
+    expect(times(html, CORRECTION_CAVEAT)).toBe(1);
+    expect(box(html, "Execution")).not.toContain(CORRECTION_CAVEAT);
+  });
+});
+
+test("commands in shared sentences are styled as code, never shown in backticks", async () => {
+  const { CodeText } = await import(`${WEB}/CodeText.tsx`);
+  const { ErrorNotice } = await import(`${WEB}/AsyncNotice.tsx`);
+  const text = "Run `cc-analyzer index` or `x`; a lone ` stays.";
+  expect(renderToStaticMarkup(createElement(CodeText, { text }))).toBe(
+    "Run <code>cc-analyzer index</code> or <code>x</code>; a lone ` stays.",
+  );
+  expect(renderToStaticMarkup(createElement(ErrorNotice, { error: text, retry() {} }))).toContain(
+    "<code>cc-analyzer index</code>",
+  );
+});
+
+test("only a definite answer says that an open session is gone", async () => {
+  const { goneFrom, GoneNotice } = await import(`${WEB}/AsyncNotice.tsx`);
+  const { ApiError } = await import(`${WEB}/api-error.ts`);
+  expect(goneFrom(null)).toBeUndefined();
+  expect(goneFrom(new Error("unreachable"))).toBeUndefined();
+  expect(goneFrom(new ApiError(500, "/x", {}))).toBeUndefined();
+  expect(goneFrom(new ApiError(404, "/x", { error: "?" }))).toBe("index");
+  expect(goneFrom(new ApiError(404, "/x", { fileMissing: true }))).toBe("disk");
+  const html = (cause: unknown) =>
+    renderToStaticMarkup(createElement(GoneNotice, { what: "session", cause }));
+  expect(html(new ApiError(404, "/x", {}))).toContain("This session is no longer in the index.");
+  expect(html(new Error("unreachable"))).toBe("");
 });
 
 describe("chart data tables", () => {

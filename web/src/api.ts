@@ -78,6 +78,7 @@ export * from "../../src/core/format-shared.ts";
 export * from "../../src/core/portfolio-diagnostics.ts";
 export type { CostBreakdown, TokenCounts } from "../../src/core/pricing.ts";
 export { ownValue } from "../../src/core/records.ts";
+export { matchesQuery } from "../../src/core/search-words.ts";
 export * from "../../src/core/session-diagnostics.ts";
 // Session-scoped cost insights: the outcome ratios are bun-free and computed
 // client-side off the session payload; the what-if shapes ride on the same
@@ -137,7 +138,7 @@ export type SessionResponse = SessionAnalysis & {
    *  left, which is why it has a cost but no turns. */
   parentMissing?: boolean;
   insights?: SessionInsightsPayload;
-  /** Changes when the session's files do; see `api.session`. */
+  /** Changes when the session's files or the prices do; see `api.session`. */
   version?: string;
   /** Other sessions the requested id could mean; absent when it names one. */
   copies?: SessionWithProject[];
@@ -145,7 +146,7 @@ export type SessionResponse = SessionAnalysis & {
 
 export interface TranscriptData {
   items: TranscriptItem[];
-  /** The same as `SessionResponse.version`. */
+  /** Changes when the session's files do; prices do not matter to it. */
   version?: string;
 }
 

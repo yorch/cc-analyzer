@@ -10,8 +10,14 @@
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { openDb } from "../core/db.ts";
-import type { ProjectInfo, SessionInfo } from "../core/discover.ts";
+import type { ClaudeRoot } from "../core/claude-roots.ts";
+import { needsRebuild, openDb } from "../core/db.ts";
+import {
+  listSessions,
+  listSessionsIn,
+  type ProjectInfo,
+  type SessionInfo,
+} from "../core/discover.ts";
 import { indexDbPath } from "../core/paths.ts";
 import { indexedAliases, normalizeAliasPath, projectAliasId } from "../core/project-aliases.ts";
 import { projectDisplayName, projectIdParts } from "../core/project-labels.ts";
@@ -26,6 +32,8 @@ export interface IndexedSessionInfo {
   /** The file as it was indexed; it has changed since when these differ. */
   mtimeMs: number;
   sizeBytes: number;
+  /** The alias it is grouped under. */
+  alias: string | null;
 }
 
 export interface IndexedProjectName {
@@ -34,21 +42,39 @@ export interface IndexedProjectName {
 }
 
 export interface ListingIndex {
-  /** Keyed by the project's directory on disk (`ProjectInfo.dir`). */
-  projects: Map<string, IndexedProjectName>;
+  /**
+   * Keyed by the project's directory on disk (`ProjectInfo.dir`). Usually one
+   * name, but `/w/my-app` and `/w/my/app` share a directory, and each path can
+   * have an alias of its own: one entry per alias, and one for sessions without.
+   */
+  projects: Map<string, IndexedProjectName[]>;
   /** Keyed by session file path. */
   sessions: Map<string, IndexedSessionInfo>;
   /** Every indexed working directory, normalized like an alias key. */
   paths: Set<string>;
   /** Working directory → alias, as indexed. */
   aliases: Map<string, string>;
+  /** An update emptied the index, so it cannot name anything (`needsRebuild`). */
+  needsRebuild: boolean;
 }
 
-interface Row extends Omit<IndexedSessionInfo, "costEstimated"> {
+interface Row extends Omit<IndexedSessionInfo, "costEstimated" | "alias"> {
   path: string;
   projectPath: string | null;
   projectAlias: string | null;
   costEstimated: number | null;
+}
+
+/** One name per alias, with the greatest path, as `listIndexedProjects` picks it
+ *  (MAX), so a project reads the same here as in `stats`. */
+function mergeNames(names: readonly IndexedProjectName[]): IndexedProjectName[] {
+  const byAlias = new Map<string | null, IndexedProjectName>();
+  for (const { path, alias } of names) {
+    const seen = byAlias.get(alias);
+    if (!seen) byAlias.set(alias, { path, alias });
+    else if (path !== null && (seen.path === null || path > seen.path)) seen.path = path;
+  }
+  return [...byAlias.values()];
 }
 
 /** What the index knows, or empty maps: a listing never needs (or creates) one. */
@@ -58,11 +84,13 @@ export function readListingIndex(): ListingIndex {
     sessions: new Map(),
     paths: new Set(),
     aliases: new Map(),
+    needsRebuild: false,
   };
   if (!existsSync(indexDbPath())) return out;
   let db: Database | undefined;
   try {
     db = openDb();
+    out.needsRebuild = needsRebuild(db);
     const rows = db
       .query(
         `SELECT path, project_path AS projectPath, project_alias AS projectAlias, title,
@@ -80,18 +108,17 @@ export function readListingIndex(): ListingIndex {
         endTime: r.endTime,
         mtimeMs: r.mtimeMs,
         sizeBytes: r.sizeBytes,
+        alias: r.projectAlias,
       });
       if (r.projectPath !== null) out.paths.add(normalizeAliasPath(r.projectPath));
       const dir = dirname(r.path);
-      const seen = out.projects.get(dir);
-      // The greatest path, as `listIndexedProjects` picks it (MAX), so a project
-      // reads the same here as in `stats`.
-      const path =
-        [seen?.path, r.projectPath]
-          .filter((p) => p != null)
-          .sort()
-          .at(-1) ?? null;
-      out.projects.set(dir, { path, alias: r.projectAlias ?? seen?.alias ?? null });
+      out.projects.set(
+        dir,
+        mergeNames([
+          ...(out.projects.get(dir) ?? []),
+          { path: r.projectPath, alias: r.projectAlias },
+        ]),
+      );
     }
     out.aliases = indexedAliases(
       rows.map((r) => ({ project_path: r.projectPath, project_alias: r.projectAlias })),
@@ -125,38 +152,73 @@ async function sessionCwd(path: string): Promise<string | null> {
   return null;
 }
 
-/** What the index calls a project, by any directory that holds it. */
-export function indexedName(project: ProjectInfo, index: ListingIndex): IndexedProjectName {
-  const known = project.dirs.flatMap((dir) => index.projects.get(dir) ?? []);
-  return {
-    path: known.find((n) => n.path !== null)?.path ?? null,
-    alias: known.find((n) => n.alias !== null)?.alias ?? null,
-  };
+const workingDirectory = (s: SessionInfo): Promise<string | null> =>
+  sessionCwd(s.parentExists ? s.path : (s.subagentPaths[0] ?? s.path));
+
+/** What the index calls a project, by any directory that holds it: several names
+ *  when its sessions are grouped under several (see `ListingIndex.projects`). */
+export const indexedNames = (project: ProjectInfo, index: ListingIndex): IndexedProjectName[] =>
+  mergeNames(project.dirs.flatMap((dir) => index.projects.get(dir) ?? []));
+
+/** The alias a session is grouped under: as indexed, else by its working directory. */
+export async function sessionAlias(
+  session: SessionInfo,
+  index: ListingIndex,
+): Promise<string | null> {
+  const indexed = index.sessions.get(session.path);
+  if (indexed) return indexed.alias;
+  const cwd = await workingDirectory(session);
+  return cwd === null ? null : (index.aliases.get(normalizeAliasPath(cwd)) ?? null);
 }
 
 /** How many of a project's sessions are opened to find its working directory. */
 const CWD_PROBE_SESSIONS = 5;
 
-/** A project's name for display: indexed, else the `cwd` of its newest session
- *  that records one, else the lossy decoding of its directory name. */
-export async function nameProject(
+/** One row of `projects`: a project, or every project sharing one alias. */
+export type ListedProject = ProjectInfo & IndexedProjectName & { name: string };
+
+/**
+ * A project as `projects` lists it: one row, or one per group when the index
+ * divides its sessions over several aliases. Named as indexed, else by the `cwd`
+ * of its newest session that records one, else by the lossy decoding of its
+ * directory name.
+ */
+export async function listedProjects(
   project: ProjectInfo,
   index: ListingIndex,
-  newestSessions: () => Promise<SessionInfo[]>,
-): Promise<IndexedProjectName & { name: string }> {
-  const known = indexedName(project, index);
+  roots: ClaudeRoot[],
+): Promise<ListedProject[]> {
+  const names = indexedNames(project, index);
+  const row = ({ path, alias }: IndexedProjectName, sessionCount = project.sessionCount) => ({
+    ...project,
+    path,
+    alias,
+    name: projectDisplayName(path, project.id, alias),
+    sessionCount,
+  });
+  // The deduped sessions, as `sessionCount` counts them; none when an archived
+  // copy stands for every one.
+  const divided = names.length > 1 ? await listSessions(project.id, roots) : [];
+  if (divided.length > 0) {
+    const aliases = await Promise.all(divided.map((s) => sessionAlias(s, index)));
+    return [...new Set(aliases)].map((alias) =>
+      row(
+        names.find((n) => n.alias === alias) ?? { path: null, alias },
+        aliases.filter((a) => a === alias).length,
+      ),
+    );
+  }
+  const [known = { path: null, alias: null }] = names;
   let path = known.path;
   if (path === null && known.alias === null) {
-    for (const s of (await newestSessions()).slice(0, CWD_PROBE_SESSIONS)) {
-      path = await sessionCwd(s.parentExists ? s.path : (s.subagentPaths[0] ?? s.path));
+    const found = await Promise.all(project.dirs.map((dir) => listSessionsIn({ ...project, dir })));
+    for (const s of found.flat().slice(0, CWD_PROBE_SESSIONS)) {
+      path = await workingDirectory(s);
       if (path !== null) break;
     }
   }
-  return { ...known, path, name: projectDisplayName(path, project.id, known.alias) };
+  return [row({ path, alias: known.alias })];
 }
-
-/** One row of `projects`: a project, or every project sharing one alias. */
-export type ListedProject = ProjectInfo & IndexedProjectName & { name: string };
 
 /**
  * Merge projects that share an alias into one row, as `stats` and the web list

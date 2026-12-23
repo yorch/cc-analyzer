@@ -307,8 +307,8 @@ describe("web API", () => {
     expect((await session("?have=other")).turns).toHaveLength(2);
 
     const transcript = await api.request("/api/sessions/sess-1/transcript");
-    expect(transcript.headers.get("x-session-version")).toBe(full.version);
-    const again = await api.request(`/api/sessions/sess-1/transcript?have=${full.version}`);
+    const held = transcript.headers.get("x-session-version");
+    const again = await api.request(`/api/sessions/sess-1/transcript?have=${held}`);
     expect(again.status).toBe(204);
 
     const path = db.query("SELECT path FROM sessions WHERE session_id = 'sess-1'").get() as {
@@ -316,6 +316,55 @@ describe("web API", () => {
     };
     utimesSync(path.path, new Date(), new Date(Date.now() + 5000));
     expect((await session(`?have=${full.version}`)).turns).toHaveLength(2);
+  });
+
+  test("new prices reach an open page: from a running server and from the next one", async () => {
+    let published: typeof pricing | undefined;
+    const app = createApi(db, pricing, {
+      newPricing: async () => {
+        const table = published;
+        published = undefined;
+        return table;
+      },
+    });
+    const get = async (server: typeof app, path: string) =>
+      (await server.request(path)).json() as Promise<{
+        revision: string;
+        version: string;
+        unchanged?: boolean;
+        totals: { cost: { total: number } };
+      }>;
+    const before = await get(app, "/api/sessions/sess-1");
+    const { revision } = await get(app, "/api/live");
+    const transcript = await app.request("/api/sessions/sess-1/transcript");
+    // The same prices again, as after an ordinary refresh, cost nobody a re-read.
+    published = structuredClone(pricing);
+    expect((await get(app, "/api/live")).revision).toBe(revision);
+    expect((await get(app, `/api/sessions/sess-1?have=${before.version}`)).unchanged).toBe(true);
+
+    const doubled = Object.fromEntries(
+      Object.entries(pricing).map(([id, rates]) => [
+        id,
+        {
+          ...rates,
+          inputCostPerToken: rates.inputCostPerToken * 2,
+          outputCostPerToken: rates.outputCostPerToken * 2,
+          cacheReadCostPerToken: rates.cacheReadCostPerToken * 2,
+          cacheWrite5mCostPerToken: rates.cacheWrite5mCostPerToken * 2,
+          cacheWrite1hCostPerToken: rates.cacheWrite1hCostPerToken * 2,
+        },
+      ]),
+    );
+    published = doubled;
+    for (const server of [app, createApi(db, doubled)]) {
+      expect((await get(server, "/api/live")).revision).not.toBe(revision);
+      const after = await get(server, `/api/sessions/sess-1?have=${before.version}`);
+      expect(after.totals.cost.total).toBeCloseTo(before.totals.cost.total * 2, 8);
+      // The words cost nothing, so they are not sent again.
+      const held = transcript.headers.get("x-session-version");
+      const again = await server.request(`/api/sessions/sess-1/transcript?have=${held}`);
+      expect(again.status).toBe(204);
+    }
   });
 
   test("GET /api/sessions/:id carries the project id, not just its path", async () => {

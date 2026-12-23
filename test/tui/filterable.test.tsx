@@ -30,6 +30,22 @@ describe("FilterableList", () => {
     unmount();
   });
 
+  test("a joined word is found without typing the joiner", async () => {
+    const { stdin, lastFrame, unmount } = render(
+      <FilterableList
+        items={["کتاب\u200cها", "other"]}
+        filterText={(i) => i}
+        onSelect={() => {}}
+        onBack={() => {}}
+        renderItem={(i) => <Text>{i}</Text>}
+      />,
+    );
+    stdin.write("کتابها");
+    await waitForFrame(lastFrame, "1/2");
+    expect(lastFrame()).not.toContain("other");
+    unmount();
+  });
+
   test("enter selects the highlighted (filtered) item", async () => {
     const result: { v: string | null } = { v: null };
     const { stdin, lastFrame, unmount } = renderList((i) => {

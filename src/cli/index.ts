@@ -28,6 +28,7 @@ import {
   isValidModel,
   resolveClaudeBinary,
   runClaudeAnalysis,
+  stopClaudeRuns,
 } from "../core/claude-handoff.ts";
 import {
   type ClaudeRootSource,
@@ -60,14 +61,17 @@ import {
   listSessionsIn,
   type ProjectInfo,
   type ProjectLookup,
+  type SessionInfo,
   type SessionSource,
   scanSessions,
   sessionSourceAt,
   sessionTree,
 } from "../core/discover.ts";
+import { type EndingSignal, endingSignals, signalExitCode } from "../core/ending-signals.ts";
 import {
   exportBundle,
   exportName,
+  isSessionPath,
   parseFormats,
   parseScope,
   writeReportFile,
@@ -116,6 +120,7 @@ import {
   sessionExportFilename,
 } from "../core/session-export.ts";
 import {
+  evidenceText,
   inspectSessionHealth,
   type SessionHealthFinding,
   type SessionHealthReport,
@@ -174,10 +179,11 @@ import {
 import { knownLabelPairs } from "./known-labels.ts";
 import {
   groupByAlias,
-  indexedName,
+  indexedNames,
   lastActivity,
-  nameProject,
+  listedProjects,
   readListingIndex,
+  sessionAlias,
   typeableAlias,
   typeableIds,
 } from "./listing.ts";
@@ -315,13 +321,15 @@ function rootLines(): string[] {
 /** True when not one configured root holds a `projects/` directory. */
 const noReadableRoot = (): boolean => !claudeRoots().some((r) => existsSync(projectsDirOf(r.path)));
 
+const REBUILD_ADVICE = `${INDEX_NEEDS_REBUILD}. Run \`cc-analyzer index\` once.`;
+
 /**
  * What to print when the index holds no sessions. Once a scan has run, "run
  * `index`" would send the user in a circle: the data directory is wrong or
  * empty, so say where cc-analyzer looked and how to point it elsewhere.
  */
 function emptyIndexMessage(db: Database): string {
-  if (needsRebuild(db)) return `${INDEX_NEEDS_REBUILD}. Run \`cc-analyzer index\` once.`;
+  if (needsRebuild(db)) return REBUILD_ADVICE;
   if (lastIndexScanAt(db) === null) return "Index is empty. Run `cc-analyzer index` first.";
   return `The index is empty: ${noSessionsFound()}`;
 }
@@ -512,10 +520,17 @@ async function cmdArchive(
       const away = await unavailableArchive();
       try {
         if (away) {
-          console.error(
-            `warning: ${unavailableArchiveWarning(away)}\nThese are the aliases the index was last built with:`,
-          );
-          aliases = [...readListingIndex().aliases].sort(([a], [b]) => a.localeCompare(b));
+          const index = readListingIndex();
+          console.error(`warning: ${unavailableArchiveWarning(away)}`);
+          if (index.needsRebuild) {
+            // Rebuilding now would not bring them back: only the archive has them.
+            console.error(
+              `${INDEX_NEEDS_REBUILD}, so the aliases are not known until the archive is back.`,
+            );
+            return 0;
+          }
+          console.error("These are the aliases the index was last built with:");
+          aliases = [...index.aliases].sort(([a], [b]) => a.localeCompare(b));
         } else aliases = await listProjectAliases();
       } catch (error) {
         console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
@@ -651,15 +666,11 @@ async function cmdProjects(json: boolean): Promise<number> {
     return 0;
   }
   const index = readListingIndex();
-  const rows = await Promise.all(
-    projects.map(async (p) => ({
-      ...p,
-      ...(await nameProject(p, index, async () => {
-        const found = await Promise.all(p.dirs.map((dir) => listSessionsIn({ ...p, dir })));
-        return found.flat();
-      })),
-    })),
-  );
+  // Aliases come from an archive: without one, nothing is missing.
+  if (index.needsRebuild && getArchivePath() !== undefined) {
+    console.error(`note: ${REBUILD_ADVICE} Until then, project aliases are missing here.`);
+  }
+  const rows = (await Promise.all(projects.map((p) => listedProjects(p, index, roots)))).flat();
   if (json) {
     console.log(
       terminalJson(
@@ -836,17 +847,30 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   const projectId = isPathRef(ref) ? expandPath(ref) : ref;
   const index = readListingIndex();
   const projects = await listProjects(roots);
-  const aliasOf = (p: ProjectInfo) => indexedName(p, index).alias;
-  const sharing = (alias: string) => projects.filter((p) => aliasOf(p) === alias);
+  const names = new Map(projects.map((p) => [p.id, indexedNames(p, index)]));
+  const namesOf = (p: ProjectInfo) => names.get(p.id) ?? [];
+  const sharing = (alias: string) =>
+    projects.filter((p) => namesOf(p).some((n) => n.alias === alias));
   const exact = projects.find((p) => p.id === projectId);
   // An alias names every project under it, as it does in `stats`; an id or a
   // directory name only its own.
-  let members = exact
-    ? [exact]
-    : projects.filter((p) => {
-        const alias = aliasOf(p);
-        return alias !== null && (alias === ref || projectAliasId(alias) === ref);
-      });
+  const typed = exact
+    ? undefined
+    : [...names.values()]
+        .flat()
+        .find(({ alias }) => alias !== null && (alias === ref || projectAliasId(alias) === ref));
+  let members = exact ? [exact] : typed?.alias ? sharing(typed.alias) : [];
+  // One directory can hold sessions of several aliases. Then an alias or a path
+  // means its own, and an id those without one, as `projects` lists them.
+  let meant =
+    typed?.alias ??
+    (isPathRef(ref) ? (index.aliases.get(normalizeAliasPath(projectId)) ?? null) : null);
+  const divided = (p: ProjectInfo) =>
+    namesOf(p).length > 1 && namesOf(p).some((n) => n.alias === meant);
+  const aliasOf = (p: ProjectInfo) => {
+    if (divided(p)) return meant;
+    return namesOf(p).length === 1 ? (namesOf(p)[0]?.alias ?? null) : null;
+  };
   const found: ProjectLookup =
     members.length > 0 ? { status: "unknown" } : await findProject(projectId, roots);
   let candidates = found.status === "ambiguous" ? found.candidates : [];
@@ -854,20 +878,30 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
   else if (members.length === 0 && candidates.length === 0) {
     // Not a directory name: maybe a recorded path that does not encode to it.
     candidates = projects.filter((p) =>
-      p.dirs.some((dir) => index.projects.get(dir)?.path === projectId),
+      p.dirs.some((dir) => index.projects.get(dir)?.some((n) => n.path === projectId)),
     );
   }
   if (members.length === 0 && candidates.length > 0) {
     const aliases = new Set(candidates.map(aliasOf));
     const [alias] = aliases;
     if (candidates.length === 1) members = candidates;
-    else if (aliases.size === 1 && alias) members = sharing(alias);
+    else if (aliases.size === 1 && alias) {
+      members = sharing(alias);
+      meant = alias;
+    }
   }
   const alias = members.length === 1 ? aliasOf(members[0] as ProjectInfo) : null;
   if (alias !== null && alias !== ref && sharing(alias).length > 1) {
     console.error(
       `note: this project is one of ${sharing(alias).length} grouped as '${singleLine(alias)}'. ` +
         `List them all with: cc-analyzer sessions ${typeableAlias(alias)}`,
+    );
+  }
+  if (members.length === 1 && meant === null && divided(members[0] as ProjectInfo)) {
+    const others = namesOf(members[0] as ProjectInfo).flatMap((n) => n.alias ?? []);
+    console.error(
+      "note: other sessions of this directory are grouped by alias. List them with:\n" +
+        others.map((a) => `  cc-analyzer sessions ${typeableAlias(a)}`).join("\n"),
     );
   }
   if (members.length === 0 && candidates.length > 0) {
@@ -878,16 +912,26 @@ async function cmdSessions(ref: string | undefined, json: boolean): Promise<numb
     );
     return 2;
   }
+  if (members.length === 0 && index.needsRebuild) {
+    // It may be an alias, or a path only the index knows.
+    console.error(`No project '${singleLine(ref)}' without the index. ${REBUILD_ADVICE}`);
+    return 1;
+  }
   if (members.length === 0) {
     console.error(`No project '${projectId}'. Run \`cc-analyzer projects\` to list ids.`);
     return 1;
   }
   // The deduped listing, so this agrees with `projects` and with what the index holds.
   const memberIds = new Set(members.map((p) => p.id));
-  const sessions =
+  const held =
     members.length === 1
       ? await listSessions((members[0] as ProjectInfo).id, roots)
       : (await scanSessions(roots)).sessions.filter((s) => memberIds.has(s.projectId));
+  const dividedIds = new Set(members.filter(divided).map((p) => p.id));
+  const sessions: SessionInfo[] = [];
+  for (const s of held) {
+    if (!dividedIds.has(s.projectId) || (await sessionAlias(s, index)) === meant) sessions.push(s);
+  }
   if (sessions.length === 0) {
     // Redirect only when sessions really are here and were dropped as redundant
     // to another copy of the same session (typically the archive: the live files
@@ -1013,6 +1057,7 @@ async function resolveSessionSource(ref: string): Promise<SessionSource | undefi
   if (!existsSync(indexDbPath())) return undefined;
   const db = openDb();
   try {
+    if (needsRebuild(db)) console.error(`note: ${REBUILD_ADVICE}`);
     const path = sessionRowById(db, ref)?.path;
     const source = path === undefined ? undefined : await sessionSourceAt(path);
     if (!source || (!source.parentExists && source.subagentPaths.length === 0)) return undefined;
@@ -1118,17 +1163,12 @@ async function cmdAnalyzeWithClaude(
   let errored = false;
   // Ctrl-C, SIGTERM or a closed terminal cancels the run and says so.
   const abort = new AbortController();
-  let interrupted: NodeJS.Signals | undefined;
+  let interrupted: EndingSignal | undefined;
   const onSignal = (sig: NodeJS.Signals) => {
-    interrupted = sig;
+    interrupted = sig as EndingSignal;
     abort.abort();
   };
-  const onInt = () => onSignal("SIGINT");
-  const onTerm = () => onSignal("SIGTERM");
-  const onHup = () => onSignal("SIGHUP");
-  process.on("SIGINT", onInt);
-  process.on("SIGTERM", onTerm);
-  process.on("SIGHUP", onHup);
+  for (const s of endingSignals()) process.on(s, onSignal);
   try {
     for await (const event of runClaudeAnalysis({
       claudeBin,
@@ -1153,14 +1193,14 @@ async function cmdAnalyzeWithClaude(
       }
     }
   } finally {
-    process.off("SIGINT", onInt);
-    process.off("SIGTERM", onTerm);
-    process.off("SIGHUP", onHup);
+    // Kept when interrupted: the handoff raises the signal again once the child is
+    // gone, and that must not cut off the message and the exit code below.
+    if (!interrupted) for (const s of endingSignals()) process.off(s, onSignal);
   }
   process.stdout.write("\n");
   if (interrupted) {
     process.stderr.write("Interrupted; the Claude run was cancelled.\n");
-    return interrupted === "SIGINT" ? 130 : interrupted === "SIGTERM" ? 143 : 129;
+    return signalExitCode(interrupted);
   }
   if (cost !== undefined) process.stderr.write(`\nRun cost: ${formatUSD(cost)}\n`);
   return errored ? 1 : 0;
@@ -1351,7 +1391,7 @@ function renderHealthReport(ref: string, report: SessionHealthReport): string {
     lines.push("");
     for (const finding of report.findings) {
       lines.push(`${finding.severity === "error" ? "✗" : "!"} ${finding.title}`);
-      lines.push(`  ${finding.evidence}`);
+      lines.push(`  ${evidenceText(finding)}`);
       if (finding.lines) {
         const total = finding.code === "schema-drift" ? report.unknownEvents : report.parseErrors;
         lines.push(`  ${lineList(finding.lines, total)}`);
@@ -1500,6 +1540,11 @@ async function cmdIndex(rebuild: boolean, check: boolean): Promise<number> {
 
 async function cmdStats(json: boolean, current: boolean): Promise<number> {
   const db = openDb();
+  if (isIndexEmpty(db)) {
+    console.error(emptyIndexMessage(db));
+    db.close();
+    return 1;
+  }
   const project = current ? indexedProjectForPath(db, process.cwd()) : undefined;
   if (current && !project) {
     db.close();
@@ -1523,11 +1568,6 @@ async function cmdStats(json: boolean, current: boolean): Promise<number> {
   // The shared portfolio shape comes from the same builder as /api/stats;
   // the CLI adds its terminal-only extras on top.
   const portfolio = buildPortfolioStats(db, localDayOfMs(Date.now()), { projectId });
-  if (portfolio.summary.sessions === 0) {
-    console.error(emptyIndexMessage(db));
-    db.close();
-    return 1;
-  }
   const analytics = analyticsRollup(db, projectId);
   // The CLI reports only the concurrency headline, not the per-day series.
   const { peak, parallelDayShare } = concurrency(db, projectId);
@@ -1820,6 +1860,11 @@ async function cmdExport(rest: string[]): Promise<number> {
   }
   const db = openDb();
   try {
+    // Everything but a session file, which is read directly, is found by the index.
+    if (isIndexEmpty(db) && !(scope.kind === "session" && isSessionPath(scope.idOrPath))) {
+      console.error(emptyIndexMessage(db));
+      return 1;
+    }
     // Resolve a project reference exactly as the API does (qualified id, alias,
     // or an unambiguous bare name), so a bare id typed here and one in a
     // bookmark mean the same project.
@@ -1847,11 +1892,6 @@ async function cmdExport(rest: string[]): Promise<number> {
         return 1;
       }
       scope = { kind: "project", projectId: match.id };
-    }
-    // For portfolio/project scope the index must not be empty (otherwise empty zip).
-    if ((scope.kind === "portfolio" || scope.kind === "project") && isIndexEmpty(db)) {
-      console.error(emptyIndexMessage(db));
-      return 1;
     }
     // The default name is ours to pick, so a second export of the day gets its own;
     // a folder the user named is refused when used (`exportBundle`).
@@ -2186,4 +2226,6 @@ async function main(): Promise<number> {
   return code;
 }
 
-process.exit(await main());
+const exitCode = await main();
+await stopClaudeRuns(); // quitting the TUI cancels one without waiting for it
+process.exit(exitCode);

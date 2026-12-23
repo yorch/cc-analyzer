@@ -4,8 +4,16 @@
  * or an operator; `%`, `_` and quotes are looked for as they are.
  */
 
-/** Case folded, and one form for a letter and its accent: macOS paths split them. */
-export const foldText = (text: string): string => text.normalize("NFC").toLowerCase();
+/**
+ * Case folded, and one form for a letter and its accent: macOS paths split them.
+ * The two invisible joiners go: they hold emoji and Persian or Indic words
+ * together, but hardly anyone types them into a search box.
+ */
+export const foldText = (text: string): string =>
+  text
+    .replace(/[\u200c\u200d]/g, "")
+    .normalize("NFC")
+    .toLowerCase();
 
 /** The distinct words of a query, folded. */
 export const words = (query: string): string[] => [
@@ -17,3 +25,6 @@ export function hasTerms(text: string, terms: readonly string[]): boolean {
   const folded = foldText(text);
   return terms.every((term) => folded.includes(term));
 }
+
+/** Whether `text` answers what was typed; an empty query matches everything. */
+export const matchesQuery = (query: string, text: string): boolean => hasTerms(text, words(query));

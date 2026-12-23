@@ -7,6 +7,7 @@ import {
   costFramingNote,
   formatSignalNumber,
   isSessionSignal,
+  matchesQuery,
   SESSION_SIGNALS,
   type SessionSignal,
   type SessionSignalsResponse,
@@ -20,7 +21,7 @@ import {
 import { SCOPE_PARAMS, scopeFilters, signalHref } from "../evidence-link.ts";
 import { count, plural, relTime, usd } from "../format.ts";
 import { PathText } from "../PathText.tsx";
-import { projectMatches, rootLabeller } from "../project-label.ts";
+import { projectText, rootLabeller } from "../project-label.ts";
 import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { SessionLink } from "../SessionLink.tsx";
@@ -177,12 +178,13 @@ function SignalTable({
 }) {
   const [text, setText] = useHashParam<string>("q", "");
   const projectLabel = rootLabeller<SignalSession>(data.rows, useProjects().data);
-  const q = text.trim().toLowerCase();
+  const q = text.trim();
   const filtered = q
-    ? data.rows.filter(
-        (s) =>
-          `${s.title ?? ""} ${s.sessionId ?? ""} ${s.ref}`.toLowerCase().includes(q) ||
-          projectMatches(q, s, projectLabel(s)),
+    ? data.rows.filter((s) =>
+        matchesQuery(
+          q,
+          `${s.title ?? ""} ${s.sessionId ?? ""} ${s.ref} ${projectText(s, projectLabel(s))}`,
+        ),
       )
     : data.rows;
   const sort = useSort(filtered, accessors(projectLabel), "value");

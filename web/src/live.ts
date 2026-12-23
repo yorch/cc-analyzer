@@ -28,12 +28,15 @@ export interface LiveDeps {
 /**
  * Notices an index or cost-basis change made by another process (`cc-analyzer
  * index`, `cc-analyzer cost-basis`) while the page is open. A failed check
- * changes nothing: the views report an unreachable server themselves.
+ * changes nothing: the views report an unreachable server themselves. The first
+ * answer after one counts as a change, so that a view showing that error, or
+ * whose own request failed meanwhile, asks again.
  */
 export function createLive({ live, status, onChange, now = Date.now }: LiveDeps) {
   let state: LiveState = { costBasis: "api", status: null, epoch: 0 };
   let seen: LiveResponse | null = null;
   let statusAt = Number.NEGATIVE_INFINITY;
+  let unreachable = false;
   let running: Promise<void> | null = null;
   /** Bumped by a local write, so an answer asked for before it is ignored. */
   let writes = 0;
@@ -49,13 +52,18 @@ export function createLive({ live, status, onChange, now = Date.now }: LiveDeps)
 
   async function run(maxStatusAgeMs: number): Promise<void> {
     const startedAt = writes;
-    const next = await live();
+    const next = await live().catch((error) => {
+      unreachable = true;
+      throw error;
+    });
     if (startedAt !== writes) return;
     const previous = seen;
     seen = next;
     const moved =
-      previous !== null &&
-      (previous.revision !== next.revision || previous.costBasis !== next.costBasis);
+      unreachable ||
+      (previous !== null &&
+        (previous.revision !== next.revision || previous.costBasis !== next.costBasis));
+    unreachable = false;
     if (moved) set({ costBasis: next.costBasis, epoch: outdated() });
     else if (state.costBasis !== next.costBasis) set({ costBasis: next.costBasis });
     const refreshed = previous?.lastRefreshedAt !== next.lastRefreshedAt;

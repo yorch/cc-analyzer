@@ -149,6 +149,40 @@ describe("sessionWhatIf", () => {
     expect(w.rows[0]?.alternatives.map((a) => a.model)).toContain("claude-sonnet-5-6");
   });
 
+  test("the model somebody already runs is no alternative, however it is spelled", () => {
+    const spellings = [
+      "us.anthropic.claude-haiku-5-5-v1:0",
+      "anthropic.claude-haiku-5-5-20260801-v1:0",
+      "vertex_ai/claude-haiku-5-5@20260801",
+      "claude-haiku-5-5-20260801",
+      "claude-haiku-5-5[1m]",
+    ];
+    const table: PricingTable = {
+      ...bundledPricing,
+      "claude-haiku-5-5": { ...cheapPricing, maxInputTokens: 200_000 },
+      // Every spelling has a price of its own, some with a regional premium.
+      ...Object.fromEntries(spellings.map((id) => [id, { ...cheapPricing, input: 5e-6 }])),
+    };
+    for (const model of spellings) {
+      const w = repriceModelMixes(
+        [
+          { model, calls: 1000, cost: 5, tokens: calls(300_000) },
+          { model: "claude-haiku-4-5", calls: 10, cost: 1, tokens: calls(300_000, 10) },
+        ],
+        table,
+      );
+      const offered = (i: number) => w.rows[i]?.alternatives.map((a) => a.model).sort();
+      expect({ model, offered: offered(0) }).toEqual({
+        model,
+        offered: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      });
+      // Another version of the family is a real alternative, and the calls above
+      // show that the window holds its prompts.
+      expect(offered(1)).toContain("claude-haiku-5-5");
+      expect(w.summary.excluded).toEqual([]);
+    }
+  });
+
   test("unpriceable models are dropped rather than repriced at $0", () => {
     const w = repriceModelMixes(
       [{ model: "totally-unknown-llm", calls: 5, cost: 12, tokens: MIX }],
@@ -207,7 +241,12 @@ describe("indexedCostNote", () => {
     // Not an overlap: the file grew, and an index run is what helps.
     expect(note(0.63, 3, false)).toContain("`cc-analyzer index`");
     expect(note(0.63, 3, false)).not.toContain("another transcript");
-    expect(note(7, 10)).toContain("`cc-analyzer index --rebuild`");
+    // Prices differ. Either side can be the old one, so both remedies are named.
+    for (const cost of [7, 5]) {
+      expect(note(cost, 10)).toContain("different prices");
+      expect(note(cost, 10)).toContain("`cc-analyzer index --rebuild`");
+      expect(note(cost, 10)).toContain("restart of `cc-analyzer serve`");
+    }
   });
 });
 

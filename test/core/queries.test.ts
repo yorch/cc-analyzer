@@ -92,6 +92,15 @@ describe("queries", () => {
   });
 });
 
+test("searchSessions finds joined emoji and Persian words however they are typed", () => {
+  const own = openDb(":memory:");
+  insertSession(own, { path: "/p/a.jsonl", title: "👨\u200d👩\u200d👧 کتاب\u200cها" });
+  insertSession(own, { path: "/p/b.jsonl", title: "other" });
+  for (const q of ["👨\u200d👩\u200d👧", "👩", "کتاب\u200cها", "کتابها", "کتاب"])
+    expect(searchSessions(own, q).sessions.map((r) => r.path)).toEqual(["/p/a.jsonl"]);
+  own.close();
+});
+
 describe("sessionRowById resolution order", () => {
   function seed(rows: [string, string, string, number][]) {
     const d = openDb(":memory:");

@@ -126,6 +126,9 @@ export interface ApiDeps {
   allowWrites?: boolean;
   /** `serve --read-only`: refuse the same routes whatever the request looks like. */
   readOnly?: boolean;
+  /** Asked before every request: a price list that replaced the one in use, or
+   *  undefined. See `watchCachedPricing`. */
+  newPricing?: () => Promise<PricingTable | undefined>;
 }
 
 const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
@@ -135,7 +138,10 @@ const REPORT_CONTENT_TYPE: Record<SessionExportFormat, string> = {
 };
 
 /** Build the JSON API (routes under `/api`). Pure over its db + pricing inputs. */
-export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {}): Hono {
+export function createApi(db: Database, prices: PricingTable, deps: ApiDeps = {}): Hono {
+  let pricing = prices;
+  const revisionOf = (table: PricingTable) => Bun.hash(JSON.stringify(table)).toString(36);
+  let pricingRevision = revisionOf(pricing);
   const resolveClaude = deps.resolveClaudeBinary ?? resolveClaudeBinary;
   const heartbeatMs = deps.heartbeatMs ?? 5000;
   const allowWrites = deps.allowWrites ?? true;
@@ -153,6 +159,17 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
     const site = c.req.header("sec-fetch-site");
     if (site === "cross-site" || site === "same-site") {
       return c.json({ error: "cross-site request refused" }, 403);
+    }
+    return next();
+  });
+
+  // `index` and `pricing update` may bring new prices while this server runs. Its
+  // pages price sessions themselves, so they must not stay on the old ones.
+  api.use("/api/*", async (_c, next) => {
+    const table = await deps.newPricing?.();
+    if (table) {
+      pricing = table;
+      pricingRevision = revisionOf(table);
     }
     return next();
   });
@@ -218,7 +235,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   // endpoints memoize their serialized payload against a cheap fingerprint of
   // the sessions table (row count + newest indexed_at). A reindex — even from
   // another process — changes the fingerprint and invalidates on next request.
-  const fingerprint = (): string => indexRevision(db);
+  // So do new prices, which what-if repricing and the session page read.
+  const fingerprint = (): string => `${indexRevision(db)}:${pricingRevision}`;
   // What an open page polls: no scan, just whether anything it shows has moved.
   api.get("/api/live", (c) => {
     const scanned = lastIndexScanAt(db);
@@ -645,7 +663,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
 
   // The index is a disposable cache, so an indexed path can be stale — a
   // deleted session file must 404 with a hint, not crash into a 500.
-  /** What a page already holds is current while this stays the same. A re-index
+  /** What a page already holds is current while this (and for the analysis, the
+   *  price list) stays the same. A re-index
    *  or a changed preference must not cost it a second read of a huge session. */
   const treeVersion = async (path: string): Promise<string | undefined> => {
     try {
@@ -680,7 +699,10 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
   const sessionNotFound = {
     error: "session not found in the index; if it is new, run `cc-analyzer index`",
   };
-  const staleIndex = { error: "session file is missing; re-run `cc-analyzer index`" };
+  const staleIndex = {
+    error: "session file is missing; re-run `cc-analyzer index`",
+    fileMissing: true,
+  };
 
   // The analysis payload plus a server-computed `insights` sibling: the
   // session-scoped what-if needs the pricing table and the cost rank needs the
@@ -716,7 +738,8 @@ export function createApi(db: Database, pricing: PricingTable, deps: ApiDeps = {
       ...(copies.length > 0 ? { copies } : {}),
     };
     // Before the read, so a line written meanwhile makes the next answer differ.
-    const version = await treeVersion(resolvedPath);
+    const files = await treeVersion(resolvedPath);
+    const version = files && `${files}.${pricingRevision}`;
     if (version !== undefined && c.req.query("have") === version) {
       return c.json({
         unchanged: true,

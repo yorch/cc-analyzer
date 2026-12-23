@@ -536,6 +536,8 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
     [costBasis, week],
   );
   const [copied, setCopied] = useState<"idle" | "copying" | "ok" | "failed">("idle");
+  // Which digest the status speaks of: another week may be on screen by then.
+  const [copiedName, setCopiedName] = useState("");
   // The digest payload carries no `knownLabels`; the markdown's "claude dir"
   // column is decided over the whole portfolio, which `/api/projects` (cached,
   // shared with the other views) already holds. Absent while loading = judge by
@@ -605,6 +607,11 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
     // while that request is in flight would fetch it twice.
     if (copied === "copying") return;
     setCopied("copying");
+    const name = `${contents} digest of ${data.period.start} → ${data.period.end}`;
+    const settle = (result: "ok" | "failed") => {
+      setCopiedName(name);
+      setCopied(result);
+    };
     void (async () => {
       try {
         if (fetched.current.version !== version) fetched.current = { version, digests: new Map() };
@@ -619,9 +626,9 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
         if (digest.costBasis !== costBasis) void checkLive("focus");
         // A redacted digest is labelled by its own rows: real root names stay out.
         const known = digest.redacted ? [] : (digestKnownLabels(allProjects) ?? []);
-        setCopied((await copyText(buildDigestMarkdown(digest, known))) ? "ok" : "failed");
+        settle((await copyText(buildDigestMarkdown(digest, known))) ? "ok" : "failed");
       } catch {
-        setCopied("failed");
+        settle("failed");
       }
     })();
   };
@@ -729,8 +736,9 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
         </button>
         <span className="status" role="status" aria-live="polite">
           {copied === "copying" && "Building the full report…"}
-          {copied === "ok" && `${contents} digest copied to the clipboard.`}
-          {copied === "failed" && "Couldn’t copy — the browser blocked clipboard access."}
+          {copied === "ok" && `${copiedName} copied to the clipboard.`}
+          {copied === "failed" &&
+            `${copiedName}: couldn’t copy — the browser blocked clipboard access.`}
         </span>
       </div>
       <p className="muted digest-contents" aria-live="polite">

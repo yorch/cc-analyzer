@@ -18,6 +18,7 @@ import {
   type IdleCacheBucket,
   INDEXED_COST_CAVEAT,
   type IndexedProject,
+  matchesQuery,
   PORTFOLIO_DIAGNOSTIC_CODES,
   type PortfolioDiagnostic,
   type ProjectCacheRow,
@@ -411,10 +412,10 @@ export function InsightsProject({ id }: { id: string }) {
   const project = projects.data?.find((row) => row.projectId === id);
   const name = shortPath(projectDisplayName(project?.projectPath, id, project?.projectAlias));
   usePageTitle(name, "Insights");
-  const q = query.toLowerCase();
+  const q = query.trim();
   const all = data ?? [];
   const filtered = q
-    ? all.filter((s) => `${s.title ?? ""} ${s.sessionId ?? ""}`.toLowerCase().includes(q))
+    ? all.filter((s) => matchesQuery(q, `${s.title ?? ""} ${s.sessionId ?? ""}`))
     : all;
   const sort = useSort(filtered, SESSION_SORT, "waste");
   const rows = sort.sorted;

@@ -163,7 +163,7 @@ const redactVal = (v: string, redact: boolean, placeholder = REDACTED): string =
 // ---------------------------------------------------------------------------
 
 /** Whether a session reference was typed as a file path rather than an id. */
-function isSessionPath(ref: string): boolean {
+export function isSessionPath(ref: string): boolean {
   return ref.includes("/") || ref.endsWith(".jsonl") || isAbsolute(ref);
 }
 

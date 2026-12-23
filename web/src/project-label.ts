@@ -4,6 +4,7 @@ import {
   projectDisplayName,
   SEVERAL_ROOTS_LABEL,
 } from "../../src/core/project-labels.ts";
+import { matchesQuery } from "../../src/core/search-words.ts";
 import { shortPath } from "./format.ts";
 
 export interface LabelledProjectRow {
@@ -67,17 +68,16 @@ export const rootText = (row: Pick<LabelledProjectRow, "claudeDir" | "rootName">
 
 /** Does a project row match a filter-box query? Matches the displayed label
  *  (which carries a `[root]` tag when the root disambiguates it), the path and
- *  the alias — case-insensitive. Deliberately NOT the raw id or `claudeDir`:
+ *  the alias, every word of the query somewhere in them. Deliberately NOT the raw id or `claudeDir`:
  *  every root path contains `.claude`, and ids embed an 8-hex root slug, so
  *  matching them makes `claude` or `3f` hit every row. A root is findable only
  *  through the tag the user can actually see. */
-export const projectMatches = (query: string, row: LabelledProjectRow, label: string): boolean => {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return [label, row.projectPath, row.projectAlias].some((v) =>
-    (v ?? "").toLowerCase().includes(q),
-  );
-};
+export const projectMatches = (query: string, row: LabelledProjectRow, label: string): boolean =>
+  matchesQuery(query, projectText(row, label));
+
+/** What a filter reads of a project: its label as shown, its path and its alias. */
+export const projectText = (row: LabelledProjectRow, label: string): string =>
+  [label, row.projectPath, row.projectAlias].filter(Boolean).join("\n");
 
 /** Labels for portfolio findings: a finding's `claudeDir` is optional (unscoped
  *  or older findings carry none), so only root-carrying findings take part in
