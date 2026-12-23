@@ -1,0 +1,249 @@
+/** Listings and lookups of the CLI on awkward portfolios: groups, orphans, copied files. */
+import { Database } from "bun:sqlite";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { typeableAlias } from "../../src/cli/listing.ts";
+import { CACHE_FORMAT_VERSION } from "../../src/core/pricing-source.ts";
+import { assistantEvent, promptEvent } from "../helpers/events.ts";
+import { samplePricing } from "../helpers/pricing.ts";
+
+// Spawns real `bun` subprocesses; see test/cli/cli.test.ts for the measurement.
+setDefaultTimeout(20_000);
+
+const cliPath = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
+let tmp = "";
+
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), "cc-analyzer-listing-"));
+  mkdirSync(join(tmp, "claude", "projects"), { recursive: true });
+  mkdirSync(join(tmp, "state"));
+  writeFileSync(
+    join(tmp, "state", "pricing.json"),
+    JSON.stringify({
+      fetchedAt: Date.now(),
+      formatVersion: CACHE_FORMAT_VERSION,
+      table: samplePricing,
+    }),
+  );
+});
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+async function run(args: string[], env: Record<string, string | undefined> = {}) {
+  const proc = Bun.spawn([process.execPath, cliPath, ...args], {
+    env: {
+      ...process.env,
+      CC_ANALYZER_CLAUDE_DIR: join(tmp, "claude"),
+      CC_ANALYZER_STATE_DIR: join(tmp, "state"),
+      CC_ANALYZER_NO_UPDATE_CHECK: "1",
+      CC_ANALYZER_TELEMETRY: "0",
+      ...env,
+    },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { code, stdout, stderr };
+}
+
+/** Write a two-event session that ended on `day`; returns its file. */
+function put(dir: string, id: string, cwd: string, day: string, file = `${id}.jsonl`): string {
+  const path = join(tmp, "claude", "projects", dir, file);
+  mkdirSync(dirname(path), { recursive: true });
+  const events = [
+    promptEvent(`${id}-p`, `${day}T10:00:00.000Z`, `Prompt of ${id}`),
+    assistantEvent({ uuid: `${id}-a`, timestamp: `${day}T10:05:00.000Z` }),
+  ];
+  const side = file.includes("subagents") ? { isSidechain: true } : {};
+  writeFileSync(
+    path,
+    `${events.map((e) => JSON.stringify({ ...e, ...side, sessionId: id, cwd })).join("\n")}\n`,
+  );
+  return path;
+}
+
+const ids = (json: string) => (JSON.parse(json) as { id: string }[]).map((s) => s.id);
+
+test("sessions are listed by last activity, not by file time, with and without an index", async () => {
+  const older = put("-w-app", "older", "/w/app", "2026-03-01");
+  const newer = put("-w-app", "newer", "/w/app", "2026-04-01");
+  // A restore or a clone wrote the older one last.
+  utimesSync(newer, new Date("2026-05-01"), new Date("2026-05-01"));
+  utimesSync(older, new Date("2026-06-01"), new Date("2026-06-01"));
+  const check = async () => {
+    const { stdout } = await run(["sessions", "/w/app", "--json"]);
+    expect(ids(stdout)).toEqual(["newer", "older"]);
+    expect(JSON.parse(stdout)[1]).toMatchObject({
+      lastActivity: "2026-03-01T10:05:00.000Z",
+      modified: "2026-06-01T00:00:00.000Z",
+    });
+  };
+  await check();
+  expect((await run(["index"])).code).toBe(0);
+  await check();
+  // It went on since it was indexed: the index is out of date for it. Its last
+  // event is far from the end, behind lines that carry no date.
+  put("-w-app", "older", "/w/app", "2026-07-01");
+  const filler = `${JSON.stringify({ type: "x", data: "y".repeat(1000) })}\n`.repeat(100);
+  writeFileSync(older, (await Bun.file(older).text()) + filler);
+  expect(ids((await run(["sessions", "/w/app", "--json"])).stdout)).toEqual(["older", "newer"]);
+});
+
+test("a session without its main transcript is counted, listed and opened", async () => {
+  const sub = join("gone", "subagents", "agent-a.jsonl");
+  const path = put("-w-app", "gone", "/w/app", "2026-03-01", sub);
+  const orphan = join(dirname(path), "..", "..", "gone.jsonl");
+  put("-w-app", "whole", "/w/app", "2026-03-02");
+  expect(JSON.parse((await run(["projects", "--json"])).stdout)[0].sessions).toBe(2);
+  expect(ids((await run(["sessions", "/w/app", "--json"])).stdout)).toEqual(["whole", "gone"]);
+  for (const ref of ["gone", orphan]) {
+    for (const command of ["analyze", "doctor"]) {
+      const r = await run([command, ref, "--json"]);
+      expect(r.stderr).toContain("main transcript of this session is gone");
+      expect(JSON.parse(r.stdout)).toBeObject();
+    }
+  }
+  expect(existsSync(join(tmp, "state", "index.db"))).toBe(false);
+  expect((await run(["analyze", join(dirname(orphan), "nope.jsonl")])).code).toBe(1);
+  await run(["index"]);
+  const out = join(tmp, "out");
+  expect((await run(["export", "--session", "gone", "--out", out])).code).toBe(0);
+  expect(readdirSync(join(out, "sessions"))).toHaveLength(1);
+});
+
+test("projects that share an alias are one row, and the alias lists them all", async () => {
+  put("-w-a", "one", "/w/a", "2026-03-01");
+  put("-w-b", "two", "/w/b", "2026-03-02");
+  put("-w-c", "three", "/w/c", "2026-03-03");
+  await run(["archive", "set", join(tmp, "archive")]);
+  await run(["archive", "run"]);
+  await run(["index"]);
+  for (const path of ["/w/a", "/w/b"]) {
+    const r = await run(["archive", "alias", "set", path, "Shop Web"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain("no indexed session");
+  }
+  expect((await run(["archive", "alias", "set", "/w/zzz", "Other"])).stderr).toContain(
+    "no indexed session ran in /w/zzz",
+  );
+  await run(["index"]);
+
+  const { stdout } = await run(["projects"]);
+  expect(stdout).toContain("2 projects");
+  expect(stdout).toMatch(/ 2 {2}Shop Web .*"Shop Web"/);
+  // Scripts keep one entry per directory.
+  expect(JSON.parse((await run(["projects", "--json"])).stdout)).toHaveLength(3);
+  expect(ids((await run(["sessions", "Shop Web", "--json"])).stdout)).toEqual(["two", "one"]);
+  const member = await run(["sessions", "/w/a", "--json"]);
+  expect(ids(member.stdout)).toEqual(["one"]);
+  expect(member.stderr).toContain('cc-analyzer sessions "Shop Web"');
+
+  renameSync(join(tmp, "archive"), join(tmp, "elsewhere"));
+  const away = await run(["archive", "alias", "list"]);
+  expect(away.code).toBe(0);
+  expect(away.stderr).toContain("not available");
+  expect(away.stdout).toContain("/w/b");
+  expect(away.stdout).toContain("Shop Web");
+  // Sessions that exist only there stay, and the run says so.
+  rmSync(join(tmp, "claude", "projects", "-w-c", "three.jsonl"));
+  renameSync(join(tmp, "elsewhere"), join(tmp, "archive"));
+  await run(["index"]);
+  renameSync(join(tmp, "archive"), join(tmp, "elsewhere"));
+  expect((await run(["index"])).stdout).toContain("1 more session was kept");
+});
+
+test("setting an archive of other computers asks who this one is", async () => {
+  put("-w-a", "one", "/w/a", "2026-03-01");
+  await run(["archive", "set", join(tmp, "archive")]);
+  await run(["archive", "run"]);
+  mkdirSync(join(tmp, "state2"));
+  const r = await run(["archive", "set", join(tmp, "archive")], {
+    CC_ANALYZER_STATE_DIR: join(tmp, "state2"),
+  });
+  expect(r.code).toBe(0);
+  expect(r.stdout).toContain("archive machine adopt");
+  expect(r.stdout).toContain("archive machine keep");
+});
+
+test("an index that was never built, or that an update emptied, says so", async () => {
+  const none = await run(["index", "--check"]);
+  expect(none.code).toBe(0);
+  expect(none.stdout).toContain("There is no index yet.");
+  put("-w-a", "one", "/w/a", "2026-03-01");
+  const waiting = await run(["index", "--check"]);
+  expect(waiting.code).toBe(1);
+  expect(waiting.stdout).toContain("no index yet: 1 session to index");
+  expect((await run(["stats"])).stderr).toContain("Index is empty. Run `cc-analyzer index` first.");
+
+  await run(["index"]);
+  const db = new Database(join(tmp, "state", "index.db"));
+  db.run("UPDATE meta SET value = '25' WHERE key = 'schema_version'");
+  db.close();
+  for (const command of ["stats", "insights", "report", "audit"]) {
+    const r = await run([command]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("needs to rebuild the index");
+  }
+  expect((await run(["index", "--check"])).stdout).toContain("needs a rebuild after the update");
+  await run(["index"]);
+  expect((await run(["stats"])).code).toBe(0);
+  expect((await run(["index", "--check"])).stdout).toContain("Index is current");
+});
+
+test("doctor names the lines it means", async () => {
+  const path = put("-w-a", "one", "/w/a", "2026-03-01");
+  writeFileSync(path, `${await Bun.file(path).text()}{broken\n{"type":"user","message":7}\n`);
+  const { stdout } = await run(["doctor", path]);
+  expect(stdout).toContain("  Line 3\n");
+  expect(stdout).toContain("  Line 4\n");
+});
+
+test("telemetry on says when the environment still turns it off", async () => {
+  const env = { CC_ANALYZER_TELEMETRY: undefined, CI: undefined };
+  const off = await run(["telemetry", "on"], { ...env, DO_NOT_TRACK: "1" });
+  expect(off.code).toBe(0);
+  expect(off.stdout).toContain("still OFF");
+  expect(off.stdout).toContain("DO_NOT_TRACK");
+});
+
+test("help for one command, and a short error for one that does not exist", async () => {
+  for (const args of [
+    ["help", "index"],
+    ["index", "--help"],
+  ]) {
+    const r = await run(args);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("--rebuild");
+    expect(r.stdout).not.toContain("cc-analyzer stats");
+  }
+  for (const args of [["indx"], ["help", "indx"]]) {
+    const r = await run(args);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr.trim().split("\n")).toHaveLength(1);
+    expect(r.stderr).toContain("Did you mean `index`?");
+  }
+});
+
+test("an alias is printed as it can be typed", () => {
+  expect(typeableAlias("shop")).toBe("shop");
+  expect(typeableAlias("Shop Web")).toBe('"Shop Web"');
+  expect(typeableAlias("Shop $(x)")).toMatch(/^alias~/);
+  expect(typeableAlias("-flag")).toMatch(/^alias~/);
+});
