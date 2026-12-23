@@ -162,8 +162,24 @@ describe("buildSessionDiagnostics · edit-test-thrash", () => {
   test("fires as info at a streak of 3 and escalates to warning at 4", () => {
     const info = find(3);
     expect(info?.severity).toBe("info");
-    expect(info?.evidence).toBe("3 consecutive failing test runs without a pass.");
+    // No edit in between, so it is the same tests run again, not an edit-test loop.
+    expect(info?.title).toBe("Failing tests were run again without an edit");
+    expect(info?.evidence).toBe(
+      "3 consecutive failing test runs without a pass, and no Edit or Write between them.",
+    );
     expect(find(4)?.severity).toBe("warning");
+  });
+
+  test("is called a loop only when a file was edited between the runs", () => {
+    const [first, ...rest] = failingRuns(3);
+    const [run, failed, ...others] = rest;
+    const edit = toolUse("e-1", "Edit", { file_path: "/p/a.ts" });
+    const events = [first, run, failed, edit, ...others] as SessionEvent[];
+    const f = buildSessionDiagnostics(analyzeSession(events, pricing)).find(
+      (d) => d.code === "edit-test-thrash",
+    );
+    expect(f?.title).toBe("Edit-test loop repeated without progress");
+    expect(f?.evidence).toContain("with 1 file edit between them");
   });
 
   test("stays quiet at a streak of 2", () => {

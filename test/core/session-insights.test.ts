@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { ModelUsage, SessionAnalysis } from "../../src/core/analyze.ts";
 import type { PricingTable, TokenCounts } from "../../src/core/pricing.ts";
 import {
+  indexedCostNote,
+  parseCoverageNote,
   repriceModelMixes,
+  retriesText,
   sessionOutcomes,
   sessionWhatIf,
 } from "../../src/core/session-insights.ts";
@@ -103,4 +106,55 @@ describe("sessionOutcomes", () => {
     } as SessionAnalysis;
     expect(sessionOutcomes(tiny).costPerActiveHour).toBeUndefined();
   });
+});
+
+describe("indexedCostNote", () => {
+  const totals = { apiCalls: 10, cost: { total: 6.2 } } as SessionAnalysis["totals"];
+  const note = (cost: number, apiCalls: number, current = true) =>
+    indexedCostNote({ cost, apiCalls, current }, totals);
+
+  test("says nothing when lists show the same cost, or the session is not indexed", () => {
+    expect(note(6.2, 10)).toBeUndefined();
+    expect(note(6.2001, 9)).toBeUndefined();
+    expect(indexedCostNote(undefined, totals)).toBeUndefined();
+  });
+
+  test("names the one cause that applies", () => {
+    expect(note(0.63, 3)).toContain("count $0.63 for this session, not $6.20");
+    expect(note(0.63, 3)).toContain("7 of its API calls are also in another transcript");
+    expect(note(0.63, 9)).toContain("1 of its API calls is also");
+    // Not an overlap: the file grew, and an index run is what helps.
+    expect(note(0.63, 3, false)).toContain("`cc-analyzer index`");
+    expect(note(0.63, 3, false)).not.toContain("another transcript");
+    expect(note(7, 10)).toContain("`cc-analyzer index --rebuild`");
+  });
+});
+
+describe("parseCoverageNote", () => {
+  const cover = (over: object) =>
+    parseCoverageNote({
+      lines: 1000,
+      parseErrors: 0,
+      unknownEvents: 0,
+      bookkeepingEvents: 100,
+      ...over,
+    });
+
+  test("speaks for any lost line, and for unknown ones only in numbers that matter", () => {
+    expect(cover({})).toBeUndefined();
+    expect(parseCoverageNote(undefined)).toBeUndefined();
+    expect(cover({ unknownEvents: 5 })).toBeUndefined();
+    expect(cover({ parseErrors: 1 })).toStartWith("1 line of this session could not be read.");
+    expect(cover({ unknownEvents: 50 })).toContain("50 lines of this session had an unknown");
+    expect(cover({ parseErrors: 3, unknownEvents: 50 })).toContain("read, and 50 lines had");
+  });
+});
+
+test("retriesText names the part that only ran a test again", () => {
+  expect(retriesText({ retries: 0, testRetries: 0 })).toBe("none");
+  expect(retriesText({ retries: 1, testRetries: 0 })).toBe("1 repeated identical call");
+  expect(retriesText({ retries: 12, testRetries: 11 })).toBe(
+    "12 repeated identical calls (11 test runs)",
+  );
+  expect(retriesText({ retries: 2, testRetries: 2 })).toContain("(all test runs)");
 });

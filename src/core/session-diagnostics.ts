@@ -9,6 +9,7 @@
 import type { SessionAnalysis } from "./analyze.ts";
 import { buildContextSeries } from "./chart-series.ts";
 import { formatUSD, pct } from "./format-shared.ts";
+import { ownValue } from "./records.ts";
 import { CORRECTION_CAVEAT, THRASH_REREAD_MIN, THRASH_STREAK_MIN } from "./stats-types.ts";
 
 /** Rewrites no expired cache explains: three in a row are a pattern, where one or two can
@@ -18,8 +19,8 @@ const REWRITE_RUN_MIN = 3;
 const REWRITE_MIN_COST = 1;
 const REWRITE_COST_SHARE = 0.05;
 
-/** Edit-test thrash escalates to a warning here: four consecutive failing test
- * runs without a pass is the loop clearly repeating, not a debugging step. */
+/** A failing test streak escalates to a warning here: four consecutive failing test
+ * runs without a pass is clearly no progress, not a debugging step. */
 const THRASH_STREAK_WARN = 4;
 
 /** Redundant reads escalate to a warning at eight — at that point whole files
@@ -74,8 +75,9 @@ export interface SessionDiagnostic {
  *   compaction recovered little practical headroom.
  * - Cost concentration requires at least three turns, so short sessions are not
  *   called concentrated by construction.
- * - Edit-test thrash starts at three consecutive failing test runs (warning at
- *   four) — two fails in a row is a normal debugging step.
+ * - `edit-test-thrash` starts at three consecutive failing test runs (warning at
+ *   four) — two fails in a row is a normal debugging step. It is called a loop
+ *   only when a file was edited between the runs.
  * - Repeated reads start at four redundant reads, or one file read four times
  *   (warning at eight redundant) — a re-read or two happens in any session.
  * - Correction loops start at three correction turns that are also a quarter
@@ -215,14 +217,25 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
 
   if (analysis.testFailStreak >= THRASH_STREAK_MIN) {
     const streak = analysis.testFailStreak;
+    const edits = analysis.testStreakEdits;
     diagnostics.push({
       code: "edit-test-thrash",
       severity: streak >= THRASH_STREAK_WARN ? "warning" : "info",
-      title: "Edit-test loop repeated without progress",
-      evidence: `${streak} consecutive failing test runs without a pass.`,
-      action:
-        "Step back and read the failure output carefully, or bisect — repeated blind " +
-        "edit-test cycles burn tokens; consider asking for a different approach.",
+      ...(edits > 0
+        ? {
+            title: "Edit-test loop repeated without progress",
+            evidence: `${streak} consecutive failing test runs without a pass, with ${edits} file edit${edits === 1 ? "" : "s"} between them.`,
+            action:
+              "Step back and read the failure output carefully, or bisect — repeated blind " +
+              "edit-test cycles burn tokens; consider asking for a different approach.",
+          }
+        : {
+            title: "Failing tests were run again without an edit",
+            evidence: `${streak} consecutive failing test runs without a pass, and no Edit or Write between them.`,
+            action:
+              "Running the tests again without a change rarely helps. Read the output of the first " +
+              "failure and ask for a change before the next run.",
+          }),
     });
   }
 
@@ -230,7 +243,7 @@ export function buildSessionDiagnostics(analysis: SessionAnalysis): SessionDiagn
     // Only files with per-chain redundant reads are candidates (most re-read
     // first); their session-wide count is display evidence, never the trigger.
     const topFile = analysis.rereadFiles[0];
-    const topReads = topFile !== undefined ? (analysis.rereadCounts[topFile] ?? 0) : 0;
+    const topReads = topFile !== undefined ? (ownValue(analysis.rereadCounts, topFile) ?? 0) : 0;
     if (
       analysis.redundantReads >= THRASH_REREAD_MIN ||
       (analysis.redundantReads >= 2 && topFile !== undefined && topReads >= SINGLE_FILE_READS)

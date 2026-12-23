@@ -455,6 +455,59 @@ describe("analyzeSession · thrash detection", () => {
       result("t3", true),
     ]);
     expect(a.testFailStreak).toBe(3);
+    expect(a.testStreakEdits).toBe(2);
+    expect(a.testRetries).toBe(0);
+  });
+
+  test("only edits between the streak's own runs count", () => {
+    const edit = (id: string) => toolUse(id, "Edit", { file_path: "/p/x.ts" });
+    const a = analyzeLines([
+      prompt(),
+      edit("e1"),
+      testRun("t1"),
+      result("t1", true),
+      testRun("t2"),
+      result("t2", true),
+      testRun("t3"),
+      result("t3", true),
+      edit("e2"),
+    ]);
+    expect(a.testFailStreak).toBe(3);
+    expect(a.testStreakEdits).toBe(0);
+    // The same calls are retries too, which is what a reader is told.
+    expect([a.retries, a.testRetries]).toEqual([2, 2]);
+    expect([a.turns[0]?.retries, a.turns[0]?.testRetries]).toEqual([2, 2]);
+  });
+
+  test("an edit by a subagent counts for the main chain's streak", () => {
+    const a = analyzeLines([
+      prompt(),
+      testRun("t1"),
+      result("t1", true),
+      toolUse("e1", "Edit", { file_path: "/p/x.ts" }, { isSidechain: true, agentId: "a1" }),
+      testRun("t2"),
+      result("t2", true),
+    ]);
+    expect([a.testFailStreak, a.testStreakEdits]).toEqual([2, 1]);
+  });
+
+  test("a tool, skill or stop reason named like an Object member is counted", () => {
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      const a = analyzeLines([
+        prompt(),
+        toolUse("x1", name, { a: 1 }),
+        result("x1", true),
+        toolUse("x2", name, { a: 1 }),
+        toolUse("s1", "Skill", { skill: name }),
+      ]);
+      expect(a.tools[name]).toBe(2);
+      expect(a.toolErrors[name]).toBe(1);
+      expect(a.retriesByTool[name]).toBe(1);
+      expect(a.skills[name]).toBe(1);
+      expect(a.skillTurnCosts[name]?.turns).toBe(1);
+      expect(a.turns[0]?.toolCounts[name]).toBe(2);
+      expect(a.toolErrors.valueOf).toBeUndefined();
+    }
   });
 
   test("a new turn resets the streak (consistent with retry cursors)", () => {

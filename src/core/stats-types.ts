@@ -781,9 +781,9 @@ export interface RetryToolRow {
  * beside the shape, so the rollup, the session diagnostics, and the portfolio
  * rules count a "thrashing session" identically. */
 
-/** A session counts as edit-test thrashing at this many consecutive failing
- * test runs without a pass. Two fails in a row is a normal debugging step;
- * three is the loop repeating without progress. */
+/** A session counts as test-thrashing at this many consecutive failing test runs
+ * without a pass, with or without edits in between. Two fails in a row is a
+ * normal debugging step; three is no progress. */
 export const THRASH_STREAK_MIN = 3;
 
 /** A session counts as reread-heavy at this many redundant reads (3rd+ read of
@@ -801,6 +801,9 @@ export interface RereadFileRow {
 export interface ThrashStats {
   /** Sessions whose longest consecutive-failing-test streak ≥ THRASH_STREAK_MIN. */
   testThrashSessions: number;
+  /** The part of those with a file edit between the runs of that streak: an
+   * edit-test loop. In the rest the tests were run again without an edit. */
+  editTestSessions: number;
   /** The worst such streak anywhere in the portfolio. */
   worstTestFailStreak: number;
   /** Σ redundant Read invocations across all sessions. */
@@ -891,6 +894,8 @@ export interface AnalyticsRollup {
 export interface RetryStats {
   /** Total repeated-identical tool calls across the portfolio. */
   total: number;
+  /** The part of `total` that ran the same test command again. */
+  testReruns: number;
   /** Sessions with at least one retry. */
   sessions: number;
   byTool: RetryToolRow[];

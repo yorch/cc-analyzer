@@ -21,7 +21,9 @@ import {
   buildTurnSeries,
   burstAttributionNote,
   type ContextGrowthEntry,
+  cacheHitPct,
   groupSidechainBursts,
+  headroomTarget,
   modelMixRows,
   pctOfLimit,
   projectHeadroom,
@@ -44,6 +46,7 @@ import { parseSessionTree } from "../../core/parser.ts";
 import { getAnalysisModel, getCostBasis, setAnalysisModel } from "../../core/prefs.ts";
 import { cacheTokens, ioTokens, type PricingTable } from "../../core/pricing.ts";
 import type { IndexedSession } from "../../core/queries.ts";
+import { ownValue } from "../../core/records.ts";
 import { buildSessionDiagnostics } from "../../core/session-diagnostics.ts";
 import { sessionExporter, sessionExportFilename } from "../../core/session-export.ts";
 import {
@@ -355,16 +358,17 @@ export function SessionDetailScreen({ session, pricing, isActive, columns, rows,
 
 /** One-line vitals for the session, always visible above the body. */
 function SummaryBand({ a }: { a: SessionAnalysis }) {
-  const io = ioTokens(a.totals.tokens);
-  const cache = cacheTokens(a.totals.tokens);
-  const cachePct = io + cache > 0 ? `${Math.round((cache / (io + cache)) * 100)}%` : "—";
+  // The number the charts tab shows, not cached tokens over all tokens: that is
+  // near 100% in any long session, however often the cache was missed.
+  const hit = useMemo(() => cacheHitPct(a), [a]);
   const models = Object.keys(a.models).join(", ") || "-";
   return (
     <Text color={role.muted} wrap="truncate-end">
       <Text color={role.cost}>{formatUSD(a.totals.cost.total)}</Text>
       {a.totals.cost.estimated ? " (est)" : ""} · {plural(a.totals.turns, "turn")} ·{" "}
-      {plural(a.totals.apiCalls, "call")} · {plural(a.totals.toolCalls, "tool")} · cache {cachePct}{" "}
-      · {truncate(models, 28)} · {formatDuration(a.durationMs)}
+      {plural(a.totals.apiCalls, "call")} · {plural(a.totals.toolCalls, "tool")} · cache hit{" "}
+      {hit === undefined ? "—" : `${hit}%`} · {truncate(models, 28)} ·{" "}
+      {formatDuration(a.durationMs)}
     </Text>
   );
 }
@@ -829,7 +833,7 @@ function ChartsView({
     ? ` (${pctOfLimit(ctx.peakTokens, ctx.contextLimit)}% of ${formatCount(ctx.contextLimit)})`
     : "";
   const headroomLabel = headroom
-    ? ` · ~${formatCount(headroom.callsToLimit)} calls to window (+${formatCount(
+    ? ` · ~${formatCount(headroom.callsToLimit)} calls to ${headroomTarget(headroom)} (+${formatCount(
         Math.round(headroom.perCallTokens),
       )} tok/call)`
     : "";
@@ -1438,7 +1442,7 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
           (() => {
             const sorted = Object.entries(a.tools).sort((x, y) => y[1] - x[1]);
             const shown = sorted.slice(0, 6).map(([tool, count]) => {
-              const errs = a.toolErrors[tool] ?? 0;
+              const errs = ownValue(a.toolErrors, tool) ?? 0;
               return `${tool}:${count} (${errs} err ${errorRate(errs, count)})`;
             });
             const more = sorted.length > 6 ? ` +${sorted.length - 6} more` : "";
@@ -1452,8 +1456,8 @@ function SummaryView({ a, whatIf }: { a: SessionAnalysis; whatIf: WhatIfRepricin
             (() => {
               const sorted = Object.entries(a.skills).sort((x, y) => y[1] - x[1]);
               const shown = sorted.slice(0, 6).map(([skill, uses]) => {
-                const attr = a.skillTurnCosts[skill];
-                const errs = a.skillErrors[skill] ?? 0;
+                const attr = ownValue(a.skillTurnCosts, skill);
+                const errs = ownValue(a.skillErrors, skill) ?? 0;
                 const errPct = errorRate(errs, uses);
                 const cost = formatUSD(attr?.cost ?? 0);
                 return `${skill}:${uses} (${attr?.turns ?? 0} turns ${cost} ${errs} err ${errPct})`;

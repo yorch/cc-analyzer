@@ -24,8 +24,14 @@ import {
 } from "../core/portfolio-diagnostics.ts";
 import type { TokenCounts } from "../core/pricing.ts";
 import { type KnownLabel, labelProjects, projectDisplayName } from "../core/project-labels.ts";
+import { ownValue } from "../core/records.ts";
 import { buildSessionDiagnostics } from "../core/session-diagnostics.ts";
-import { OUTCOME_CAVEAT, outcomeRows, sessionOutcomes } from "../core/session-insights.ts";
+import {
+  OUTCOME_CAVEAT,
+  outcomeRows,
+  retriesText,
+  sessionOutcomes,
+} from "../core/session-insights.ts";
 import {
   formatSignalValue,
   type SessionsEvidence,
@@ -248,7 +254,7 @@ export function renderSessionSummary(
           "test runs",
           a.testRuns > 0 ? `${a.testRuns} (${a.testFailures} failed)` : "none detected",
         ],
-        ["tool-call churn", a.retries > 0 ? `${a.retries} repeated identical calls` : "none"],
+        ["tool-call churn", retriesText(a)],
         // One corrections line when either counter fired; the shared
         // CORRECTION_CAVEAT prints right under the table.
         ...(a.correctionTurns > 0 || a.interruptionTurns > 0
@@ -373,7 +379,7 @@ export function renderSessionSummary(
       table(
         ["tool", "count", "errors", "err %"],
         toolRows.map(([t, c]) => {
-          const errs = a.toolErrors[t] ?? 0;
+          const errs = ownValue(a.toolErrors, t) ?? 0;
           return [t, String(c), String(errs), errorRate(errs, c)];
         }),
         { align: ["left", "right", "right", "right"] },
@@ -390,8 +396,8 @@ export function renderSessionSummary(
       table(
         ["skill", "uses", "turns", "turn $", "errors", "err %"],
         skillEntries.map(([s, n]) => {
-          const attributed = a.skillTurnCosts[s];
-          const errs = a.skillErrors[s] ?? 0;
+          const attributed = ownValue(a.skillTurnCosts, s);
+          const errs = ownValue(a.skillErrors, s) ?? 0;
           const errPct = errorRate(errs, n);
           return [
             s,

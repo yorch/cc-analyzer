@@ -386,7 +386,7 @@ function ReliabilityPanel({
         {thrash.testThrashSessions > 0 ? (
           <>
             <Text color={role.body}>
-              {formatCount(thrash.testThrashSessions)} sessions in edit→test→fail loops
+              {formatCount(thrash.testThrashSessions)} sessions with 3+ failing test runs in a row
             </Text>
             <Text color={role.muted}> · worst streak {thrash.worstTestFailStreak}</Text>
           </>
