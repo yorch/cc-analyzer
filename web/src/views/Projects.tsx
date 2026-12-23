@@ -16,6 +16,7 @@ import { link, useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 
@@ -51,6 +52,7 @@ export function Projects() {
   // computed here on possibly-empty fallback data during loading/error, same
   // pattern as Project.tsx and Dashboard.tsx.
   const projects = useProjects();
+  usePageTitle("Projects");
   const insights = useAsync((signal) => api.insights(signal), []);
   const [query, setQuery] = useHashParam<string>("q", "");
 

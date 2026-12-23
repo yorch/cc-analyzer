@@ -37,12 +37,15 @@ import { sectionId, signalHref } from "../evidence-link.ts";
 import { maxOf, minOf } from "../extent.ts";
 import { count, distinctTails, plural, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
+import { useCostWords } from "../live-store.ts";
+import { tabTitle } from "../page-title.ts";
 import { projectMatches, shortRootLabeller } from "../project-label.ts";
 import { useHashParam } from "../router.ts";
 import { SearchField } from "../SearchField.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { areaPath, chartBox, linePath, xScale } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { useSectionFocus } from "../useSectionFocus.ts";
 import { type Accessors, useSort } from "../useSort.ts";
@@ -784,8 +787,10 @@ type ToolView = (typeof TOOL_VIEWS)[number];
 export function Tools() {
   const { data, error, loading, retry } = useAsync(() => api.analytics(), [], "analytics");
   const known = useProjects().data;
+  const words = useCostWords();
   useSectionFocus();
   const [view, setView] = useHashParam<ToolView>("view", "tools", TOOL_VIEWS);
+  usePageTitle(tabTitle(view), "Tools & skills");
   const [query, setQuery] = useHashParam<string>("q", "");
   if (loading) return <LoadingNotice>Loading analytics…</LoadingNotice>;
   if (error)
@@ -881,7 +886,7 @@ export function Tools() {
           {sc.summary.cost > 0 && (
             <>
               <p className="muted">
-                Sidechain (subagent) spend: <strong>{usd(sc.summary.cost)}</strong> ·{" "}
+                Sidechain (subagent) {words.spend}: <strong>{usd(sc.summary.cost)}</strong> ·{" "}
                 {(sc.summary.share * 100).toFixed(0)}% of total · {count(sc.summary.calls)} API
                 calls
               </p>

@@ -97,6 +97,32 @@ describe("EvidenceLinks", () => {
   });
 });
 
+describe("charts of very little data", () => {
+  const svg = async (component: string, props: object) => {
+    const charts = await import(`${WEB}/trend-charts.tsx`);
+    return renderToStaticMarkup(createElement(charts[component], props));
+  };
+  test("a lone point is drawn in the middle, clear of the y labels", async () => {
+    expect(await svg("LineMarks", { values: [3], max: 3, H: 100 })).toContain('cx="450"');
+  });
+  test("a lone day of models is a column with a width", async () => {
+    const html = await svg("ModelMix", {
+      rows: [{ day: "2026-07-01", model: "claude-opus-4-7", cost: 2 }],
+    });
+    expect(html).toContain("M 410.0,");
+    expect(html).toContain("490.0,");
+  });
+  test("an axis never prints the same label twice", async () => {
+    const ticks = async (max: number, format: (v: number) => string) =>
+      [...(await svg("YAxis", { max, y: () => 0, format })).matchAll(/<text[^>]*>([^<]*)</g)].map(
+        (m) => m[1],
+      );
+    expect(await ticks(1e-9, (v) => `${v.toFixed(1)}%`)).toEqual(["0.0%"]);
+    expect(await ticks(1, (v) => String(Math.round(v)))).toEqual(["0", "1"]);
+    expect(await ticks(10, String)).toEqual(["0", "10", "5"]);
+  });
+});
+
 test("picking one of several same-named projects stays on the page that asked", async () => {
   const { AmbiguousProjectNotice } = await import(`${WEB}/AsyncNotice.tsx`);
   const { signalHref } = await import(`${WEB}/evidence-link.ts`);

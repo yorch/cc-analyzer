@@ -45,6 +45,7 @@ import { Card } from "../Card.tsx";
 import { DiagnosticList } from "../DiagnosticList.tsx";
 import { ExportMenu } from "../ExportMenu.tsx";
 import { cacheOf, count, duration, ioOf, plural, tokensOf, usd } from "../format.ts";
+import { tabTitle } from "../page-title.ts";
 import { link, scrollHistory, useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import { SessionCharts } from "../SessionCharts.tsx";
@@ -59,6 +60,7 @@ import {
   windowAt,
 } from "../transcript-window.ts";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 import { useWindowed } from "../useWindowed.tsx";
@@ -145,6 +147,12 @@ export function Session({ id }: { id: string }) {
   // fetch, `transcript` still holds the idle null — treat that as loading.
   const transcriptLoading =
     transcript.loading || (wanted && transcript.data === null && !transcript.error);
+
+  usePageTitle(
+    analysis.data && (analysis.data.title ?? analysis.data.sessionId ?? id),
+    tabTitle(tab),
+    "Session",
+  );
 
   if (analysis.loading) return <LoadingNotice>Loading session…</LoadingNotice>;
   if (analysis.error)

@@ -45,6 +45,7 @@ import {
 import { areaPath, linePath } from "./chart-path.ts";
 import { maxOf } from "./extent.ts";
 import { count, duration, usd } from "./format.ts";
+import { useCostWords } from "./live-store.ts";
 import { link, useHashParam } from "./router.ts";
 import { Seg } from "./Seg.tsx";
 import { SessionLink } from "./SessionLink.tsx";
@@ -107,11 +108,14 @@ export function YAxis({
   scale?: number;
 }) {
   if (!(max > 0)) return null;
+  // A tick that prints the same text as another says nothing, or something
+  // wrong: an error rate that never left 0% read "0.0%" three times, and a peak
+  // of one session put a second "1" at the middle.
   const ticks = [
+    { key: "zero", value: 0 },
     { key: "max", value: max },
     { key: "mid", value: max / 2 },
-    { key: "zero", value: 0 },
-  ];
+  ].filter((t, i, all) => all.findIndex((o) => format(o.value) === format(t.value)) === i);
   // No aria-hidden: the enclosing svg is role="img" with its own label, so
   // assistive tech never walks into these marks anyway.
   return (
@@ -260,11 +264,12 @@ export const ChartData = memo(function ChartData({
   );
 });
 
-/** x position of point i out of n across a `width` viewport. */
+/** x position of point i out of n across a `width` viewport. A lone point sits in
+ *  the middle: at the left edge it would hide under the y labels. */
 export const xScale =
   (n: number, width = CHART_W, pad = CHART_PAD) =>
   (i: number): number =>
-    n <= 1 ? pad : (i / (n - 1)) * (width - pad * 2) + pad;
+    n <= 1 ? width / 2 : (i / (n - 1)) * (width - pad * 2) + pad;
 
 /** The marks of a line chart: everything that does not depend on the pointer,
  *  so a hover re-renders one crosshair instead of the whole series. */
@@ -493,7 +498,7 @@ export function LineChart({
             reset zoom ({n} of {full})
           </button>
         ) : (
-          <span className="muted">drag to zoom · click to pin</span>
+          <span className="muted">{full > 2 ? "drag to zoom · " : ""}click to pin</span>
         )}
         <span>{vLabels[n - 1]}</span>
       </div>
@@ -504,16 +509,12 @@ export function LineChart({
 
 /* ——— Burn panel (owns its metric/granularity controls) ———————————————— */
 
-const BURN_TITLES: Record<BurnMetric, string> = {
-  cost: "Spend",
-  tokens: "Tokens",
-  sessions: "Sessions",
-};
-
 export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] }) {
   const metrics = ["cost", "tokens", "sessions"] as const;
   const granularities = ["day", "week", "month"] as const;
   const [metric, setMetric] = useHashParam<BurnMetric>("burn", "cost", metrics);
+  const words = useCostWords();
+  const title = { cost: words.Spend, tokens: "Tokens", sessions: "Sessions" }[metric];
   // Day granularity plots one point per calendar day, and a long history
   // collapses into moiré. `fitGranularity` picks the finest bucketing that
   // still gives each point `MIN_PX_PER_POINT`.
@@ -585,7 +586,7 @@ export const BurnPanel = memo(function BurnPanel({ daily }: { daily: DayRow[] })
             format={(v) => fmt(metric, v)}
             height={220}
             area
-            title={BURN_TITLES[metric]}
+            title={title}
           />
         </>
       )}
@@ -615,11 +616,15 @@ const MIX_TABLE_MAX_DAYS = 92;
 
 export const ModelMix = memo(function ModelMix({ rows }: { rows: ModelDayRow[] }) {
   // Guard here so the chart body's hooks stay unconditional (rules of hooks).
-  if (rows.length === 0) return <EmptyNotice>No dated model spend in the index.</EmptyNotice>;
+  if (rows.length === 0) return <EmptyNotice>No dated model usage in the index.</EmptyNotice>;
   return <ModelMixChart rows={rows} />;
 });
 
+/** Half the width of the column a one-day model mix is drawn as. */
+const LONE_DAY_HALF_W = 40;
+
 function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
+  const words = useCostWords();
   const firstDay = rows[0]?.day ?? "";
   const lastDay = rows[rows.length - 1]?.day ?? "";
   const modelTotals = new Map<string, number>();
@@ -658,7 +663,9 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
     ...days.map((d) => models.reduce((s, m) => s + (byDay.get(d)?.get(m) ?? 0), 0)),
     1e-9,
   );
-  const x = (i: number) => (days.length <= 1 ? pad : (i / (days.length - 1)) * (W - pad * 2) + pad);
+  const x = xScale(days.length, W, pad);
+  // One day has no width to fill between, so its bands become one stacked column.
+  const edges = days.length === 1 ? [-LONE_DAY_HALF_W, LONE_DAY_HALF_W] : [0];
   const y = (v: number) => H - pad - (v / maxTotal) * (H - pad * 2);
   // Cumulative tops per band: band k fills between top(k-1) and top(k).
   const cum = days.map(() => 0);
@@ -668,12 +675,10 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
       cum[i] = (cum[i] ?? 0) + (byDay.get(d)?.get(model) ?? 0);
     });
     const upper = [...cum];
-    const fwd = upper.map((v, i) => `${i === 0 ? "M" : "L"} ${x(i).toFixed(1)},${y(v).toFixed(1)}`);
-    const back = lower
-      .map((v, i) => `L ${x(i).toFixed(1)},${y(v).toFixed(1)}`)
-      .reverse()
-      .join(" ");
-    return { model, path: `${fwd.join(" ")} ${back} Z`, cls: `mix-${mi}` };
+    const along = (tops: number[]) =>
+      tops.flatMap((v, i) => edges.map((dx) => `${(x(i) + dx).toFixed(1)},${y(v).toFixed(1)}`));
+    const path = `M ${[...along(upper), ...along(lower).reverse()].join(" L ")} Z`;
+    return { model, path, cls: `mix-${mi}` };
   });
   const share = (v: number) => (grandTotal > 0 ? `${((v / grandTotal) * 100).toFixed(0)}%` : "—");
   // Crosshair finds the day; the tooltip lists every band at that day. A legend
@@ -691,10 +696,10 @@ function ModelMixChart({ rows }: { rows: ModelDayRow[] }) {
           viewBox={`0 0 ${W} ${H}`}
           style={chartBox(W, H)}
           role="img"
-          aria-label={`Daily model spend as a stacked area chart across ${bands.length} models`}
+          aria-label={`Daily ${words.spend} per model as a stacked area chart across ${bands.length} models`}
           {...bind}
         >
-          <title>Spend per model over time</title>
+          <title>{`${words.Spend} per model over time`}</title>
           {bands.map((b) => (
             <path
               key={b.model}

@@ -7,8 +7,10 @@ import {
   CORRECTION_CAVEAT,
   type CostBasis,
   type CostDistribution,
+  type CostWords,
   costFramingNote,
   costNoun,
+  costWords,
   errorText,
   fillMonthGaps,
   formatDigestDelta,
@@ -31,6 +33,7 @@ import {
   activeAt,
   barLocate,
   ChartTip,
+  clamp,
   TipHead,
   TipRow,
   usePointerIndex,
@@ -40,6 +43,7 @@ import { ExportMenu } from "../ExportMenu.tsx";
 import { maxOf } from "../extent.ts";
 import { count, date, duration, plural, tokens, usd } from "../format.ts";
 import { Histogram } from "../Histogram.tsx";
+import { checkLive, costBasisSaved, useEpoch } from "../live-store.ts";
 import { MiniBar } from "../MiniBar.tsx";
 import { PathText } from "../PathText.tsx";
 import {
@@ -59,6 +63,7 @@ import { SortTh } from "../SortTh.tsx";
 import { sessionRefFromInput } from "../session-ref.ts";
 import { CHART_PAD, CHART_W, chartBox, useChartFrame, YAxis } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { type Accessors, useSort } from "../useSort.ts";
 
@@ -101,16 +106,17 @@ const TOP_SORT: Accessors<SessionRankRow> = {
 export function Dashboard() {
   const { data, error, loading, retry } = useAsync(() => api.stats(), []);
   const [projectQuery, setProjectQuery] = useHashParam<string>("projects", "");
+  usePageTitle("Dashboard");
   const [basisPending, setBasisPending] = useState(false);
   const [basisError, setBasisError] = useState<string | null>(null);
   const readOnly = useReadOnly();
   const handleCostBasisChange = (next: CostBasis) => {
-    if (basisPending || next === data?.costBasis) return;
+    if (basisPending) return;
     setBasisPending(true);
     setBasisError(null);
     api
       .setCostBasis(next)
-      .then(() => retry())
+      .then((saved) => costBasisSaved(saved.costBasis))
       .catch((err) => setBasisError(errorText(err)))
       .finally(() => setBasisPending(false));
   };
@@ -139,6 +145,8 @@ export function Dashboard() {
   if (!data) return null;
 
   const { summary } = data;
+  if (summary.sessions === 0) return <EmptyDashboard />;
+  const words = costWords(data.costBasis);
   const maxMonth = Math.max(1, ...byMonth.map((m) => m.cost));
   const totalIo = summary.inputTokens + summary.outputTokens;
   const totalCache = summary.cacheWriteTokens + summary.cacheReadTokens;
@@ -161,12 +169,17 @@ export function Dashboard() {
           <div className="hero-label">Est. {costNoun(data.costBasis)} (API rates)</div>
           <div className="hero-figure">{usd(summary.cost)}</div>
           <div className="hero-sub">
-            <span className={share > 0 ? "est" : undefined}>{pctEstimated(share)} estimated</span> ·{" "}
-            {tokens(totalIo, totalCache)} tokens
+            {count(totalIo)} input and output tokens · {count(totalCache)} cache tokens
           </div>
           <div className="hero-sub">
             {range} · {plural(summary.sessions, "session")}
           </div>
+          {share > 0 && (
+            <div className="hero-sub">
+              <span className="est">{pctEstimated(share)} estimated</span>: priced at a related
+              model’s rate, because the model’s own price isn’t known yet.
+            </div>
+          )}
           {unpriced && (
             <div className="hero-sub">
               <span className="est">{unpriced}</span> Run <code>cc-analyzer pricing update</code>,
@@ -176,8 +189,9 @@ export function Dashboard() {
           {framingNote && <div className="hero-sub">{framingNote}</div>}
           <div className="hero-sub">{INDEXED_COST_CAVEAT}</div>
           <div className="hero-sub cost-basis-control">
+            <span title="Changes the wording only. Every figure stays the same.">How you pay</span>
             <Seg
-              label="Cost basis"
+              label="How you pay (changes the wording, not the numbers)"
               options={["API bill", "Subscription"] as const}
               value={COST_BASIS_LABEL[data.costBasis]}
               onChange={(label) => handleCostBasisChange(LABEL_COST_BASIS[label])}
@@ -205,13 +219,14 @@ export function Dashboard() {
           <div>
             <dt>Output tokens</dt>
             <dd>
-              {count(summary.outputTokens)} <small>{count(summary.inputTokens)} in</small>
+              {count(summary.outputTokens)} <small>{count(summary.inputTokens)} input</small>
             </dd>
           </div>
           <div>
-            <dt>Cache read</dt>
+            <dt>Cache tokens read</dt>
             <dd>
-              {count(summary.cacheReadTokens)} <small>{count(summary.cacheWriteTokens)} wr</small>
+              {count(summary.cacheReadTokens)}{" "}
+              <small>{count(summary.cacheWriteTokens)} written</small>
             </dd>
           </div>
         </dl>
@@ -223,19 +238,19 @@ export function Dashboard() {
 
       <WeeklyDigestCard costBasis={data.costBasis} />
 
-      <StatCards data={data} />
+      <StatCards data={data} words={words} />
 
       <section>
         <h2>Session cost distribution</h2>
-        <Distribution dist={data.distribution} />
+        <Distribution dist={data.distribution} words={words} />
       </section>
 
       <section>
-        <h2>Spend by month</h2>
+        <h2>{words.Spend} by month</h2>
         {/* On this data the SHAPE (a flat year, then a ramp) is the story — a
             table alone hides it. The sortable table below stays as the exact-
             values / accessible fallback. */}
-        <MonthBarChart rows={byMonth} />
+        <MonthBarChart rows={byMonth} title={`${words.Spend} by month`} />
         <div className="tablewrap">
           <table>
             <thead>
@@ -313,7 +328,7 @@ export function Dashboard() {
       </section>
 
       <section>
-        <h2>Spend by model</h2>
+        <h2>{words.Spend} by model</h2>
         <div className="tablewrap">
           <table>
             <thead>
@@ -368,7 +383,7 @@ export function Dashboard() {
 
       {data.estimatedByProject.length > 0 && (
         <section>
-          <h2>Heuristically priced spend</h2>
+          <h2>Heuristically priced {words.spend}</h2>
           <p className="muted">
             Projects with calls priced at a related model’s rate, because their own model’s price
             isn’t known yet. Treat these numbers as soft.
@@ -405,6 +420,9 @@ export function Dashboard() {
   );
 }
 
+/** A single month would otherwise fill the whole chart. */
+const MAX_BAR_W = 90;
+
 /**
  * Monthly spend as bars. `rows` arrives in ascending `month` order (the
  * `spendByMonth` query's `ORDER BY month`) — the ramp this chart exists to
@@ -414,7 +432,7 @@ export function Dashboard() {
  * ~14 points a bar per month stays individually readable, which is why this
  * doesn't reuse the continuous `LineChart`.
  */
-function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
+function MonthBarChart({ rows: monthsWithSessions, title }: { rows: MonthRow[]; title: string }) {
   const rows = useMemo(() => fillMonthGaps(monthsWithSessions), [monthsWithSessions]);
   const n = rows.length;
   const { ref, scale, H } = useChartFrame(160);
@@ -440,15 +458,15 @@ function MonthBarChart({ rows: monthsWithSessions }: { rows: MonthRow[] }) {
           viewBox={`0 0 ${CHART_W} ${H}`}
           style={chartBox(CHART_W, H)}
           role="img"
-          aria-label={`Spend by month bar chart across ${n} months, peak ${usd(max)}`}
+          aria-label={`${title} bar chart across ${n} months, peak ${usd(max)}`}
           {...bind}
         >
-          <title>Spend by month</title>
+          <title>{title}</title>
           <YAxis max={max} y={y} format={usd} scale={scale} />
           {rows.map((r, i) => {
             const h = r.cost > 0 ? Math.max((r.cost / max) * (H - CHART_PAD * 2), 1.5) : 0;
-            const bx = CHART_PAD + i * slot + gap / 2;
-            const bw = Math.max(slot - gap, 1);
+            const bw = clamp(slot - gap, 1, MAX_BAR_W);
+            const bx = xCenter(i) - bw / 2;
             const hot = i === hover?.i ? " hot" : "";
             return (
               <rect
@@ -484,7 +502,7 @@ const DIGEST_CONTENTS_NOTE: Record<(typeof DIGEST_CONTENTS)[number], string> = {
   Full: "Full includes project names and paths, skill names, and file and server names in the insights.",
   Redacted:
     "Redacted replaces project, skill, tool, MCP server and file names (Project 1, skill-1) and " +
-    "private model ids. It keeps spend, counts, dates and public model names.",
+    "private model ids. It keeps dollar figures, counts, dates and public model names.",
 };
 
 /**
@@ -511,9 +529,12 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   // the rendered rows only, exactly as a hand-built digest does.
   const allProjects = useProjects().data;
   const [contents, setContents] = useState<(typeof DIGEST_CONTENTS)[number]>("Full");
-  // The digests to copy, each fetched once per cost basis and reused across clicks.
-  const fetched = useRef<{ basis: CostBasis; Full?: WeeklyDigest; Redacted?: WeeklyDigest }>({
-    basis: costBasis,
+  // The digests to copy, each fetched once per index and cost basis and reused
+  // across clicks.
+  const epoch = useEpoch();
+  const version = `${costBasis}:${epoch}`;
+  const fetched = useRef<{ version: string; Full?: WeeklyDigest; Redacted?: WeeklyDigest }>({
+    version,
   });
   // Settle back to idle so a stale "Copied" doesn't sit next to the button for
   // the rest of the session.
@@ -549,11 +570,14 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
     setCopied("copying");
     void (async () => {
       try {
-        if (fetched.current.basis !== costBasis) fetched.current = { basis: costBasis };
+        if (fetched.current.version !== version) fetched.current = { version };
         const slot = fetched.current;
         const digest =
           slot[contents] ?? (await api.report(undefined, { redact: contents === "Redacted" }));
         slot[contents] = digest;
+        // The basis was changed elsewhere since this page loaded: what gets copied
+        // is current, so bring the page along.
+        if (digest.costBasis !== costBasis) void checkLive("focus");
         // A redacted digest is labelled by its own rows: real root names stay out.
         const known = digest.redacted ? [] : (digestKnownLabels(allProjects) ?? []);
         setCopied((await copyText(buildDigestMarkdown(digest, known))) ? "ok" : "failed");
@@ -625,8 +649,22 @@ function WeeklyDigestCard({ costBasis }: { costBasis: CostBasis }) {
   );
 }
 
+/** An index without sessions: a page of zeros would not say what to do. */
+function EmptyDashboard() {
+  return (
+    <>
+      <h1>Dashboard</h1>
+      <div className="notice empty-notice" role="status">
+        <strong>The index holds no sessions.</strong> Run <code>cc-analyzer index</code> on the
+        computer that runs cc-analyzer; this page then updates by itself. If your sessions live
+        somewhere else, run <code>cc-analyzer claude-dir</code> to see where it looks.
+      </div>
+    </>
+  );
+}
+
 /** The tier-1 headline metrics: time, percentiles, cadence, forecast, subagents. */
-function StatCards({ data }: { data: StatsResponse }) {
+function StatCards({ data, words }: { data: StatsResponse; words: CostWords }) {
   const d = data.duration;
   const dist = data.distribution;
   const st = data.streaks;
@@ -660,7 +698,7 @@ function StatCards({ data }: { data: StatsResponse }) {
         sub={`${usd(rr.monthToDate)} so far · ${rr.prevMonth} was ${usd(rr.prevMonthTotal)}`}
       />
       <Card
-        label="Subagent spend"
+        label={`Subagent ${words.spend}`}
         value={usd(sc.cost)}
         sub={
           sc.cost > 0
@@ -673,7 +711,7 @@ function StatCards({ data }: { data: StatsResponse }) {
 }
 
 /** Histogram of per-session cost plus the spend-concentration headline. */
-function Distribution({ dist }: { dist: CostDistribution }) {
+function Distribution({ dist, words }: { dist: CostDistribution; words: CostWords }) {
   return (
     <>
       <p className="muted">
@@ -682,7 +720,7 @@ function Distribution({ dist }: { dist: CostDistribution }) {
           <>
             {" "}
             · the top 10% of sessions carry{" "}
-            <strong>{(dist.topDecileShare * 100).toFixed(0)}%</strong> of all spend
+            <strong>{(dist.topDecileShare * 100).toFixed(0)}%</strong> of all {words.spend}
           </>
         )}
       </p>
@@ -779,7 +817,9 @@ function GlobalSearch() {
   // Same labelling rule as the project tables: two roots can hold the same path.
   const projectLabel = shortRootLabeller(results.map(sessionProjectRow), useProjects().data);
   const query = q.trim();
+  const epoch = useEpoch();
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new index (epoch) asks again
   useEffect(() => {
     if (query.length < 2) {
       setFound(NO_RESULTS);
@@ -809,7 +849,7 @@ function GlobalSearch() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, epoch]);
 
   return (
     <section>
@@ -830,11 +870,7 @@ function GlobalSearch() {
         {status === "ready" && results.length === 0 && (
           <EmptyNotice>No sessions match this search.</EmptyNotice>
         )}
-        {status === "error" && (
-          <p className="notice error-notice">
-            Search failed ({error}). Check that cc-analyzer serve is still running, then try again.
-          </p>
-        )}
+        {status === "error" && <p className="notice error-notice">Search failed. {error}</p>}
       </div>
       {results.length > 0 && (
         <div className="tablewrap">

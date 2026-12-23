@@ -8,7 +8,15 @@ function refreshedLabel(value: string | null): string {
   }).format(new Date(value));
 }
 
-export function IndexNotice({ status }: { status: IndexStatus | null }) {
+/** `onHide`: a session that is still running keeps the index behind, so the
+ *  reader can put this away. The footer keeps saying it. */
+export function IndexNotice({
+  status,
+  onHide,
+}: {
+  status: IndexStatus | null;
+  onHide: () => void;
+}) {
   if (!status) return null;
   const old = status.lastRefreshedAt === null || (status.ageMs ?? 0) >= INDEX_AGE_WARNING_MS;
   if (!status.stale && !old) return null;
@@ -27,9 +35,13 @@ export function IndexNotice({ status }: { status: IndexStatus | null }) {
             ? `${status.added} new · ${status.changed} changed · ${status.deleted} deleted sessions`
             : `Last refreshed ${refreshedLabel(status.lastRefreshedAt)}`}
           {" · "}
-          restart with <code>cc-analyzer serve --refresh</code>
+          run <code>cc-analyzer index</code> on the computer that runs cc-analyzer; this page then
+          updates by itself
         </p>
       </div>
+      <button type="button" className="linklike" onClick={onHide}>
+        Hide
+      </button>
     </aside>
   );
 }

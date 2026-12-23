@@ -7,6 +7,8 @@ import {
 } from "../AsyncNotice.tsx";
 import {
   api,
+  CACHE_LEAKY_MIN_WRITE_COST,
+  CACHE_VERDICT_MIN_WRITE_COST,
   CACHE_VERDICT_NOTE,
   CACHE_WASTE_NOTE,
   type ContextTax,
@@ -33,6 +35,7 @@ import { SearchField } from "../SearchField.tsx";
 import { SessionLink } from "../SessionLink.tsx";
 import { SortTh } from "../SortTh.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useProjects } from "../useProjects.ts";
 import { useSectionFocus } from "../useSectionFocus.ts";
 import { type Accessors, useSort } from "../useSort.ts";
@@ -62,6 +65,7 @@ export function Insights() {
   // describe the same basis.
   const framingNote = data ? costFramingNote(data.costBasis) : undefined;
   useSectionFocus();
+  usePageTitle("Insights");
   const [query, setQuery] = useHashParam<string>("q", "");
   const q = query.toLowerCase();
   const all = data?.projects ?? [];
@@ -84,18 +88,16 @@ export function Insights() {
       <header className="top">
         <h1>Insights</h1>
         <span className="muted">
-          {usd(s.writeCost)} of cache writes · about {usd(s.waste)} of it wasted ({wastePct}% of the
-          total)
+          {usd(s.writeCost)} of cache writes
+          {s.writeCost < CACHE_VERDICT_MIN_WRITE_COST
+            ? " · too little to judge yet"
+            : ` · about ${usd(s.waste)} of it wasted (${wastePct}% of the total)`}
         </span>
       </header>
       {framingNote && <p className="muted">{framingNote}</p>}
       <p className="muted">{INDEXED_COST_CAVEAT}</p>
 
-      <PortfolioInsights
-        diagnostics={data.diagnostics}
-        known={known}
-        hasActivity={s.totalCost > 0}
-      />
+      <PortfolioInsights diagnostics={data.diagnostics} known={known} totalCost={s.totalCost} />
 
       <h2 className="section-h">Cache efficiency</h2>
       <p className="muted">Projects ranked by wasted cache-write $. {CACHE_WASTE_NOTE}</p>
@@ -171,12 +173,13 @@ export function Insights() {
 function PortfolioInsights({
   diagnostics,
   known,
-  hasActivity,
+  totalCost,
 }: {
   diagnostics: PortfolioDiagnostic[];
   known: IndexedProject[] | null;
-  /** Without any spend the rules had nothing to judge, so silence is not health. */
-  hasActivity: boolean;
+  /** With little or nothing used the rules had nothing to judge, so silence is
+   *  not health. */
+  totalCost: number;
 }) {
   const findingLabel = findingLabeller(diagnostics, known);
   return (
@@ -189,9 +192,11 @@ function PortfolioInsights({
       </p>
       {diagnostics.length === 0 ? (
         <p className="muted">
-          {hasActivity
+          {totalCost >= CACHE_LEAKY_MIN_WRITE_COST
             ? `No findings — the portfolio looks healthy by every rule (${PORTFOLIO_DIAGNOSTIC_CODES.length} rules checked).`
-            : "Nothing to judge yet: no indexed session has any API usage."}
+            : totalCost > 0
+              ? "No findings yet. Most rules need more usage than this before they can say anything."
+              : "Nothing to judge yet: no indexed session has any API usage."}
         </p>
       ) : (
         <DiagnosticList
@@ -407,6 +412,11 @@ export function InsightsProject({ id }: { id: string }) {
     [id],
   );
   const [query, setQuery] = useHashParam<string>("q", "");
+  // Never `?? id`: a project with no cache-active sessions (or a NULL
+  // project_path) would put a raw `<slug>~<name>` in the heading.
+  const project = projects.data?.find((row) => row.projectId === id);
+  const name = shortPath(projectDisplayName(project?.projectPath, id, project?.projectAlias));
+  usePageTitle(name, "Insights");
   const q = query.toLowerCase();
   const all = data ?? [];
   const filtered = q
@@ -434,18 +444,13 @@ export function InsightsProject({ id }: { id: string }) {
   }
   if (!data) return null;
 
-  // Never `?? id`: a project with no cache-active sessions (or a NULL
-  // project_path) would put a raw `<slug>~<name>` in the heading.
-  const project = projects.data?.find((row) => row.projectId === id);
-  const projectPath = projectDisplayName(project?.projectPath, id, project?.projectAlias);
-
   return (
     <>
       <div className="crumbs">
         <a href={link.insights()}>← Insights</a> · <a href={link.project(id)}>Project Overview</a>
       </div>
       <header className="top">
-        <h1>{shortPath(projectPath)}</h1>
+        <h1>{name}</h1>
         <span className="muted">
           {q ? `${rows.length} of ${plural(all.length, "session")}` : plural(all.length, "session")}{" "}
           with cache activity, ranked by waste

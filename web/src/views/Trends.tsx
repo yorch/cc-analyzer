@@ -21,6 +21,7 @@ import { Card } from "../Card.tsx";
 import { sectionId } from "../evidence-link.ts";
 import { maxOf } from "../extent.ts";
 import { count, usd } from "../format.ts";
+import { useCostWords } from "../live-store.ts";
 import { useHashParam } from "../router.ts";
 import { Seg } from "../Seg.tsx";
 import {
@@ -35,6 +36,7 @@ import {
   useRenderedWidth,
 } from "../trend-charts.tsx";
 import { useAsync } from "../useAsync.ts";
+import { usePageTitle } from "../usePageTitle.ts";
 import { useSectionFocus } from "../useSectionFocus.ts";
 
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -325,7 +327,7 @@ const ErrorTrend = memo(function ErrorTrend({ rows }: { rows: ErrorWeekRow[] }) 
 const formatShare = (v: number): string => `${v.toFixed(1)}%`;
 
 const SidechainTrend = memo(function SidechainTrend({ rows }: { rows: SidechainDayRow[] }) {
-  const { values, labels, hasSpend } = useMemo(() => {
+  const { values, labels, hasUsage } = useMemo(() => {
     // Weekly buckets keep the share line readable on long histories.
     const byWeek = new Map<string, { side: number; total: number }>();
     for (const r of rows) {
@@ -338,7 +340,7 @@ const SidechainTrend = memo(function SidechainTrend({ rows }: { rows: SidechainD
     }
     const weeks = weeksBetween([...byWeek.keys()].sort());
     return {
-      hasSpend: [...byWeek.values()].some((w) => w.side > 0),
+      hasUsage: [...byWeek.values()].some((w) => w.side > 0),
       // A week without spend has no share: a gap, not a 0%.
       values: weeks.map((wk) => {
         const w = byWeek.get(wk);
@@ -346,11 +348,11 @@ const SidechainTrend = memo(function SidechainTrend({ rows }: { rows: SidechainD
       }),
       labels: weeks.map((wk) => {
         const w = byWeek.get(wk);
-        return `wk ${wk} (${w ? `${usd(w.side)} of ${usd(w.total)}` : "no spend"})`;
+        return `wk ${wk} (${w ? `${usd(w.side)} of ${usd(w.total)}` : "no usage"})`;
       }),
     };
   }, [rows]);
-  if (!hasSpend) return <EmptyNotice>No subagent (sidechain) spend recorded yet.</EmptyNotice>;
+  if (!hasUsage) return <EmptyNotice>No subagent (sidechain) usage recorded yet.</EmptyNotice>;
   return <LineChart values={values} labels={labels} format={formatShare} title="Subagent share" />;
 });
 
@@ -441,9 +443,9 @@ function calendarWindows(
   return { recent: sum(start, last), previous: sum(priorStart, priorEnd) };
 }
 
-/** Signed, coloured percent change — up is red because this is spend. */
+/** Signed, coloured percent change — up is red because this is money. */
 function CostDelta({ recent, previous }: { recent: number; previous: number }) {
-  if (previous <= 0) return <>no spend in the previous 30 days</>;
+  if (previous <= 0) return <>no usage in the previous 30 days</>;
   const change = ((recent - previous) / previous) * 100;
   return (
     <>
@@ -458,7 +460,9 @@ function CostDelta({ recent, previous }: { recent: number; previous: number }) {
 
 export function Trends() {
   const { data, error, loading, retry } = useAsync(() => api.trends(), []);
+  const words = useCostWords();
   useSectionFocus();
+  usePageTitle("Trends");
   const metrics = ["sessions", "cost"] as const;
   const [heatMetric, setHeatMetric] = useHashParam<HeatMetric>("heat", "sessions", metrics);
   const [calMetric, setCalMetric] = useHashParam<HeatMetric>("calendar", "cost", metrics);
@@ -479,7 +483,7 @@ export function Trends() {
     <>
       <header className="top">
         <h1>Trends</h1>
-        <span className="muted">spend over time and when you work</span>
+        <span className="muted">{words.spend} over time and when you work</span>
       </header>
       <p className="muted">{ATTRIBUTION_NOTE}</p>
       <section className="trend-summary" aria-labelledby="trend-summary-heading">
@@ -497,7 +501,7 @@ export function Trends() {
             }
           />
           <Card
-            label="Peak Spend Day"
+            label={`Peak ${words.Spend} Day`}
             value={peakDay ? usd(peakDay.cost) : "—"}
             sub={peakDay?.day ?? "No dated sessions"}
           />
@@ -534,7 +538,7 @@ export function Trends() {
       <section className="trend-panel">
         <div className="trend-head">
           <h2>Model mix</h2>
-          <span className="muted">daily spend per model — watch migrations happen</span>
+          <span className="muted">daily {words.spend} per model — watch migrations happen</span>
         </div>
         <ModelMix rows={data.modelMix} />
       </section>
@@ -575,7 +579,7 @@ export function Trends() {
       <section className="trend-panel">
         <div className="trend-head">
           <h2>Subagent share</h2>
-          <span className="muted">sidechain spend as % of weekly total</span>
+          <span className="muted">sidechain {words.spend} as % of weekly total</span>
         </div>
         <SidechainTrend rows={data.sidechainDaily} />
       </section>
