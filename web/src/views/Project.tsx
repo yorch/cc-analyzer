@@ -13,6 +13,7 @@ import {
   type HotFileRow,
   type IndexedSession,
   SIGNAL_INFO,
+  searchable,
   type ToolUsageRow,
   type TurnDepthStats,
 } from "../api.ts";
@@ -84,9 +85,9 @@ export function Project({ id }: { id: string }) {
   const project = projects.data?.find((p) => p.projectId === id);
   const name = projectDisplayName(project?.projectPath, id, project?.projectAlias);
   usePageTitle(shortPath(name), tabTitle(view), "Project");
-  const q = query.toLowerCase();
+  const q = searchable(query);
   const filtered = q
-    ? allSessions.filter((s) => `${s.title ?? ""} ${s.sessionId ?? ""}`.toLowerCase().includes(q))
+    ? allSessions.filter((s) => searchable(`${s.title ?? ""} ${s.sessionId ?? ""}`).includes(q))
     : allSessions;
   const sort = useSort(filtered, SESSION_SORT, "modified");
   const sessions = sort.sorted;

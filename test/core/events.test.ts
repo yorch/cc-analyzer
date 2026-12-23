@@ -224,6 +224,18 @@ describe("isRealPrompt · machine-written records", () => {
     expect(slashCommandName(user("run /deploy"))).toBeUndefined();
   });
 
+  test("promptTitle keeps joined emoji and Persian or Indic words whole", () => {
+    const family = "👨\u200d👩\u200d👧\u200d👦";
+    const title = `${family} 🏳️\u200d🌈 کتاب\u200cها क्\u200dष`;
+    expect(promptTitle(user(title))).toBe(title);
+    // A joiner at either end joins nothing, and one alone would be an empty name.
+    expect(promptTitle(user(`\u200d ${family}\u200c\u200d `))).toBe(family);
+    expect(promptTitle(user("\u200c\u200d"))).toBeUndefined();
+    // 7 code points each: the 80 allowed never cut one in half.
+    expect(promptTitle(user(family.repeat(20)))).toBe(`${family.repeat(11)}…`);
+    expect(promptTitle(user(`${"x".repeat(75)}${family}`))).toBe(`${"x".repeat(75)}…`);
+  });
+
   test("promptTitle names a session after a human prompt, short and clean", () => {
     expect(promptTitle(user("  Fix the\n\n login   bug "))).toBe("Fix the login bug");
     expect(promptTitle(local("deploy"))).toStartWith("/deploy");

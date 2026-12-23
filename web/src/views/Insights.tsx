@@ -22,6 +22,7 @@ import {
   type PortfolioDiagnostic,
   type ProjectCacheRow,
   type SessionCacheRow,
+  searchable,
   WHATIF_CAVEAT,
   type WhatIfRepricing,
   whatIfNotes,
@@ -411,10 +412,10 @@ export function InsightsProject({ id }: { id: string }) {
   const project = projects.data?.find((row) => row.projectId === id);
   const name = shortPath(projectDisplayName(project?.projectPath, id, project?.projectAlias));
   usePageTitle(name, "Insights");
-  const q = query.toLowerCase();
+  const q = searchable(query);
   const all = data ?? [];
   const filtered = q
-    ? all.filter((s) => `${s.title ?? ""} ${s.sessionId ?? ""}`.toLowerCase().includes(q))
+    ? all.filter((s) => searchable(`${s.title ?? ""} ${s.sessionId ?? ""}`).includes(q))
     : all;
   const sort = useSort(filtered, SESSION_SORT, "waste");
   const rows = sort.sorted;

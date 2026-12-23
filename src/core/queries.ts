@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import type { IndexedProject, IndexedSession, SessionWithProject } from "./api-types.ts";
 import { ownCompactions } from "./compactions.ts";
 import { type ProjectRefMatch, resolveProjectRef } from "./project-labels.ts";
+import { searchable } from "./terminal-text.ts";
 
 /** SQL fragments summing the two token buckets shown next to cost. */
 const IO_TOKENS = "input_tokens + output_tokens";
@@ -281,15 +282,19 @@ export function indexRevision(db: Database): string {
 /** Escape LIKE wildcards so user input matches literally (used with ESCAPE '\'). */
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
+/** The SQL half of `searchable()`; LIKE already ignores case. */
+const WITHOUT_JOINERS = (column: string): string =>
+  `replace(replace(${column}, char(8204), ''), char(8205), '')`;
+
 /** Takes the pattern as `?1`; a project is found by its path and by its alias. */
 const SEARCH_WHERE = `(${["title", "session_id", "project_path", "project_alias"]
-  .map((column) => `${column} LIKE ?1 ESCAPE '\\'`)
+  .map((column) => `${WITHOUT_JOINERS(column)} LIKE ?1 ESCAPE '\\'`)
   .join(" OR ")})`;
 
 /** How many sessions `searchSessions` would match without its limit, so a
  *  capped result list can say so. `exceptPath` leaves one row out. */
 export function countSearchSessions(db: Database, q: string, exceptPath = ""): number {
-  const like = `%${escapeLike(q)}%`;
+  const like = `%${escapeLike(searchable(q))}%`;
   const row = db
     .query(`SELECT COUNT(*) AS n FROM sessions WHERE ${SEARCH_WHERE} AND path <> ?2`)
     .get(like, exceptPath) as { n: number };
@@ -298,7 +303,7 @@ export function countSearchSessions(db: Database, q: string, exceptPath = ""): n
 
 /** Sessions across all projects matching a query on title / session id / project path or alias. */
 export function searchSessions(db: Database, q: string, limit = 100): SessionWithProject[] {
-  const like = `%${escapeLike(q)}%`;
+  const like = `%${escapeLike(searchable(q))}%`;
   const rows = db
     .query(
       `SELECT ${SESSION_COLUMNS} FROM sessions

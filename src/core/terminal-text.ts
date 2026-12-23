@@ -36,6 +36,13 @@ const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069]/g;
 /** `s` without the characters that reorder the text around them. */
 export const stripBidi = (s: string): string => s.replace(BIDI_CONTROLS, "");
 
+/**
+ * Text as a search compares it: without case, and without the two invisible
+ * joiners, which hold emoji and Persian or Indic words together but which hardly
+ * anyone types into a search box.
+ */
+export const searchable = (s: string): string => s.replace(/[\u200c\u200d]/g, "").toLowerCase();
+
 /** Cheap pre-check so clean text (nearly all of it) is returned untouched. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
 const ANY_CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
