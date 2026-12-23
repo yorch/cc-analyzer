@@ -24,16 +24,29 @@ export interface SignOptions {
   signed?: boolean;
 }
 
+/**
+ * `n` without the noise that adding floats leaves in its last digits. The same
+ * dollars summed in another order differ by a few 1e-15, which is enough to
+ * print $56.92 in one place and $56.93 in another.
+ */
+const settle = (n: number): number => Number(n.toPrecision(12));
+
+/** Money rounded to `digits`, half away from zero: the same cents everywhere. */
+export function roundUSD(n: number, digits: number): number {
+  const scale = 10 ** digits;
+  return (Math.sign(n) * Math.round(settle(Math.abs(n) * scale))) / scale;
+}
+
 export function formatUSD(n: number): string {
   if (!Number.isFinite(n)) return "-";
-  const abs = Math.abs(n);
+  const abs = settle(Math.abs(n));
   if (abs === 0) return "$0.00";
   if (abs < 0.01) {
-    const body = abs.toFixed(4);
+    const body = roundUSD(abs, 4).toFixed(4);
     // A negative that rounds to zero must not read "-$0.0000".
     return `${n < 0 && Number(body) !== 0 ? "-" : ""}$${body}`;
   }
-  return `${n < 0 ? "-" : ""}$${abs.toFixed(2)}`;
+  return `${n < 0 ? "-" : ""}$${roundUSD(abs, 2).toFixed(2)}`;
 }
 
 function abbreviate(n: number): string {

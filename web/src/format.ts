@@ -1,4 +1,4 @@
-import { formatCompactDuration } from "../../src/core/format-shared.ts";
+import { formatCompactDuration, roundUSD } from "../../src/core/format-shared.ts";
 
 export function usd(n: number): string {
   const digits = n !== 0 && Math.abs(n) < 0.01 ? 4 : Math.abs(n) < 1000 ? 2 : 0;
@@ -7,7 +7,7 @@ export function usd(n: number): string {
     currency: "USD",
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
-  }).format(n);
+  }).format(roundUSD(n, digits));
 }
 
 export function count(n: number): string {
