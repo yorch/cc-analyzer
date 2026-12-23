@@ -299,6 +299,10 @@ describe("a redacted health report", () => {
     const redacted = sessionExporter({ ...input, redact: true });
     for (const format of ["json", "md", "html"] as const)
       expect(redacted(format)).not.toContain(CANARY);
+    // The count stays; a sentence that only lists hidden ids goes.
+    expect(full("md")).toContain("They include");
+    expect(redacted("md")).toContain("2 distinct session IDs");
+    expect(redacted("md")).not.toContain("They include");
     const { health } = JSON.parse(redacted("json")) as { health: SessionHealthReport };
     expect(health.status).toBe("damaged");
     expect(health.findings[0]).toMatchObject({

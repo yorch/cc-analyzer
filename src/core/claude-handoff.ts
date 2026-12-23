@@ -195,7 +195,7 @@ interface Child {
 
 /** The children of runs in progress, for `stopWithUs`. */
 const running = new Set<Child>();
-/** Set while `stopWithUs` waits for them. */
+/** Set while something waits for them to end, so that a signal does not. */
 let ending = false;
 
 /** Ask a child to end, and kill it when it does not. */
@@ -206,12 +206,16 @@ function stop(child: Child): void {
   void child.exited.then(done, done);
 }
 
-/** Stop every run and wait until each is gone. For just before `process.exit()`,
- *  which would leave a child that was only asked to end, and does not. */
+/** Stop every run and wait until each is gone; a signal meanwhile kills them. For
+ *  just before `process.exit()`, which would leave a child that was only asked to
+ *  end, and does not. */
 export async function stopClaudeRuns(): Promise<void> {
+  ending = true;
   for (const child of running) stop(child);
-  // A run that starts while `stopWithUs` waits is stopped by `start`.
+  // A run that starts meanwhile is stopped by `start`.
   while (running.size > 0) await Promise.allSettled([...running].map((c) => c.exited));
+  ending = false;
+  unlisten();
 }
 
 /**
@@ -230,11 +234,8 @@ function stopWithUs(signal: NodeJS.Signals): void {
     for (const child of running) child.kill("SIGKILL");
     return;
   }
-  ending = true;
   void (async () => {
     await stopClaudeRuns();
-    unlisten();
-    ending = false;
     if (signal === "SIGQUIT" && process.listenerCount(signal) === 0)
       process.exit(signalExitCode(signal));
     process.kill(process.pid, signal);

@@ -253,7 +253,7 @@ export function buildSessionMarkdown(
     } else {
       for (const f of h.findings) {
         out.push(
-          `- **${f.severity === "error" ? "✗" : "!"} ${mdProse(f.title)}** — ${mdText(evidenceText(f))}`,
+          `- **${f.severity === "error" ? "✗" : "!"} ${mdProse(f.title)}** — ${mdText(redact ? f.evidence : evidenceText(f))}`,
         );
         out.push(`  - Next: ${mdProse(f.action)}`);
       }

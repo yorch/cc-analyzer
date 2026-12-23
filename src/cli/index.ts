@@ -1138,6 +1138,9 @@ function needsValue(name: string): number {
   return 2;
 }
 
+/** What a shell reports for a program that wrote to a closed pipe. */
+const SIGPIPE_EXIT_CODE = 141;
+
 /** Stream a Claude Code retrospective for a session to stdout. Text streams as
  *  it arrives; the run's own cost prints to stderr at the end so stdout stays
  *  the retrospective. */
@@ -1169,6 +1172,17 @@ async function cmdAnalyzeWithClaude(
     abort.abort();
   };
   for (const s of endingSignals()) process.on(s, onSignal);
+  // `| head` closed the pipe: nobody reads the rest, so the run is not paid for.
+  // Each write is asked, because Bun 1.3 emits no "error" for it; Bun 1.4 does, and
+  // throws one that nobody listens for.
+  let unread = false;
+  const onWritten = (error?: Error | null) => {
+    if ((error as NodeJS.ErrnoException | null | undefined)?.code !== "EPIPE") return;
+    unread = true;
+    abort.abort();
+  };
+  process.stdout.on("error", onWritten);
+  const write = (text: string) => process.stdout.write(stripControl(text), onWritten);
   try {
     for await (const event of runClaudeAnalysis({
       claudeBin,
@@ -1180,13 +1194,13 @@ async function cmdAnalyzeWithClaude(
     })) {
       if (event.type === "text") {
         // Untrusted: Claude quotes the transcript it read.
-        process.stdout.write(stripControl(event.delta));
+        write(event.delta);
         streamedText = true;
       } else if (event.type === "result") {
         // Older Claude Code without partial streaming carries the text only here.
-        if (!streamedText && event.text) process.stdout.write(stripControl(event.text));
+        if (!streamedText && event.text) write(event.text);
         cost = event.costUsd;
-      } else if (!interrupted) {
+      } else if (!interrupted && !unread) {
         errored = true;
         cost = event.costUsd;
         process.stderr.write(`\nerror: ${stripControl(event.message)}\n`);
@@ -1197,6 +1211,7 @@ async function cmdAnalyzeWithClaude(
     // gone, and that must not cut off the message and the exit code below.
     if (!interrupted) for (const s of endingSignals()) process.off(s, onSignal);
   }
+  if (unread) return SIGPIPE_EXIT_CODE;
   process.stdout.write("\n");
   if (interrupted) {
     process.stderr.write("Interrupted; the Claude run was cancelled.\n");
@@ -2227,5 +2242,12 @@ async function main(): Promise<number> {
 }
 
 const exitCode = await main();
-await stopClaudeRuns(); // quitting the TUI cancels one without waiting for it
+// Quitting the TUI cancels a run without waiting for it. Only one that does not
+// end when asked is worth a word.
+const stopping = setTimeout(
+  () => console.error("Stopping the Claude run… (ctrl-c to stop it at once)"),
+  500,
+);
+await stopClaudeRuns();
+clearTimeout(stopping);
 process.exit(exitCode);
